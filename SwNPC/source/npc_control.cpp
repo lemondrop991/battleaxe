@@ -88,11 +88,6 @@ int NPCControl::AddNPC(const char *className, const char *modelName, float maxHe
 		return -2;
 	}
 
-	if (g_changeWaypoint || g_numWaypoints == -1)
-	{
-		LogToFile("Cannot Add Entity - SyPB Waypoint is Changing");
-		return -2;
-	}
 
 	int newNPCId = -1;
 	for (int i = 0; i < MAX_NPC; i++)
@@ -456,10 +451,7 @@ int NPCControl::SetAttackDelayTime(int npcId, float delayTime)
 	return 1;
 }
 
-int NPCControl::SetGoalWaypoint(int npcId, int goal)
-{
-	return -1;
-}
+
 
 int NPCControl::SetEnemy(int npcId, int enemyId)
 {
@@ -476,15 +468,9 @@ int NPCControl::SetEnemy(int npcId, int enemyId)
 	return 1;
 }
 
-int NPCControl::GetWpData(int npcId, int mode)
-{
-	return -1;
-}
 
-int NPCControl::GetGoalWaypoint(int npcId)
-{
-	return -1;
-}
+
+
 
 NPC *NPCControl::IsSwNPC(edict_t *ent)
 {
