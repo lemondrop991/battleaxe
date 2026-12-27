@@ -1036,10 +1036,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 
 	m_directMove = false;
 
-	const int destinationIndex = g_waypoint->GetEntityWpIndex(entity);
-	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
-		return false;
-
 	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
 	{
 		m_currentWaypointIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
@@ -1052,6 +1048,42 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
+		return false;
+
+	// Pick a waypoint close to the target that is also reachable from our
+	// current route node. The geometrically nearest target waypoint may be
+	// across a wall or on an unconnected floor.
+	int destinationIndex = -1;
+	float bestScore = 99999999.0f;
+	if (g_waypoint->m_distMatrix != null)
+	{
+		for (int i = 0; i < g_numWaypoints; i++)
+		{
+			const float targetDistance = GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]);
+			if (targetDistance > 256.0f ||
+				fabs(targetOrigin.z - g_waypoint->g_waypointPointOrigin[i].z) > 128.0f)
+				continue;
+
+			if (i == m_currentWaypointIndex && targetDistance > stopDistance + 24.0f)
+				continue;
+
+			const int routeDistance = *(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + i);
+			if (routeDistance >= 999999)
+				continue;
+
+			const float score = static_cast<float>(routeDistance) + targetDistance * 1.5f;
+			if (score < bestScore)
+			{
+				bestScore = score;
+				destinationIndex = i;
+			}
+		}
+	}
+
+	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
+		destinationIndex = g_waypoint->GetEntityWpIndex(entity);
+
+	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
 		return false;
 
 	if (m_goalWaypoint != destinationIndex || !GoalIsValid())
