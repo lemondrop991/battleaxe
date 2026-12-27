@@ -949,7 +949,7 @@ bool NPC::IsDirectPathClear(Vector destination)
 		return false;
 
 	const Vector startOrigin = GetBaseSizeOrigin();
-	const Vector endOrigin = destination + Vector(0.0f, 0.0f, 36.0f);
+	const Vector endOrigin = destination;
 
 	// Direct pursuit is only suitable for ordinary walking. Large height changes
 	// must use the waypoint graph so ladders, jumps and drops remain meaningful.
@@ -957,20 +957,21 @@ bool NPC::IsDirectPathClear(Vector destination)
 		return false;
 
 	TraceResult tr;
-	TraceHull(startOrigin, endOrigin, ignore_monsters, head_hull, m_iEntity, &tr);
+	TraceHull(startOrigin, endOrigin, ignore_monsters, human_hull, m_iEntity, &tr);
 	if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 0.98f)
 		return false;
 
 	// A clear horizontal trace is not enough: sample the floor along the route
 	// so the NPC won't walk across ledges, pits or between different floors.
 	const Vector startBottom = GetBottomOrigin(m_iEntity);
-	const float distance = GetDistance2D(startBottom, destination);
+	const Vector endBottom = destination + (startBottom - GetEntityOrigin(m_iEntity));
+	const float distance = GetDistance2D(startBottom, endBottom);
 	const int steps = static_cast<int>(distance / 48.0f);
 
 	for (int i = 1; i < steps; i++)
 	{
 		const float fraction = static_cast<float>(i) / static_cast<float>(steps);
-		const Vector sample = startBottom + (destination - startBottom) * fraction;
+		const Vector sample = startBottom + (endBottom - startBottom) * fraction;
 
 		TraceLine(sample + Vector(0.0f, 0.0f, 20.0f),
 			sample - Vector(0.0f, 0.0f, 40.0f),
