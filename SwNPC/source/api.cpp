@@ -266,43 +266,6 @@ static cell AMX_NATIVE_CALL amxx_FakeKill(AMX* amx, cell* params)
 	return 1;
 }
 
-static cell AMX_NATIVE_CALL amxx_getNpcWpIndex(AMX* amx, cell* params) // 1.42
-{
-	const int npcId = params[1];
-
-	return g_npcManager->GetWpData(npcId, -2);
-}
-
-static cell AMX_NATIVE_CALL amxx_getNpcNavNums(AMX* amx, cell* params) // 1.42
-{
-	const int npcId = params[1];
-
-	return g_npcManager->GetWpData(npcId, -1);
-}
-
-static cell AMX_NATIVE_CALL amxx_getNpcNavPointId(AMX* amx, cell* params) // 1.42
-{
-	const int npcId = params[1];
-	const int navNum = params[2];
-
-	return g_npcManager->GetWpData(npcId, navNum);
-}
-
-static cell AMX_NATIVE_CALL amxx_getGoalWaypoint(AMX* amx, cell* params) // 1.42
-{
-	const int npcId = params[1];
-
-	return g_npcManager->GetGoalWaypoint(npcId);
-}
-
-static cell AMX_NATIVE_CALL amxx_setGoalWaypoint(AMX *amx, cell *params) // 1.42
-{
-	const int npcId = params[1];
-	const int goalWaypoint = params[2];
-
-	return g_npcManager->SetGoalWaypoint(npcId, goalWaypoint);
-}
-
 static cell AMX_NATIVE_CALL amxx_getMoveTarget(AMX* amx, cell* params) // 1.42
 {
 	const int npcId = params[1];
@@ -445,13 +408,6 @@ AMX_NATIVE_INFO swnpc_natives[] =
 	// Fake Damage and Kill
 	{ "swnpc_npc_fake_takedamage", amxx_FakeTakeDamage },
 	{ "swnpc_npc_fake_kill", amxx_FakeKill},
-
-	// Waypoint
-	{ "swnpc_npc_get_this_point", amxx_getNpcWpIndex },
-	{ "swnpc_npc_get_this_nav_num", amxx_getNpcNavNums },
-	{ "swnpc_npc_get_this_nav_pointId", amxx_getNpcNavPointId },
-	{ "swnpc_npc_get_goal_waypoint", amxx_getGoalWaypoint },
-	{ "swnpc_npc_set_goal_waypoint", amxx_setGoalWaypoint }, 
 
 	// About Enemy / other entity
 	{ "swnpc_npc_get_movetarget", amxx_getMoveTarget},
