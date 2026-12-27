@@ -1,35 +1,41 @@
 # SwNPC pathfinding overhaul: handoff
 
-For an AI (or person) picking this up. Written 2026-12-27.
+For an AI (or person) picking this up. Updated 2026-12-27.
 
 ## The task
 
 The owner wants to replace SwNPC's pathfinding rather than keep patching it.
 SwNPC is an AMXX/Metamod NPC module for GoldSrc (CS 1.6), forked from SyPB's swnpc.
 
-**Status: the owner approved the Recast/Detour design. A first implementation
-is in, off by default (`swnpc_navmesh 0`). It has NOT been built with MSVC or run
-in game. Next step: the owner builds and tests it.**
+**Status: the owner approved replacing SwNPC waypoints outright. SwNPC now
+loads/builds its own Recast/Detour mesh, saves it per map under
+`addons/sypb/waypoints/<map>.navmesh`, and its runtime no longer imports or
+uses SyPB waypoint data. The old waypoint natives and graph source were removed.
+The SyPB DLL remains required for host-entity, logging, version, and entity-action
+integration. This source change has NOT been built with MSVC or tested in game.**
 
 ## Implemented
 
 - `SwNPC/thirdparty/recastnavigation/`: unmodified Recast and Detour (zlib).
 - `SwNPC/source/navmesh/`: engine-free BSP30 reader, navmesh build and queries.
-- `SwNPC/source/navmesh_game.cpp`: cvar, map load, clip brush check, debug view.
-- `NPC::NavigateByMesh` in `npc_ai.cpp`: used when direct chase is not possible.
-  Falls back to waypoints on ladders or when there is no complete path.
-- `SwNPC/tests/run_navmesh_test.sh`: synthetic-map tests. Run after changes.
+- `SwNPC/source/navmesh_game.cpp`: cvar, per-map load/build/save, clip brush check, debug view.
+- `SwNPC/source/navmesh/NavMesh.cpp`: BSP30 reader, Recast build, Detour queries,
+  binary mesh persistence, and local random-point queries.
+- `NPC::NavigateByMesh` in `npc_ai.cpp`: used for enemy pursuit, move targets,
+  following, and idle roaming. Direct clear paths remain a short-range optimization.
+- SwNPC no longer compiles `waypoint.cpp` or imports SyPB waypoint exports.
+- The five public waypoint natives were removed from `AMXX/swnpc.inc` and
+  `api.cpp`; this is a breaking API change by design.
 
-`swnpc_navmesh`: 0 off, 1 on, 2 on and draw the mesh near the host (blue standing,
-orange crouching). The result of the build is written to the SwNPC log.
-
-Differences from the plan below: the navigator and locomotion layers (phases 1
-and 2) were not split out; the mesh plugs into `NavigateToEntity` instead.
+`swnpc_navmesh`: 0 disables mesh processing, 1 enables load/build, 2 also draws
+the mesh near the host (blue standing, orange crouching). Default is 1.
+Meshes are stored as `addons/sypb/waypoints/<map>.navmesh`.
 
 Known gaps: no off-mesh links (ladders, jumps, drops); doors are treated as
-open; the clip brush check only tests polygon centres; waypoints are still
-required for the module to run and for wandering and goal natives; no crowd
-avoidance; the build runs on the game thread, so it hitches once per map.
+open; clip brush validation tests polygon centres; no crowd avoidance; mesh
+generation runs on the game thread and can hitch once per map. If a complete
+Detour path cannot be found, NPC navigation stops rather than falling back to
+SyPB waypoints.
 
 ## Working rules
 
@@ -44,9 +50,9 @@ avoidance; the build runs on the game thread, so it hitches once per map.
 
 | File | Contents |
 |---|---|
-| `SwNPC/source/npc_ai.cpp` | AI, enemy choice, `MoveAction`, `NavigateToEntity`, `IsDirectPathClear`, A*, waypoint following, stuck handling |
-| `SwNPC/source/waypoint.cpp` | Copy of SyPB's graph, Floyd-Warshall distance and path matrices |
-| `SwNPC/source/sypbload.cpp` | Functions imported from `sypb.dll` (waypoints, entity actions, waypoint index cache) |
+| `SwNPC/source/npc_ai.cpp` | AI, enemy choice, locomotion, direct-path checks, Detour navigation, stuck handling |
+| `SwNPC/source/navmesh_game.cpp` | Navmesh cvar, per-map mesh loading/building/saving, debug drawing |
+| `SwNPC/source/sypbload.cpp` | Only required `sypb.dll` integration (host entity, version, logging, entity actions) |
 | `SwNPC/source/npc_control.cpp` | NPC list, classes, API setters |
 | `SwNPC/source/api.cpp` | AMXX natives |
 
