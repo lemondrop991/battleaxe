@@ -7,6 +7,18 @@ static char s_cvarName[] = "npc_navmesh";
 static char s_cvarValue[] = "1";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
+static char s_standClearanceName[] = "npc_navmesh_stand_clearance";
+static char s_standClearanceValue[] = "16";
+static cvar_t s_standClearanceCvar = { s_standClearanceName, s_standClearanceValue };
+
+static char s_crouchClearanceName[] = "npc_navmesh_crouch_clearance";
+static char s_crouchClearanceValue[] = "8";
+static cvar_t s_crouchClearanceCvar = { s_crouchClearanceName, s_crouchClearanceValue };
+
+static char s_generateCommand[] = "npc_navmesh_generate";
+static bool s_commandsRegistered = false;
+static void ForceNavMeshGeneration(void);
+
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 
@@ -19,6 +31,16 @@ void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
 		CVAR_REGISTER(&s_cvar);
+	if (CVAR_GET_POINTER(s_standClearanceName) == null)
+		CVAR_REGISTER(&s_standClearanceCvar);
+	if (CVAR_GET_POINTER(s_crouchClearanceName) == null)
+		CVAR_REGISTER(&s_crouchClearanceCvar);
+
+	if (!s_commandsRegistered)
+	{
+		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
+		s_commandsRegistered = true;
+	}
 
 	g_navMesh.Clear();
 	s_buildTried = false;
@@ -46,7 +68,7 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
-static void BuildForCurrentMap(void)
+static void BuildForCurrentMap(bool forceBuild = false)
 {
 	// File I/O uses the process working directory, which may be the game root
 	// rather than the active mod directory. Ask the engine for the game folder.
@@ -76,7 +98,7 @@ static void BuildForCurrentMap(void)
 	CreateDirectoryA(sypbPath, null);
 	CreateDirectoryA(navDirectory, null);
 
-	if (g_navMesh.Load(navPath))
+	if (!forceBuild && g_navMesh.Load(navPath))
 	{
 		LogToFile("[NavMesh] Loaded %s: %d polygons", navPath, g_navMesh.PolyCount());
 		return;
@@ -94,8 +116,11 @@ static void BuildForCurrentMap(void)
 		return;
 	}
 
+	const float standClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_standClearanceName)));
+	const float crouchClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_crouchClearanceName)));
+
 	char error[128] = "";
-	const bool built = g_navMesh.Build(bsp, size, error, sizeof(error));
+	const bool built = g_navMesh.Build(bsp, size, standClearance, crouchClearance, error, sizeof(error));
 	FREE_FILE(bsp);
 
 	if (!built)
@@ -106,10 +131,19 @@ static void BuildForCurrentMap(void)
 
 	const int removed = g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked", navPath, g_navMesh.PolyCount(), removed);
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand clearance %.1f, crouch clearance %.1f)",
+			navPath, g_navMesh.PolyCount(), removed, standClearance, crouchClearance);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
+}
+
+static void ForceNavMeshGeneration(void)
+{
+	g_navMesh.Clear();
+	s_buildTried = true;
+	LogToFile("[NavMesh] Forced regeneration requested for %s", STRING(gpGlobals->mapname));
+	BuildForCurrentMap(true);
 }
 
 static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
