@@ -317,152 +317,32 @@ void NPC::TaskB_FollowEntity(void)
 
 void NPC::FindEnemy(void)
 {
-	if (m_enemyAPI != null && (FNullEnt(m_enemyAPI) || !IsAlive(m_enemyAPI) || GetTeam(m_enemyAPI) == m_npcTeam))
-		m_enemyAPI = null;
-
-	if (!FNullEnt(m_enemy))
+	if (!FNullEnt(m_enemyAPI) && IsAlive(m_enemyAPI))
 	{
-		if (!IsAlive(m_enemy) || GetTeam(m_enemy) == m_npcTeam)
-			SetEnemy(null);
+		SetEnemy(m_enemyAPI);
+		return;
 	}
 
-	if (!FNullEnt(m_moveTargetEntity))
-	{
-		if (!IsAlive(m_moveTargetEntity) || GetTeam(m_moveTargetEntity) == m_npcTeam)
-			SetMoveTarget(null);
-	}
-
-	if (m_findEnemyMode == 0)
+	if (m_enemyUpdateTime > gpGlobals->time)
 		return;
 
-	edict_t *targetEntity = null;
-	edict_t *lastCheckEntity = null;
-	float enemy_distance = 9999.9f;
+	m_enemyUpdateTime = gpGlobals->time + 0.3f;
+	ResetCheckEnemy();
 
-	if (!FNullEnt(m_enemy))
-		targetEntity = m_enemy;
-	else if (!FNullEnt(m_moveTargetEntity))
-		targetEntity = m_moveTargetEntity;
-
-	if (!FNullEnt(targetEntity))
+	for (int i = 0; i < m_checkEnemyNum; i++)
 	{
-		if (m_enemyUpdateTime > gpGlobals->time)
+		edict_t *candidate = m_checkEnemy[i];
+		if (FNullEnt(candidate) || !IsAlive(candidate))
+			continue;
+		if (IsEnemyViewable(candidate))
+		{
+			SetEnemy(candidate);
 			return;
-
-		enemy_distance = GetEntityDistance(targetEntity);
-	}
-
-	edict_t* entity = null;
-	if (!FNullEnt(m_enemyAPI))
-	{
-		targetEntity = m_enemyAPI;
-		enemy_distance = GetEntityDistance(m_enemyAPI);
-	}
-	else
-	{
-		ResetCheckEnemy();
-
-		for (int i = 0; i < checkEnemyNum; i++)
-		{
-			if (m_checkEnemy[i] == null)
-				continue;
-
-			entity = m_checkEnemy[i];
-			if (IsEnemyViewable(entity))
-			{
-				enemy_distance = m_checkEnemyDistance[i];
-				targetEntity = entity;
-				lastCheckEntity = entity;
-
-				break;
-			}
 		}
 	}
 
-	if (!FNullEnt(m_moveTargetEntity) && m_moveTargetEntity != targetEntity)
-	{
-		if (m_currentWaypointIndex != g_waypoint->GetEntityWpIndex(targetEntity))
-		{
-			float distance = GetEntityDistance(m_moveTargetEntity);
-			if (distance <= enemy_distance + 400.0f)
-			{
-				enemy_distance = distance;
-				targetEntity = null;
-			}
-		}
-	}
-
-	if (!FNullEnt(targetEntity))
-	{
-		if (lastCheckEntity != targetEntity && !IsEnemyViewable(targetEntity))
-		{
-			if (targetEntity == m_enemyAPI)
-			{
-				SetMoveTarget(targetEntity);
-				return;
-			}
-
-			targetEntity = null;
-		}
-	}
-
-	if (!FNullEnt(m_enemy) && FNullEnt (targetEntity))
-	{
-		SetMoveTarget(m_enemy);
-		return;
-	}
-
-	if (!FNullEnt(targetEntity))
-	{
-		if (m_attackDistance <= 300.0f)
-		{
-			bool moveTarget = true;
-			int srcIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-			const int destIndex = g_waypoint->GetEntityWpIndex(targetEntity);
-
-			enemy_distance = GetDistance(pev->origin, GetEntityOrigin (targetEntity));
-
-			if (srcIndex == destIndex || m_currentWaypointIndex == destIndex)
-				moveTarget = false;
-			else if (enemy_distance <= m_attackDistance)
-				moveTarget = false;
-			else if (m_attackDistance <= 120.0f)
-			{
-				if (targetEntity == m_moveTargetEntity && &m_navNode[0] != null)
-				{
-					if (m_navNode->index == destIndex)
-						moveTarget = false;
-				}
-				else
-				{
-					int movePoint = 0;
-					while (srcIndex != destIndex && movePoint < 99 && srcIndex >= 0 && destIndex >= 0)
-					{
-						srcIndex = *(g_waypoint->m_pathMatrix + (srcIndex * g_numWaypoints) + destIndex);
-						if (srcIndex < 0)
-							continue;
-
-						movePoint++;
-					}
-
-					if ((enemy_distance <= 120.0f && movePoint <= 2) ||
-						(targetEntity == m_moveTargetEntity && movePoint <= 1))
-						moveTarget = false;
-				}
-			}
-
-			if (!moveTarget)
-			{
-				SetEnemy(targetEntity);
-
-				return;
-			}
-
-			SetMoveTarget(targetEntity);
-		}
-		else
-			SetEnemy(targetEntity);
-	}
+	if (!FNullEnt(m_enemy))
+		SetEnemy(null);
 }
 
 void NPC::ResetCheckEnemy(void)
@@ -851,7 +731,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	return false;
 }
 
-// Follows a navmesh path. Returns false to leave the job to the waypoints:
+// Follows a path over the SwNPC-owned navmesh.
 // navmesh off, on a ladder, or no complete path (ladders and jumps are not in
 // the mesh yet).
 bool NPC::NavigateByMesh(const Vector &targetOrigin)
@@ -1243,451 +1123,6 @@ void NPC::DeleteSearchNodes(void)
 	m_navRetryTime = -1.0f;
 }
 
-void NPC::FindShortestPath(int srcIndex, int destIndex)
-{
-	DeleteSearchNodes();
-
-	if (g_numWaypoints <= 0 || g_numWaypoints > Const_MaxWaypoints || srcIndex < 0 || srcIndex >= g_numWaypoints ||
-		destIndex < 0 || destIndex >= g_numWaypoints)
-	{
-		m_goalWaypoint = -1;
-		return;
-	}
-
-	struct AStarNode
-	{
-		float g;
-		int parent;
-		bool open;
-		bool closed;
-	};
-
-	AStarNode nodes[Const_MaxWaypoints];
-	for (int i = 0; i < g_numWaypoints; i++)
-	{
-		nodes[i].g = 99999999.0f;
-		nodes[i].parent = -1;
-		nodes[i].open = false;
-		nodes[i].closed = false;
-	}
-
-	const bool avoidBlockedEdge = (m_blockedWaypointUntil > gpGlobals->time &&
-		m_blockedWaypointFrom >= 0 && m_blockedWaypointFrom < g_numWaypoints &&
-		m_blockedWaypointTo >= 0 && m_blockedWaypointTo < g_numWaypoints);
-
-	if (m_blockedWaypointUntil <= gpGlobals->time)
-	{
-		m_blockedWaypointFrom = -1;
-		m_blockedWaypointTo = -1;
-		m_blockedWaypointUntil = -1.0f;
-	}
-
-	nodes[srcIndex].g = 0.0f;
-	nodes[srcIndex].open = true;
-
-	bool pathFound = false;
-	for (int iteration = 0; iteration < g_numWaypoints; iteration++)
-	{
-		int current = -1;
-		float bestCost = 99999999.0f;
-
-		// The graph is small (1024 nodes max). A bounded open-set scan keeps
-		// this implementation allocation-free and deterministic.
-		for (int i = 0; i < g_numWaypoints; i++)
-		{
-			if (!nodes[i].open)
-				continue;
-
-			const float heuristic = GetDistance(g_waypoint->g_waypointPointOrigin[i],
-				g_waypoint->g_waypointPointOrigin[destIndex]) * 0.5f;
-			const float cost = nodes[i].g + heuristic;
-			if (cost < bestCost)
-			{
-				bestCost = cost;
-				current = i;
-			}
-		}
-
-		if (current == -1)
-			break;
-
-		if (current == destIndex)
-		{
-			pathFound = true;
-			break;
-		}
-
-		nodes[current].open = false;
-		nodes[current].closed = true;
-
-		for (int edge = 0; edge < Const_MaxPathIndex; edge++)
-		{
-			const int next = g_waypoint->g_wpConnectionIndex[current][edge];
-			if (next < 0 || next >= g_numWaypoints)
-				continue;
-
-			if (avoidBlockedEdge &&
-				((current == m_blockedWaypointFrom && next == m_blockedWaypointTo) ||
-				 (current == m_blockedWaypointTo && next == m_blockedWaypointFrom)))
-				continue;
-
-			float edgeCost = g_waypoint->g_wpConnectionDistance[current][edge];
-			if (edgeCost <= 0.0f)
-				edgeCost = GetDistance(g_waypoint->g_waypointPointOrigin[current],
-					g_waypoint->g_waypointPointOrigin[next]);
-
-			if (g_waypoint->g_waypointPointFlag[current] & WAYPOINT_CROUCH ||
-				g_waypoint->g_waypointPointFlag[next] & WAYPOINT_CROUCH)
-				edgeCost *= 50.0f;
-
-			const float newCost = nodes[current].g + edgeCost;
-			if (newCost >= nodes[next].g)
-				continue;
-
-			nodes[next].g = newCost;
-			nodes[next].parent = current;
-			nodes[next].open = true;
-			nodes[next].closed = false;
-		}
-	}
-
-	// If there was no temporary edge exclusion, retain the legacy Floyd path
-	// as a safety fallback for unusual or incomplete waypoint connection data.
-	if (!pathFound && !avoidBlockedEdge && g_waypoint->m_pathMatrix != null)
-	{
-		int current = srcIndex;
-		int reversePath[Const_MaxWaypoints];
-		int count = 0;
-
-		while (current != destIndex && count < g_numWaypoints)
-		{
-			reversePath[count++] = current;
-			current = *(g_waypoint->m_pathMatrix + (current * g_numWaypoints) + destIndex);
-			if (current < 0 || current >= g_numWaypoints)
-				break;
-		}
-
-		if (current == destIndex)
-		{
-			reversePath[count++] = destIndex;
-			PathNode *tail = null;
-			for (int i = 0; i < count; i++)
-			{
-				PathNode *node = new PathNode;
-				if (node == null)
-				{
-					DeleteSearchNodes();
-					m_goalWaypoint = -1;
-					return;
-				}
-
-				node->index = reversePath[i];
-				node->next = null;
-				if (m_navNodeStart == null)
-					m_navNodeStart = node;
-				else
-					tail->next = node;
-				tail = node;
-			}
-
-			m_navNode = m_navNodeStart;
-			return;
-		}
-	}
-
-	if (!pathFound)
-	{
-		m_goalWaypoint = -1;
-		return;
-	}
-
-	// Reconstruct the A* route from destination back to source, then build
-	// the linked list in forward order.
-	int reversePath[Const_MaxWaypoints];
-	int count = 0;
-	int current = destIndex;
-	while (current != -1 && count < g_numWaypoints)
-	{
-		reversePath[count++] = current;
-		if (current == srcIndex)
-			break;
-		current = nodes[current].parent;
-	}
-
-	if (count == 0 || reversePath[count - 1] != srcIndex)
-	{
-		m_goalWaypoint = -1;
-		return;
-	}
-
-	PathNode *tail = null;
-	for (int i = count - 1; i >= 0; i--)
-	{
-		PathNode *node = new PathNode;
-		if (node == null)
-		{
-			DeleteSearchNodes();
-			m_goalWaypoint = -1;
-			return;
-		}
-
-		node->index = reversePath[i];
-		node->next = null;
-		if (m_navNodeStart == null)
-			m_navNodeStart = node;
-		else
-			tail->next = node;
-		tail = node;
-	}
-
-	m_navNode = m_navNodeStart;
-}
-
-
-bool NPC::GoalIsValid(void)
-{
-	const int goal = m_goalWaypoint;
-
-	if (goal == -1)
-		return false;
-	else if (goal == m_currentWaypointIndex)
-		return true;
-	else if (m_navNode == null)
-		return false;
-
-	PathNode *node = m_navNode;
-
-	while (node->next != null)
-		node = node->next;
-
-	if (node->index == goal)
-		return true;
-
-	return false;
-}
-
-bool NPC::DoWaypointNav (void)
-{
-	if (g_numWaypoints <= 0)
-		return false;
-
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-		FindWaypoint();
-
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-		return false;
-
-	const float waypointDistance = GetDistance(GetBaseSizeOrigin(), m_waypointOrigin);
-	float desiredDistance = g_waypoint->g_waypointPointRadius[m_currentWaypointIndex];
-	
-	if (desiredDistance < 16.0f && waypointDistance < 30.0f)
-	{
-		Vector nextFrameOrigin = GetBaseSizeOrigin() + (pev->velocity * m_frameInterval);
-
-		if (GetDistance(nextFrameOrigin, m_waypointOrigin) >= waypointDistance)
-			desiredDistance = waypointDistance + 1.0f;
-	}
-	
-	if (waypointDistance < desiredDistance)
-	{
-		if (m_goalWaypoint == m_currentWaypointIndex)
-			return true;
-		else if (m_navNode == null)
-			return false;
-
-		HeadTowardWaypoint();
-		return false;
-	}
-
-	return false;
-}
-
-void NPC::HeadTowardWaypoint(void)
-{
-	FindWaypoint();
-	if (m_navNode == null)
-		return;
-
-	int ladderPoint = -1;
-	bool waitOtherEntityUseLadder = false;
-
-	m_crouchAction = false;
-	m_testValue = false;
-
-	if (m_navNode->next != null)
-	{
-		int i;
-		const int destIndex = m_navNode->next->index;
-
-		if (g_waypoint->g_waypointPointFlag[destIndex] & WAYPOINT_LADDER)
-			ladderPoint = destIndex;
-		else if (m_navNode->next->next != null && g_waypoint->g_waypointPointFlag[m_navNode->next->next->index] & WAYPOINT_LADDER)
-			ladderPoint = m_navNode->next->next->index;
-
-		if (ladderPoint != -1 && pev->solid != SOLID_NOT && !IsOnLadder(m_iEntity))
-		{
-			edict_t* entity = null;
-			for (i = 0; (i < gpGlobals->maxClients && !waitOtherEntityUseLadder); i++)
-			{
-				entity = INDEXENT(i + 1);
-				if (!IsAlive(entity) || entity->v.solid == SOLID_NOT || !IsOnLadder(entity))
-					continue;
-
-				if (GetDistance2D(g_waypoint->g_waypointPointOrigin[ladderPoint] - entity->v.origin) <= 10.0f)
-					waitOtherEntityUseLadder = true;
-			}
-
-			const bool goUP = (g_waypoint->g_waypointPointOrigin[ladderPoint].z > pev->origin.z);
-			for (i = 0; (i < MAX_NPC && !waitOtherEntityUseLadder); i++)
-			{
-				NPC* npc = g_npcManager->IsSwNPCForNum(i);
-				if (npc == null || npc == this)
-					continue;
-
-				entity = npc->m_iEntity;
-				if (!IsAlive(entity) || entity->v.solid == SOLID_NOT || !IsOnLadder(entity))
-					continue;
-				
-				if (GetDistance2D(g_waypoint->g_waypointPointOrigin[ladderPoint] - entity->v.origin) > 10.0f)
-					continue;
-
-				if (npc->m_destOrigin != nullvec)
-				{
-					if (goUP && npc->m_destOrigin.z > entity->v.origin.z)
-						continue;
-
-					if (!goUP && npc->m_destOrigin.z < entity->v.origin.z)
-						continue;
-				}
-
-				waitOtherEntityUseLadder = true;
-			}
-
-			m_testValue = waitOtherEntityUseLadder;
-
-			if (waitOtherEntityUseLadder)
-			{
-				const float waitTime = RANDOM_FLOAT(0.8f, 1.3f);
-				m_waitLadderTime = gpGlobals->time + waitTime;
-				return;
-			}
-		}
-
-		if (g_waypoint->g_waypointPointFlag[destIndex] & WAYPOINT_CROUCH)
-			m_crouchAction = true;
-
-		for (i = 0; i < Const_MaxPathIndex; i++)
-		{
-			if (g_waypoint->g_wpConnectionIndex[m_navNode->index][i] != destIndex)
-				continue;
-
-			m_desiredVelocity = g_waypoint->g_wpConnectionVelocity[m_navNode->index][i];
-			if (g_waypoint->g_wpConnectionFlags[m_navNode->index][i] & PATHFLAG_JUMP)
-				m_jumpAction = true;
-
-			break;
-		}
-	}
-
-	m_oldNavIndex = m_navNode->index;
-	m_navNode = m_navNode->next;
-
-	if (m_navNode != null)
-	{
-		m_currentWaypointIndex = m_navNode->index;
-		SetNPCNewWaypointPoint(m_iEntity, m_navNode->index);
-	}
-
-	SetWaypointOrigin();
-}
-
-bool NPC::FindWaypoint(void)
-{
-	bool needFindWaypont = false;
-	if (g_numWaypoints <= 0)
-		return false;
-
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-		needFindWaypont = true;
-	 
-	if (needFindWaypont)
-	{
-		DeleteSearchNodes();
-		m_currentWaypointIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-		SetWaypointOrigin();
-	}
-
-	return needFindWaypont;
-}
-
-void NPC::SetWaypointOrigin(void)
-{
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-	{
-		m_waypointOrigin = pev != null ? pev->origin : nullvec;
-		return;
-	}
-
-	const Vector baseOrigin = g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex];
-	m_waypointOrigin = baseOrigin;
-
-	const float radius = g_waypoint->g_waypointPointRadius[m_currentWaypointIndex];
-	if (radius <= 0.0f || m_navNode == null || m_navNode->next == null)
-		return;
-
-	const int nextIndex = m_navNode->next->index;
-	if (nextIndex < 0 || nextIndex >= g_numWaypoints)
-		return;
-
-	float bestDistance = 999999.0f;
-	Vector bestOrigin = baseOrigin;
-	bool foundCandidate = false;
-
-	for (int i = 0; i < 5; i++)
-	{
-		Vector candidate = baseOrigin;
-		candidate.x += RANDOM_FLOAT(-radius, radius);
-		candidate.y += RANDOM_FLOAT(-radius, radius);
-
-		TraceResult tr;
-		TraceHull(candidate, candidate, ignore_monsters, ignore_glass, human_hull, m_iEntity, &tr);
-		if (tr.fStartSolid || tr.fAllSolid)
-			continue;
-
-		// Ordinary ground waypoints must still have floor beneath the candidate.
-		// Ladder points are exempt because their valid position may be airborne.
-		if (!(g_waypoint->g_waypointPointFlag[m_currentWaypointIndex] & WAYPOINT_LADDER))
-		{
-			const Vector candidateBottom = candidate + (GetBottomOrigin(m_iEntity) - GetEntityOrigin(m_iEntity));
-			TraceLine(candidateBottom + Vector(0.0f, 0.0f, 20.0f),
-				candidateBottom - Vector(0.0f, 0.0f, 40.0f),
-				ignore_monsters, ignore_glass, m_iEntity, &tr);
-
-			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
-				fabs(tr.vecEndPos.z - candidateBottom.z) > 24.0f)
-				continue;
-		}
-
-		const float distance = GetDistance2D(pev->origin, candidate) +
-			GetDistance2D(candidate, g_waypoint->g_waypointPointOrigin[nextIndex]);
-
-		if (distance < bestDistance)
-		{
-			bestDistance = distance;
-			bestOrigin = candidate;
-			foundCandidate = true;
-		}
-	}
-
-	if (foundCandidate)
-		m_waypointOrigin = bestOrigin;
-}
-
-int NPC::GetNavDataAPI(int data)
-{
-	return -1;
-}
-
 void NPC::BaseSequence()
 {
 	m_pmodel = null;
@@ -1730,99 +1165,34 @@ void NPC::DebugModeMsg(void)
 	if (IsValidPlayer(INDEXENT(g_hostEntity->v.iuser2)))
 		return;
 
-	char gamemodName[80];
-	switch (g_gameMode)
-	{
-	case MODE_BASE:
-		sprintf(gamemodName, "Normal");
-		break;
-
-	case MODE_DM:
-		printf(gamemodName, "DeathMatch");
-		break;
-
-	case MODE_ZP:
-		sprintf(gamemodName, "Zombie");
-		break;
-
-	case MODE_NOTEAM:
-		sprintf(gamemodName, "No Team");
-		break;
-
-	case MODE_ZH:
-		sprintf(gamemodName, "Zombie Hell");
-		break;
-
-	default:
-		sprintf(gamemodName, "UNKNOWN MODE");
-	}
-
-	char taskName[80];
+	char taskName[32];
 	if (m_task & TASK_ENEMY)
 		sprintf(taskName, "TASK_ENEMY");
 	else if (m_task & TASK_MOVETOTARGET)
 		sprintf(taskName, "TASK_MOVETOTARGET");
 	else
-		sprintf(taskName, "TASK_NORMAL");
+		sprintf(taskName, "TASK_IDLE");
 
-	char enemyName[80];
-
-	// SyPB Pro P.42 - small improve
+	char enemyName[96];
 	if (!FNullEnt(m_enemy))
 		sprintf(enemyName, "[E]: %s", GetEntityName(m_enemy));
 	else if (!FNullEnt(m_moveTargetEntity))
 		sprintf(enemyName, "[MT]: %s", GetEntityName(m_moveTargetEntity));
 	else
-		sprintf(enemyName, ": %s", GetEntityName(null));
+		sprintf(enemyName, "none");
 
-
-	// P.45 - Debugs Mode improve
-	char npcTeam[33];
-	if (m_npcTeam == 0)
-		sprintf(npcTeam, "TR");
-	else if (m_npcTeam == 1)
-		sprintf(npcTeam, "CT");
-	else
-		sprintf(npcTeam, "Team-%d", m_npcTeam);
-
-	int navIndex[2] = { -1, -1 };
-	PathNode *navid = &m_navNode[0];
-	while (navid != null)
-	{
-		if (navIndex[0] == -1)
-			navIndex[0] = navid->index;
-		else if (navIndex[1] == -1)
-		{
-			navIndex[1] = navid->index;
-			break;
-		}
-
-		navid = navid->next;
-	}
-
-	char outputBuffer[1024];
-	sprintf(outputBuffer, "\n\n\n\n\n\n\n Game Mode: %s NPC Count: %d/%d"
-		"\n [%s] ID: %d \n Health: %.0f/%.0f Team: %s\n"
-		"Attack_ Damage: %.0f Count: %d Discount: %.0f Time: %.0f\n"
-		"Task: %s \nEnemy%s\n\n"
-
-		"CWI: %d  GI: %d\n"
-		"Nav: %d  Next Nav :%d\n"
-		"Move Speed: %.2f  Speed: %.2f\n"
-		"Crouch: %s Jump: %s\n"
-		"On Floor: %s On Ladder: %s\n"
-		"Testing: %s", 
-		gamemodName, g_npcManager->g_SwNPCNum, MAX_NPC, 
-		GetEntityName(m_iEntity), ENTINDEX (m_iEntity), pev->health, pev->max_health, npcTeam,
-		m_attackDamage, m_attackCount, m_attackDistance, m_attackDelayTime,
-		taskName, enemyName,
-		m_currentWaypointIndex, m_goalWaypoint,
-		navIndex[0], navIndex[1],
+	char outputBuffer[512];
+	sprintf(outputBuffer, "\\n\\n\\n\\n\\n\\n\\nNPC Count: %d/%d"
+		"\\n[%s] ID: %d Health: %.0f/%.0f"
+		"\\nTask: %s Enemy: %s"
+		"\\nNavMesh: %s Path: %d/%d"
+		"\\nMove Speed: %.2f Speed: %.2f"
+		"\\nCrouch: %s Jump: %s",
+		g_npcManager->g_SwNPCNum, MAX_NPC, GetEntityName(m_iEntity), ENTINDEX(m_iEntity),
+		pev->health, pev->max_health, taskName, enemyName,
+		g_navMesh.IsLoaded() ? "ready" : "missing", m_navPathIndex, m_navPathCount,
 		m_moveSpeed, GetDistance2D(pev->velocity),
-		//m_crouchAction ? "Yes" : "No", m_jumpAction ? "Yes" : "No",
-		(pev->flags & FL_DUCKING) ? "Yes" : "No", m_jumpAction ? "Yes" : "No",
-		IsOnFloor (m_iEntity) ? "Yes" : "No", IsOnLadder (m_iEntity) ? "Yes" : "No",
-		m_testValue ? "Yes" : "No");
+		(pev->flags & FL_DUCKING) ? "Yes" : "No", m_jumpAction ? "Yes" : "No");
 
 	MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, null, g_hostEntity);
 	WRITE_BYTE(TE_TEXTMESSAGE);
@@ -1841,77 +1211,11 @@ void NPC::DebugModeMsg(void)
 	WRITE_SHORT(FixedUnsigned16(0, 1 << 8));
 	WRITE_SHORT(FixedUnsigned16(0, 1 << 8));
 	WRITE_SHORT(FixedUnsigned16(1.0, 1 << 8));
-	WRITE_STRING(const_cast <const char *> (&outputBuffer[0]));
+	WRITE_STRING(outputBuffer);
 	MESSAGE_END();
 
 	if (!FNullEnt(m_enemy))
 		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin(m_enemy), Color(255, 0, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
-
-	if (!FNullEnt (m_moveTargetEntity))
-		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin (m_moveTargetEntity), Color(0, 255, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
-
-	PathNode *node = &m_navNode[0];
-	Vector src = nullvec;
-
-	while (node != null)
-	{
-		int wpIndex = node->index;
-
-		src = g_waypoint->g_waypointPointOrigin[node->index];
-		node = node->next;
-
-		if (node != null)
-		{
-			bool jumpPoint = false;
-			for (int j = 0; j < Const_MaxPathIndex; j++)
-			{
-				if (g_waypoint->g_wpConnectionIndex[wpIndex][j] != node->index)
-					continue;
-
-				if (g_waypoint->g_wpConnectionFlags[wpIndex][j] & PATHFLAG_JUMP)
-				{
-					jumpPoint = true;
-					break;
-				}
-			}
-
-			if (!jumpPoint)
-				DrawLine(g_hostEntity, src, g_waypoint->g_waypointPointOrigin[node->index],
-					Color(255, 100, 55, 20), 15, 0, 8, 1, LINE_SIMPLE);
-			else
-				DrawLine(g_hostEntity, src, g_waypoint->g_waypointPointOrigin[node->index],
-					Color(255, 0, 0, 20), 15, 0, 8, 1, LINE_SIMPLE);
-		}
-		else
-			DrawLine(g_hostEntity, src, src + Vector(0, 0, 40),
-				Color(255, 255, 255, 100), 15, 0, 8, 1, LINE_SIMPLE);
-	}
-
-	if (g_waypoint->GetEntityWpIndex(m_iEntity) != -1)
-	{
-		src = g_waypoint->g_waypointPointOrigin[g_waypoint->GetEntityWpIndex(m_iEntity)];
-		DrawLine(g_hostEntity, src, src + Vector(0, 0, 40),
-			Color(255, 0, 0, 100), 15, 0, 8, 1, LINE_SIMPLE);
-	}
-
-	if (m_currentWaypointIndex != -1)
-	{
-		src = g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex];
-		DrawLine(g_hostEntity, src, src + Vector(0, 0, 40),
-			Color(0, 255, 0, 100), 15, 0, 8, 1, LINE_SIMPLE);
-	}
-
-	if (m_waypointOrigin != nullvec)
-	{
-		src = m_waypointOrigin;
-		DrawLine(g_hostEntity, src, src + Vector(0, 0, 40),
-			Color(255, 0, 255, 100), 15, 0, 8, 1, LINE_SIMPLE);
-	}
-
-	if (m_goalWaypoint != -1)
-	{
-		src = g_waypoint->g_waypointPointOrigin[m_goalWaypoint];
-		DrawLine(g_hostEntity, src, src + Vector(0, 0, 40),
-			Color(0, 0, 255, 100), 15, 0, 8, 1, LINE_SIMPLE);
-	}
+	if (!FNullEnt(m_moveTargetEntity))
+		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin(m_moveTargetEntity), Color(0, 255, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
 }  
