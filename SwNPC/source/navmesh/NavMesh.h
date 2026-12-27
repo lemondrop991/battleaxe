@@ -35,7 +35,7 @@ namespace swnav
 
 		// Returns the number of points written, 0 if there is no path. partial is
 		// set when the path stops short of the goal.
-		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, bool *partial) const;
+		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const;
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 
 		// Disables every polygon whose centre fails the test. Returns how many.
