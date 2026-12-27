@@ -140,6 +140,7 @@ int NPCControl::SpawnClass(int id, Vector origin)
  if (id<0 || id>=MAX_NPC_CLASSES || !m_definitions[id].used) return -1;
  const NPCDefinition &d=m_definitions[id];
  int entityId=AddNPC(d.className,d.model,d.maxHealth,d.maxSpeed,d.team,origin);
+ if (entityId <= 0) return entityId;
  NPC *npc=IsSwNPC(entityId); if (!npc) return entityId;
  npc->m_npcClass=id; SetAttackDamage(entityId,d.attackDamage); SetAttackCount(entityId,d.attackCount);
  SetAttackDistance(entityId,d.attackDistance); SetAttackDelayTime(entityId,d.attackDelayTime); SetDeadRemoveTime(entityId,d.deadRemoveTime);
@@ -220,6 +221,7 @@ void NPCControl::RemoveAll(void)
 	}
 
 	UpdateNPCNum();
+	ClearSelection();
 }
 
 int NPCControl::SetTeam(int npcId, int team)
