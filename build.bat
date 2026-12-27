@@ -1,13 +1,11 @@
 @echo off
 setlocal EnableExtensions
 
-rem SyPB / SwNPC Windows x86 build.
+rem SyPB / SwNPC Windows x86 build and local game deployment.
 rem Requires Visual Studio 2022 Build Tools with:
 rem   - Desktop development with C++
 rem   - MSVC v143 x86/x64 build tools
 rem   - Windows 10/11 SDK
-rem The solution already contains the SDK headers it needs; no CMake or
-rem separate dependency download step is required.
 
 set "ROOT=%~dp0"
 set "SOLUTION=%ROOT%Project_SyPB.sln"
@@ -15,6 +13,13 @@ set "OUTPUT=%ROOT%Project_OutPut_Release"
 set "PACKAGE=%ROOT%build\release"
 set "CONFIG=SyPB_Release"
 set "PLATFORM=Win32"
+
+rem Local Counter-Strike 1.6 installation destinations.
+set "GAME_ADDONS=C:\Games\GMS\Counter Strike 1.6 Lite b8684\cstrike\addons"
+set "SYPB_DLL_DIR=%GAME_ADDONS%\sypb\dlls"
+set "AMXX_MODULE_DIR=%GAME_ADDONS%\amxmodx\modules"
+set "AMXX_INCLUDE_DIR=%GAME_ADDONS%\amxmodx\scripting\include"
+set "AMXX_SCRIPTING_DIR=%GAME_ADDONS%\amxmodx\scripting"
 
 echo.
 echo ========================================
@@ -55,14 +60,30 @@ echo Using: "%MSBUILD%"
 echo Configuration: %CONFIG%^|%PLATFORM%
 echo.
 
-"%MSBUILD%" "%SOLUTION%" /m /nologo /verbosity:minimal /p:Configuration=%CONFIG% /p:Platform=%PLATFORM% /p:BuildProjectReferences=true
+rem Remove generated output and staging folders so stale DLLs cannot be
+rem mistaken for newly built files. These paths are inside the repository.
+echo Cleaning previous build output...
+if exist "%OUTPUT%" rmdir /s /q "%OUTPUT%"
+if exist "%PACKAGE%" rmdir /s /q "%PACKAGE%"
+
+if exist "%OUTPUT%" (
+    echo ERROR: Could not remove "%OUTPUT%".
+    exit /b 1
+)
+if exist "%PACKAGE%" (
+    echo ERROR: Could not remove "%PACKAGE%".
+    exit /b 1
+)
+
+rem Rebuild all projects rather than relying on incremental timestamps.
+"%MSBUILD%" "%SOLUTION%" /t:Rebuild /m /nologo /verbosity:minimal /p:Configuration=%CONFIG% /p:Platform=%PLATFORM% /p:BuildProjectReferences=true
 if errorlevel 1 (
     echo.
     echo ERROR: Build failed. See the MSBuild errors above.
     exit /b 1
 )
 
-rem Verify that all three expected x86 DLLs were produced.
+rem Verify that all three expected x86 DLLs were produced by this build.
 if not exist "%OUTPUT%\sypb.dll" (
     echo ERROR: Missing SyPB bot binary: "%OUTPUT%\sypb.dll"
     exit /b 1
@@ -76,37 +97,57 @@ if not exist "%OUTPUT%\SwNPC_amxx.dll" (
     exit /b 1
 )
 
-rem Collect distributable binaries and Pawn include files in one folder.
-if not exist "%PACKAGE%" mkdir "%PACKAGE%"
-if errorlevel 1 (
-    echo ERROR: Could not create "%PACKAGE%".
+rem Verify the Pawn include files before deploying anything.
+if not exist "%ROOT%AMXX\sypb.inc" (
+    echo ERROR: Missing AMXX include: "%ROOT%AMXX\sypb.inc"
+    exit /b 1
+)
+if not exist "%ROOT%AMXX\swnpc.inc" (
+    echo ERROR: Missing AMXX include: "%ROOT%AMXX\swnpc.inc"
     exit /b 1
 )
 
-copy /y "%OUTPUT%\sypb.dll" "%PACKAGE%\sypb.dll" >nul
-if errorlevel 1 exit /b 1
-copy /y "%OUTPUT%\sypb_amxx.dll" "%PACKAGE%\sypb_amxx.dll" >nul
-if errorlevel 1 exit /b 1
-copy /y "%OUTPUT%\SwNPC_amxx.dll" "%PACKAGE%\SwNPC_amxx.dll" >nul
-if errorlevel 1 exit /b 1
+rem Create the game's destination folders if they do not already exist.
+if not exist "%SYPB_DLL_DIR%" mkdir "%SYPB_DLL_DIR%"
+if errorlevel 1 goto :deploy_failed
+if not exist "%AMXX_MODULE_DIR%" mkdir "%AMXX_MODULE_DIR%"
+if errorlevel 1 goto :deploy_failed
+if not exist "%AMXX_INCLUDE_DIR%" mkdir "%AMXX_INCLUDE_DIR%"
+if errorlevel 1 goto :deploy_failed
 
-if not exist "%PACKAGE%\include" mkdir "%PACKAGE%\include"
-if exist "%ROOT%AMXX\sypb.inc" copy /y "%ROOT%AMXX\sypb.inc" "%PACKAGE%\include\sypb.inc" >nul
-if exist "%ROOT%AMXX\swnpc.inc" copy /y "%ROOT%AMXX\swnpc.inc" "%PACKAGE%\include\swnpc.inc" >nul
+rem Deploy the freshly built binaries. /Y replaces existing files silently.
+echo Deploying files to:
+echo   "%GAME_ADDONS%"
+copy /y "%OUTPUT%\sypb.dll" "%SYPB_DLL_DIR%\sypb.dll" >nul
+if errorlevel 1 goto :deploy_failed
+copy /y "%OUTPUT%\sypb_amxx.dll" "%AMXX_MODULE_DIR%\sypb_amxx.dll" >nul
+if errorlevel 1 goto :deploy_failed
+copy /y "%OUTPUT%\SwNPC_amxx.dll" "%AMXX_MODULE_DIR%\SwNPC_amxx.dll" >nul
+if errorlevel 1 goto :deploy_failed
+copy /y "%ROOT%AMXX\sypb.inc" "%AMXX_INCLUDE_DIR%\sypb.inc" >nul
+if errorlevel 1 goto :deploy_failed
+copy /y "%ROOT%AMXX\swnpc.inc" "%AMXX_INCLUDE_DIR%\swnpc.inc" >nul
+if errorlevel 1 goto :deploy_failed
+
+rem Future example .sma plugins should be placed in:
+rem   "%AMXX_SCRIPTING_DIR%"
 
 echo.
 echo ========================================
-echo   BUILD SUCCEEDED
+echo   BUILD AND DEPLOY SUCCEEDED
 echo ========================================
-echo Output: "%PACKAGE%"
 echo.
-echo Built binaries:
-echo   sypb.dll         - SyPB bot plugin
-echo   sypb_amxx.dll    - SyPB AMXX API module
-echo   SwNPC_amxx.dll   - SwNPC AMXX module
-echo.
-echo AMXX include files are in: "%PACKAGE%\include"
-echo The binaries are staged only; install them into your
-echo GoldSrc server's correct plugin/module folders manually.
+echo Game files updated:
+echo   "%SYPB_DLL_DIR%\sypb.dll"
+echo   "%AMXX_MODULE_DIR%\sypb_amxx.dll"
+echo   "%AMXX_MODULE_DIR%\SwNPC_amxx.dll"
+echo   "%AMXX_INCLUDE_DIR%\sypb.inc"
+echo   "%AMXX_INCLUDE_DIR%\swnpc.inc"
 echo.
 exit /b 0
+
+:deploy_failed
+echo.
+echo ERROR: Deployment failed. Check that the game folders are writable
+echo and that the DLL files are not locked by a running game/server.
+exit /b 1
