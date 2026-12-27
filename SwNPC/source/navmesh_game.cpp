@@ -3,7 +3,7 @@
 
 swnav::NavMesh g_navMesh;
 
-static char s_cvarName[] = "swnpc_navmesh";
+static char s_cvarName[] = "npc_navmesh";
 static char s_cvarValue[] = "1";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
