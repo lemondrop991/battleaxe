@@ -1084,7 +1084,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 				fabs(targetOrigin.z - g_waypoint->g_waypointPointOrigin[i].z) > 128.0f)
 				continue;
 
-			if (i == m_currentWaypointIndex && targetDistance > stopDistance + 24.0f)
+			if (i == m_currentWaypointIndex && targetDistance > stopDistance + 4.0f)
 				continue;
 
 			const int routeDistance = *(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + i);
