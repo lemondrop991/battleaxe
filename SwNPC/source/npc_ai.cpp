@@ -1507,6 +1507,11 @@ void NPC::FindShortestPath(int srcIndex, int destIndex)
 	}
 
 	PathNode *node = new PathNode;
+	if (node == null)
+	{
+		m_goalWaypoint = -1;
+		return;
+	}
 
 	node->index = srcIndex;
 	node->next = null;
@@ -1514,21 +1519,35 @@ void NPC::FindShortestPath(int srcIndex, int destIndex)
 	m_navNodeStart = node;
 	m_navNode = m_navNodeStart;
 
-	while (srcIndex != destIndex)
+	int pathSteps = 0;
+	while (srcIndex != destIndex && pathSteps++ < g_numWaypoints)
 	{
 		srcIndex = *(g_waypoint->m_pathMatrix + (srcIndex * g_numWaypoints) + destIndex);
-		if (srcIndex < 0)
+		if (srcIndex < 0 || srcIndex >= g_numWaypoints)
 		{
+			DeleteSearchNodes();
 			m_goalWaypoint = -1;
-
 			return;
 		}
 
-		node->next = new PathNode ();
-		node = node->next;
+		PathNode *nextNode = new PathNode;
+		if (nextNode == null)
+		{
+			DeleteSearchNodes();
+			m_goalWaypoint = -1;
+			return;
+		}
 
-		node->index = srcIndex;
-		node->next = null;
+		nextNode->index = srcIndex;
+		nextNode->next = null;
+		node->next = nextNode;
+		node = nextNode;
+	}
+
+	if (srcIndex != destIndex)
+	{
+		DeleteSearchNodes();
+		m_goalWaypoint = -1;
 	}
 }
 
