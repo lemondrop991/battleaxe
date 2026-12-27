@@ -36,7 +36,7 @@ public swnpc_init()
 
     if (g_zombieClass < 0)
     {
-        log_amx("[SwNPC] Failed to register zombie class.");
+        log_amx("[SwNPC] Failed to register zombie class (result: %d).", g_zombieClass);
         return;
     }
 
@@ -62,7 +62,8 @@ public cmd_spawn_zombie(id)
     new npc = swnpc_spawn(g_zombieClass, origin);
     if (npc <= 0)
     {
-        client_print(id, print_chat, "[SwNPC] Failed to spawn zombie.");
+        log_amx("[SwNPC] Failed to spawn zombie (class: %d, result: %d).", g_zombieClass, npc);
+        client_print(id, print_chat, "[SwNPC] Spawn failed (class %d, result %d). Check swnpc.log.", g_zombieClass, npc);
         return PLUGIN_HANDLED;
     }
 
