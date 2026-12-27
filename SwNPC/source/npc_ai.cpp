@@ -1118,14 +1118,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return false;
 	}
 
-	if (m_goalWaypoint == destinationIndex && m_navNode == null &&
-		m_blockedWaypointUntil > gpGlobals->time)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-		return false;
-	}
-
 	if (m_goalWaypoint != destinationIndex || !GoalIsValid())
 	{
 		DeleteSearchNodes();
