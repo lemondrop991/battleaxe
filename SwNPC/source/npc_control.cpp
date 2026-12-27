@@ -14,6 +14,12 @@ NPCControl::NPCControl(void)
 
 void NPCControl::Think(void)
 {
+	static char debugName[] = "npc_debug";
+	static char debugValue[] = "0";
+	static cvar_t debugCvar = { debugName, debugValue };
+	if (CVAR_GET_POINTER(debugName) == null)
+		CVAR_REGISTER(&debugCvar);
+
 	if (g_SwNPCNum <= 0)
 		return;
 
@@ -26,7 +32,7 @@ void NPCControl::Think(void)
 	g_gameMode = int(CVAR_GET_FLOAT("sypb_gamemod"));
 	g_debugNPC = null;
 
-	if (CVAR_GET_FLOAT("sypb_debug") >= 2 && IsValidPlayer(g_hostEntity))
+	if (CVAR_GET_FLOAT("npc_debug") >= 1.0f && IsValidPlayer(g_hostEntity))
 		DebugModeMsg();
 
 	for (int i = 0; i < MAX_NPC; i++)
