@@ -999,7 +999,34 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return true;
 	}
 
-	m_directMove = false;
+	// Waypoints are not tracked during direct pursuit, so the last route node
+	// may be far behind us (or behind a wall). Re-anchor before routing again.
+	if (m_directMove)
+	{
+		m_directMove = false;
+
+		float bestAnchor = 99999999.0f;
+		int anchorIndex = -1;
+		for (int i = 0; i < g_numWaypoints; i++)
+		{
+			const float anchorDistance = GetDistance(pev->origin, g_waypoint->g_waypointPointOrigin[i]);
+			if (anchorDistance < bestAnchor && IsDirectPathClear(g_waypoint->g_waypointPointOrigin[i]))
+			{
+				bestAnchor = anchorDistance;
+				anchorIndex = i;
+			}
+		}
+
+		if (anchorIndex == -1)
+			anchorIndex = g_waypoint->FindNearest(pev->origin);
+
+		m_currentWaypointIndex = anchorIndex;
+		if (anchorIndex >= 0 && anchorIndex < g_numWaypoints)
+		{
+			SetNPCNewWaypointPoint(m_iEntity, anchorIndex);
+			SetWaypointOrigin();
+		}
+	}
 
 	if (g_numWaypoints <= 0)
 	{
@@ -1037,9 +1064,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 			const float targetDistance = GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]);
 			if (targetDistance > 256.0f ||
 				fabs(targetOrigin.z - g_waypoint->g_waypointPointOrigin[i].z) > 128.0f)
-				continue;
-
-			if (i == m_currentWaypointIndex && targetDistance > stopDistance + 4.0f)
 				continue;
 
 			const int routeDistance = *(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + i);
@@ -1092,7 +1116,8 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const bool reachedGoal = DoWaypointNav();
-	m_lookAt = targetOrigin;
+	// Velocity follows m_destOrigin, so face the same way while travelling.
+	m_lookAt = reachedGoal ? targetOrigin : m_waypointOrigin;
 
 	if (reachedGoal)
 	{
