@@ -23,6 +23,7 @@ new bool:g_testStart = false;
 new Float:g_spawns[128][3], g_spawnCount; // Random Spawn Point
 
 new g_testOnlyNPC;
+new g_teamTRClass = -1, g_teamCTClass = -1, g_followClass = -1;
 
 new const team1_model[] = "models/player/zombie_source/zombie_source.mdl"
 new const team2_model[] = "models/player/vip/vip.mdl"
@@ -30,11 +31,34 @@ new const team2_model[] = "models/player/vip/vip.mdl"
 public plugin_init() 
 {
 	register_plugin(PLUGIN, VERSION, AUTHOR);
+	swnpc_init();
 	
 	register_event("HLTV", "event_new_round", "a", "1=0", "2=0");
 	
 	g_testOnlyNPC = -1;
 	load_ranspawn ();
+}
+
+
+public swnpc_init()
+{
+	g_teamTRClass = swnpc_register("team_tr", "swnpc_team_tr", team1_model, 200.0, 240.0, TEAM_TR);
+	g_teamCTClass = swnpc_register("team_ct", "swnpc_team_ct", team2_model, 100.0, 220.0, TEAM_CT);
+	g_followClass = swnpc_register("follow", "testOnlySwNPC", team2_model, 200.0, 220.0, TEAM_OTHER);
+
+	if (g_teamTRClass >= 0)
+	{
+		swnpc_class_set_attack_damage(g_teamTRClass, 10.0);
+		swnpc_class_set_dead_remove_time(g_teamTRClass, 10.0);
+	}
+
+	if (g_teamCTClass >= 0)
+	{
+		swnpc_class_set_attack_distance(g_teamCTClass, 9999.0);
+		swnpc_class_set_attack_damage(g_teamCTClass, 6.0);
+		swnpc_class_set_attack_count(g_teamCTClass, 3);
+		swnpc_class_set_dead_remove_time(g_teamCTClass, 10.0);
+	}
 }
 
 public plugin_precache()
@@ -59,7 +83,7 @@ public SwNPC_Think_Pre (npcId)
 	if (npcId != g_testOnlyNPC)
 		return;
 		
-	if (swnpc_get_follow_entity(npcId) != 1)
+	if (swnpc_npc_get_follow_entity(npcId) != 1)
 		swnpc_set_follow_entity (npcId, 1);
 }
 
@@ -116,7 +140,7 @@ public add_followme_npc ()
 	new Float:origin[3];
 	origin = g_spawns[random_num(0, g_spawnCount - 1)];
 	
-	g_testOnlyNPC = swnpc_add_npc ("testOnlySwNPC", team2_model, 200.0, 220.0, TEAM_OTHER, origin);
+	g_testOnlyNPC = swnpc_spawn(g_followClass, origin);
 	swnpc_set_find_enemy_mode (g_testOnlyNPC, 0);
 	swnpc_set_follow_entity (g_testOnlyNPC, 0);
 }
@@ -126,15 +150,15 @@ public add_swnpc_team_tr ()
 	new Float:origin[3];
 	origin = g_spawns[random_num(0, g_spawnCount - 1)];
 	
-	new ent = swnpc_add_npc ("swnpc_team_tr", team1_model, 200.0, 240.0, TEAM_TR, origin);
+	new ent = swnpc_spawn(g_teamTRClass, origin);
+	if (ent <= 0) return;
 
 	// TR NPC attack damage 10
-	swnpc_set_attack_damage (ent, 10.0);
+
+	swnpc_npc_set_add_frags (ent, 1);
+	swnpc_npc_set_add_money (ent, 1000);
 	
-	swnpc_set_add_frags (ent, 1);
-	swnpc_set_add_money (ent, 1000);
-	swnpc_set_dead_remove_time (ent, 10.0);
-	swnpc_set_need_footstep (ent, 0);
+	swnpc_npc_set_need_footstep (ent, 0);
 	//swnpc_set_sequence_name (ent, AS_MOVE, ASS_UP, "walk");
 
 	set_task (5.0, "add_swnpc_team_tr");
@@ -145,17 +169,15 @@ public add_swnpc_team_ct ()
 	new Float:origin[3];
 	origin = g_spawns[random_num(0, g_spawnCount - 1)];
 	
-	new ent = swnpc_add_npc ("swnpc_team_ct", team2_model, 100.0, 220.0, TEAM_CT, origin);
+	new ent = swnpc_spawn(g_teamCTClass, origin);
+	if (ent <= 0) return;
 
 	// CT NPC attack damage 5, but attack count is 2
-	swnpc_set_attack_distance (ent, 9999.0);
-	swnpc_set_attack_damage (ent, 6.0);
-	swnpc_set_attack_count (ent, 3);
-	
+
 	swnpc_set_add_frags (ent, 1);
 	swnpc_set_add_money (ent, 1000);
 	swnpc_set_dead_remove_time (ent, 10.0);
-	swnpc_set_has_weapon (ent, "models/p_mp5.mdl");
+	swnpc_npc_set_has_weapon (ent, "models/p_mp5.mdl");
 	
 	set_task (5.0, "add_swnpc_team_ct");
 }
