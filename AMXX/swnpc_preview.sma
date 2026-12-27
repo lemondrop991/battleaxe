@@ -84,7 +84,7 @@ public SwNPC_Think_Pre (npcId)
 		return;
 		
 	if (swnpc_npc_get_follow_entity(npcId) != 1)
-		swnpc_set_follow_entity (npcId, 1);
+		swnpc_npc_set_follow_entity (npcId, 1);
 }
 
 public SwNPC_Kill_Pre (victim, killer)
@@ -109,7 +109,7 @@ public SwNPC_PlaySound (npcId, soundClass, soundChannel)
 {
 	// if tr swnpc play dead sound, block it
 	// and play new sound
-	if (soundClass == NS_DEAD && swnpc_get_team (npcId) == TEAM_TR)
+	if (soundClass == NS_DEAD && swnpc_npc_get_team (npcId) == TEAM_TR)
 	{
 		swnpc_emit_sound (npcId, soundChannel, "zombie_plague/zombie_die3.wav");
 		return PLUGIN_HANDLED;
@@ -141,8 +141,9 @@ public add_followme_npc ()
 	origin = g_spawns[random_num(0, g_spawnCount - 1)];
 	
 	g_testOnlyNPC = swnpc_spawn(g_followClass, origin);
-	swnpc_set_find_enemy_mode (g_testOnlyNPC, 0);
-	swnpc_set_follow_entity (g_testOnlyNPC, 0);
+	if (g_testOnlyNPC <= 0) return;
+	swnpc_npc_set_find_enemy_mode (g_testOnlyNPC, 0);
+	swnpc_npc_set_follow_entity (g_testOnlyNPC, 0);
 }
 
 public add_swnpc_team_tr ()
@@ -159,7 +160,7 @@ public add_swnpc_team_tr ()
 	swnpc_npc_set_add_money (ent, 1000);
 	
 	swnpc_npc_set_need_footstep (ent, 0);
-	//swnpc_set_sequence_name (ent, AS_MOVE, ASS_UP, "walk");
+	//swnpc_npc_set_sequence_name (ent, AS_MOVE, ASS_UP, "walk");
 
 	set_task (5.0, "add_swnpc_team_tr");
 }
@@ -174,9 +175,9 @@ public add_swnpc_team_ct ()
 
 	// CT NPC attack damage 5, but attack count is 2
 
-	swnpc_set_add_frags (ent, 1);
-	swnpc_set_add_money (ent, 1000);
-	swnpc_set_dead_remove_time (ent, 10.0);
+	swnpc_npc_set_add_frags (ent, 1);
+	swnpc_npc_set_add_money (ent, 1000);
+	swnpc_npc_set_dead_remove_time (ent, 10.0);
 	swnpc_npc_set_has_weapon (ent, "models/p_mp5.mdl");
 	
 	set_task (5.0, "add_swnpc_team_ct");
