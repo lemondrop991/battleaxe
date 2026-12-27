@@ -5,6 +5,9 @@ NPCControl::NPCControl(void)
 {
 	g_SwNPCNum = 0;
 	memset(m_npcs, 0, sizeof(m_npcs));
+	memset(m_definitions, 0, sizeof(m_definitions));
+	memset(m_selection, 0, sizeof(m_selection));
+	m_selectionCount = 0;
 
 	TEXTURETYPE_Init();
 }
@@ -121,6 +124,39 @@ int NPCControl::AddNPC(const char *className, const char *modelName, float maxHe
 	return ENTINDEX(m_npcs[newNPCId]->m_iEntity);
 }
 
+int NPCControl::RegisterClass(const char *name, const char *className, const char *model, float maxHealth, float maxSpeed, int team)
+{
+ if (!name || !name[0] || !className || !className[0] || !model || !model[0] || maxHealth <= 0.0f || maxSpeed < 0.0f) return -1;
+ for (int i=0;i<MAX_NPC_CLASSES;i++) if (m_definitions[i].used && stricmp(m_definitions[i].name,name)==0) return -2;
+ for (int i=0;i<MAX_NPC_CLASSES;i++) if (!m_definitions[i].used) {
+  NPCDefinition &d=m_definitions[i]; memset(&d,0,sizeof(d));
+  strncpy(d.name,name,sizeof(d.name)-1); strncpy(d.className,className,sizeof(d.className)-1); strncpy(d.model,model,sizeof(d.model)-1);
+  d.maxHealth=maxHealth; d.maxSpeed=maxSpeed; d.team=team; d.attackDamage=20.0f; d.attackCount=1; d.attackDistance=64.0f; d.attackDelayTime=3.1f; d.deadRemoveTime=5.0f; d.used=true; return i;
+ }
+ return -1;
+}
+int NPCControl::SpawnClass(int id, Vector origin)
+{
+ if (id<0 || id>=MAX_NPC_CLASSES || !m_definitions[id].used) return -1;
+ const NPCDefinition &d=m_definitions[id];
+ int entityId=AddNPC(d.className,d.model,d.maxHealth,d.maxSpeed,d.team,origin);
+ NPC *npc=IsSwNPC(entityId); if (!npc) return entityId;
+ npc->m_npcClass=id; SetAttackDamage(entityId,d.attackDamage); SetAttackCount(entityId,d.attackCount);
+ SetAttackDistance(entityId,d.attackDistance); SetAttackDelayTime(entityId,d.attackDelayTime); SetDeadRemoveTime(entityId,d.deadRemoveTime);
+ npc->BaseSequence(); return entityId;
+}
+int NPCControl::SetClassAttackDamage(int id,float v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used||v<0.0f)return -1; m_definitions[id].attackDamage=v; return 1; }
+int NPCControl::SetClassAttackCount(int id,int v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used)return -1; m_definitions[id].attackCount=min(max(v,1),5); return 1; }
+int NPCControl::SetClassAttackDistance(int id,float v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used||v<=0.0f)return -1; m_definitions[id].attackDistance=min(v,8192.0f); return 1; }
+int NPCControl::SetClassAttackDelayTime(int id,float v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used||v<1.0f)return -1; m_definitions[id].attackDelayTime=v; return 1; }
+int NPCControl::SetClassDeadRemoveTime(int id,float v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used||v<0.0f)return -1; m_definitions[id].deadRemoveTime=v; return 1; }
+void NPCControl::ClearSelection(void) { m_selectionCount=0; }
+int NPCControl::SelectAll(void) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) if(m_npcs[i]) m_selection[m_selectionCount++]=ENTINDEX(m_npcs[i]->m_iEntity); return m_selectionCount; }
+int NPCControl::SelectClass(int id) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) if(m_npcs[i]&&m_npcs[i]->m_npcClass==id) m_selection[m_selectionCount++]=ENTINDEX(m_npcs[i]->m_iEntity); return m_selectionCount; }
+int NPCControl::SelectTeam(int team) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) if(m_npcs[i]&&m_npcs[i]->m_npcTeam==team) m_selection[m_selectionCount++]=ENTINDEX(m_npcs[i]->m_iEntity); return m_selectionCount; }
+int NPCControl::GetSelectionCount(void) { return m_selectionCount; }
+int NPCControl::GetSelectionAt(int i) { if(i<0||i>=m_selectionCount)return -1; int id=m_selection[i]; return IsSwNPC(id)?id:-1; }
+
 int NPCControl::RemoveNPCAPI(int id)
 {
 	NPC *npc = IsSwNPC(id);
@@ -148,6 +184,8 @@ int NPCControl::RemoveNPC(NPC *npc)
 
 		if (m_npcs[i] == npc)
 		{
+			int removedId = ENTINDEX(npc->m_iEntity);
+			for (int j=0;j<m_selectionCount;j++) if (m_selection[j] == removedId) m_selection[j] = -1;
 			if (g_debugNPC == npc)
 				g_debugNPC = null;
 
