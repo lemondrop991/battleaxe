@@ -8,6 +8,23 @@ rem   - MSVC v143 x86/x64 build tools
 rem   - Windows 10/11 SDK
 
 set "ROOT=%~dp0"
+pushd "%ROOT%"
+if errorlevel 1 (
+    echo ERROR: Could not enter repository directory.
+    exit /b 1
+)
+
+rem Pull the latest commits for the currently checked-out branch before building.
+echo Updating source from the tracked GitHub branch...
+git pull
+if errorlevel 1 (
+    echo.
+    echo ERROR: Git update failed. Resolve the Git issue and run build.bat again.
+    popd
+    exit /b 1
+)
+echo Source update complete.
+echo.
 set "SOLUTION=%ROOT%Project_SyPB.sln"
 set "OUTPUT=%ROOT%Project_OutPut_Release"
 set "PACKAGE=%ROOT%build\release"
