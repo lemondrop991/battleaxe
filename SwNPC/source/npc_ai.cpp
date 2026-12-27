@@ -93,6 +93,7 @@ void NPC::NewNPCSetting(void)
 	m_attackDelayTime = 3.1f;
 
 	m_npcTeam = -1;
+	m_npcClass = -1;
 	ResetNPC();
 }
 
