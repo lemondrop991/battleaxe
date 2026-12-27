@@ -13,16 +13,12 @@ _SwNPCBuild SwNPCAPI_SwNPCBuild;
 typedef void(*_SwNPCLogFile) (char *);
 _SwNPCLogFile SwNPCAPI_SwNPCLogFile;
 
-_SyPBGetWaypointData SwNPCAPI_SyPBGetWaypointData;
 
 typedef int(*_SyPBSetEntityAction) (int, int, int);
 _SyPBSetEntityAction SwNPCAPI_SyPBSetEntityAction;
 
-_SyPBGetEntityWaypointPoint SwNPCAPI_SyPBGetEntityWaypointPoint;
 
-_SyPBLoadEntityWaypointPoint SwNPCAPI_SyPBLoadEntityWaypointPoint;
 
-_SyPBSetNPCNewWaypointPoint SwNPCAPI_SyPBSetNPCNewWaypointPoint;
 
 void SyPBDataLoad(void)
 {
@@ -61,6 +57,13 @@ void SyPBDataLoad(void)
 
 	SwNPCAPI_SwNPCLogFile = (_SwNPCLogFile)GetProcAddress(dll, "SwNPC_AddLog");
 	if (!SwNPCAPI_SwNPCLogFile)
+	{
+		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
+		return;
+	}
+
+	SwNPCAPI_SyPBSetEntityAction = (_SyPBSetEntityAction)GetProcAddress(dll, "Amxx_SetEntityAction");
+	if (!SwNPCAPI_SyPBSetEntityAction)
 	{
 		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
 		return;
