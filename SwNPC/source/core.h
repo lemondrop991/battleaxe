@@ -11,8 +11,6 @@ constexpr int MAX_NPC = 128;
 #define nullvec Vector (0.0f, 0.0f, 0.0f)
 
 constexpr int checkEnemyNum = 128+32;
-constexpr int Const_MaxWaypoints = 1024;
-constexpr int Const_MaxPathIndex = 8;
 
 enum NPC_Sound
 {
@@ -70,14 +68,7 @@ enum NPC_Task
 	TASK_MOVETOTARGET = (1 << 2),
 };
 
-struct PathNode
-{
-	int index;
-	PathNode *next;
-};
-
 #define g_npcManager NPCControl::GetObjectPtr ()
-#define g_waypoint Waypoint::GetObjectPtr ()
 
 constexpr int MAX_NPC_CLASSES = 64;
 
@@ -112,27 +103,12 @@ private:
 	float m_changeActionTime;
 	float m_setFootStepSoundTime;
 
-	PathNode *m_navNode;
-	PathNode *m_navNodeStart;
-	float m_navRetryTime;
-	float m_directBlockedUntil;
 	bool m_directMove;
-	bool m_directClear;
-	float m_directCheckTime;
 	bool m_navMeshMove;
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
 	int m_navPathIndex;
 	float m_navPathTime;
-	int m_blockedWaypointFrom;
-	int m_blockedWaypointTo;
-	float m_blockedWaypointUntil;
-	int m_oldNavIndex;
-	int m_currentWaypointIndex;
-	Vector m_waypointOrigin;
-	Vector m_desiredVelocity;
-	int m_goalWaypoint;
-	float m_waitLadderTime;
 
 	float m_checkStuckTime;
 
@@ -177,15 +153,11 @@ private:
 	void CheckStuck(float oldSpeed);
 	bool CheckEntityStuck(Vector checkOrigin, bool tryUnstuck = false);
 
-	bool DoWaypointNav(void);
 	bool GoalIsValid(void);
 	bool IsDirectPathClear(Vector destination);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
-	void HeadTowardWaypoint(void);
 
-	bool FindWaypoint(void);
-	void FindShortestPath(int srcIndex, int destIndex);
 
 public:
 	entvars_t *pev;
@@ -240,7 +212,6 @@ public:
 	float m_deadRemoveTime;
 
 	// API
-	int m_goalWaypointAPI;
 	edict_t *m_enemyAPI;
 
 	// Hook MSG
@@ -277,10 +248,7 @@ public:
 
 	void DeleteSearchNodes(void);
 
-	inline int CheckPointAPI(void) { return m_currentWaypointIndex; };
 	int GetNavDataAPI(int data);
-	void SetWaypointOrigin(void);
-	inline int CheckGoalWaypoint(void) { return m_goalWaypoint; };
 
 	void BaseSequence(void);
 	void SetSequence(int asClass, int assClass, const char *asName, int asModelId);
@@ -370,58 +338,16 @@ public:
 
 	int SetHasWeapon(int npcId, const char* pmodelName);
 
-	int SetGoalWaypoint(int npcId, int goal);
 	int SetEnemy(int npcId, int enemyId);
 
-	int GetWpData(int npcId, int mode);
-	int GetGoalWaypoint(int npcId);
 };
 
-class Waypoint : public Singleton <Waypoint>
-{
-	friend class NPC;
-
-public:
-	Waypoint(void);
-	~Waypoint()
-	{
-		if (m_pathMatrix != null)
-			delete[] m_pathMatrix;
-
-		if (m_distMatrix != null)
-			delete[] m_distMatrix;
-
-		m_pathMatrix = null;
-		m_distMatrix = null;
-	}
-
-	Vector g_waypointPointOrigin[Const_MaxWaypoints];
-	float g_waypointPointRadius[Const_MaxWaypoints];
-	int32 g_waypointPointFlag[Const_MaxWaypoints];
-
-	int16 g_wpConnectionIndex[Const_MaxWaypoints][Const_MaxPathIndex];
-	uint16 g_wpConnectionFlags[Const_MaxWaypoints][Const_MaxPathIndex];
-	Vector g_wpConnectionVelocity[Const_MaxWaypoints][Const_MaxPathIndex];
-	int32 g_wpConnectionDistance[Const_MaxWaypoints][Const_MaxPathIndex];
-
-	void RemoveWaypointData(void);
-	void LoadWaypointData(Vector *origin, int32 *flags, float *radius, int16 **cnIndex, uint16 **cnFlags, int32 **cnDistance, Vector ** cnVelocity);
-
-	int *m_pathMatrix;
-	int *m_distMatrix;
-
-	int GetEntityWpIndex(edict_t *entity);
-	int GetEntityWpIndex(int entityId);
-	int FindNearest(Vector origin, float distance = 9999.0f);
-};
 
 constexpr int TraceAttackOffset = 11;
 constexpr int TakeDamageOffset = 12;
 
 // About Base NPC OS 
 extern bool g_swnpcRun;
-extern bool g_changeWaypoint;
-extern int g_numWaypoints;
 
 extern swnav::NavMesh g_navMesh;
 int NavMeshMode(void);
@@ -543,11 +469,7 @@ extern char* memfgets(byte* pMemFile, int fileSize, int& filePos, char* pBuffer,
 // SyPB Load
 extern void SyPB_GetHostEntity(void);
 extern void SyPBDataLoad(void);
-extern void GetWaypointData(void);
 extern void SetEntityAction(int index, int team, int action);
-extern int GetEntityWaypointPoint(edict_t *entity);
-extern void LoadEntityWaypointPoint(edict_t *getEntity, edict_t *targetEntity = null);
-extern void SetNPCNewWaypointPoint(edict_t *entity, int waypointPoint);
 
 inline void MakeVectors(const Vector &in)
 {
