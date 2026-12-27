@@ -78,6 +78,20 @@ struct PathNode
 #define g_npcManager NPCControl::GetObjectPtr ()
 #define g_waypoint Waypoint::GetObjectPtr ()
 
+constexpr int MAX_NPC_CLASSES = 64;
+
+struct NPCDefinition
+{
+ bool used;
+ char name[64];
+ char className[64];
+ char model[128];
+ float maxHealth, maxSpeed;
+ int team;
+ float attackDamage, attackDistance, attackDelayTime, deadRemoveTime;
+ int attackCount;
+};
+
 class NPC
 {
 	friend class NPCCpntrol;
@@ -163,6 +177,7 @@ public:
 	edict_t* m_iEntity;
 
 	int m_npcTeam;
+	int m_npcClass;
 
 	bool m_needRemove;
 
@@ -261,6 +276,9 @@ class NPCControl : public Singleton <NPCControl>
 
 private:
 	NPC *m_npcs[MAX_NPC];
+	NPCDefinition m_definitions[MAX_NPC_CLASSES];
+	int m_selection[MAX_NPC];
+	int m_selectionCount;
 
 public:
 	NPCControl(void);
@@ -290,6 +308,19 @@ public:
 	void DebugModeMsg(void);
 
 	int AddNPC(const char *className, const char *modelName, float maxHealth, float maxSpeed, int team, Vector origin);
+	int RegisterClass(const char *name, const char *className, const char *model, float maxHealth, float maxSpeed, int team);
+	int SpawnClass(int classId, Vector origin);
+	int SetClassAttackDamage(int classId, float value);
+	int SetClassAttackCount(int classId, int value);
+	int SetClassAttackDistance(int classId, float value);
+	int SetClassAttackDelayTime(int classId, float value);
+	int SetClassDeadRemoveTime(int classId, float value);
+	int SelectAll(void);
+	int SelectClass(int classId);
+	int SelectTeam(int team);
+	void ClearSelection(void);
+	int GetSelectionCount(void);
+	int GetSelectionAt(int index);
 	int RemoveNPC(NPC *npc);
 	void RemoveAll(void);
 
