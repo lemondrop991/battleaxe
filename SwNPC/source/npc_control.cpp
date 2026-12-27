@@ -158,6 +158,7 @@ int NPCControl::RemoveNPC(NPC *npc)
 			delete m_npcs[i];
 			m_npcs[i] = null;
 
+			UpdateNPCNum();
 			return 1;
 		}
 	}
@@ -179,6 +180,8 @@ void NPCControl::RemoveAll(void)
 		delete m_npcs[i];
 		m_npcs[i] = null;
 	}
+
+	UpdateNPCNum();
 }
 
 int NPCControl::SetTeam(int npcId, int team)
