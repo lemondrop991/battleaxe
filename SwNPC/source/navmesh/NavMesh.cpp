@@ -417,8 +417,8 @@ namespace swnav
 
 		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
 		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
-		const int standRadius = static_cast<int>(ceilf(AGENT_RADIUS / cellSize));
-		const int crouchRadius = static_cast<int>(ceilf(16.0f / cellSize));
+		const int standRadius = static_cast<int>(ceilf(standClearance / cellSize));
+		const int crouchRadius = static_cast<int>(ceilf(crouchClearance / cellSize));
 
 		rcContext context(false);
 		BuildData data;
