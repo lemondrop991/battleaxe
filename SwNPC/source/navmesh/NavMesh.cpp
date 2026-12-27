@@ -298,7 +298,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 2;
+		const unsigned int version = 3;
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
 		if (!file)
@@ -328,7 +328,7 @@ namespace swnav
 		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 2 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
+			magic == 0x4D4E5753 && version == 3 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
 		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
 		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
@@ -417,7 +417,8 @@ namespace swnav
 
 		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
 		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
-		const int walkableRadius = static_cast<int>(ceilf(AGENT_RADIUS / cellSize));
+		const int standRadius = static_cast<int>(ceilf(AGENT_RADIUS / cellSize));
+		const int crouchRadius = static_cast<int>(ceilf(16.0f / cellSize));
 
 		rcContext context(false);
 		BuildData data;
@@ -444,10 +445,24 @@ namespace swnav
 				data.compact->areas[i] = data.compact->spans[i].h * CELL_HEIGHT < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
 		}
 
+		// Keep the wider standing clearance without eroding away narrow
+		// passages that are valid when crouching.
+		if (!rcBuildDistanceField(&context, *data.compact))
+			return Fail(error, errorSize, "distance field failed");
+
+		for (int i = 0; i < data.compact->spanCount; i++)
+		{
+			const unsigned char area = data.compact->areas[i];
+			if (area == RC_NULL_AREA)
+				continue;
+
+			const int radius = area == AREA_CROUCH ? crouchRadius : standRadius;
+			if (data.compact->dist[i] < radius * 2)
+				data.compact->areas[i] = RC_NULL_AREA;
+		}
+
 		const int maxEdge = static_cast<int>(256.0f / cellSize);
-		if (!rcErodeWalkableArea(&context, walkableRadius, *data.compact) ||
-			!rcBuildDistanceField(&context, *data.compact) ||
-			!rcBuildRegions(&context, *data.compact, 0, 64, 400) ||
+		if (!rcBuildRegions(&context, *data.compact, 0, 64, 400) ||
 			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
 			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
