@@ -395,7 +395,6 @@ AMX_NATIVE_INFO swnpc_natives[] =
 	{ "is_entity_swnpc", amxx_checkIsSwNPC }, 
 
 	// Add / Remove SwNPC
-	{ "swnpc_add_npc", amxx_addNPC },
 	{ "swnpc_npc_remove", amxx_removeNPC }, 
 
 	// SwNPC Base
