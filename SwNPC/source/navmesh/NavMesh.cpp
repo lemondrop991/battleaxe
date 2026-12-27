@@ -225,7 +225,7 @@ namespace
 				else if (key == "model")
 					model = value;
 				else if (key == "origin")
-					sscanf(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
 			}
 
 			if (model.size() > 1 && model[0] == '*' &&
@@ -238,8 +238,7 @@ namespace
 	{
 		if (error != 0 && errorSize > 0)
 		{
-			strncpy(error, text, errorSize - 1);
-			error[errorSize - 1] = 0;
+			strncpy_s(error, errorSize, text, _TRUNCATE);
 		}
 
 		return false;
@@ -300,7 +299,8 @@ namespace swnav
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
 		const unsigned int version = 2;
-		FILE *file = fopen(path, "wb");
+		FILE *file = 0;
+		fopen_s(&file, path, "wb");
 		if (!file)
 			return false;
 
@@ -318,7 +318,8 @@ namespace swnav
 		if (!path)
 			return false;
 
-		FILE *file = fopen(path, "rb");
+		FILE *file = 0;
+		fopen_s(&file, path, "rb");
 		if (!file)
 			return false;
 
