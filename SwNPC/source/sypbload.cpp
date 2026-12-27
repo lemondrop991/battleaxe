@@ -13,19 +13,15 @@ _SwNPCBuild SwNPCAPI_SwNPCBuild;
 typedef void(*_SwNPCLogFile) (char *);
 _SwNPCLogFile SwNPCAPI_SwNPCLogFile;
 
-typedef int(*_SyPBGetWaypointData) (Vector **, float **, int32 **, int16 ***, uint16 ***, int32 ***, Vector ***);
 _SyPBGetWaypointData SwNPCAPI_SyPBGetWaypointData;
 
 typedef int(*_SyPBSetEntityAction) (int, int, int);
 _SyPBSetEntityAction SwNPCAPI_SyPBSetEntityAction;
 
-typedef int(*_SyPBGetEntityWaypointPoint) (edict_t *, bool *);
 _SyPBGetEntityWaypointPoint SwNPCAPI_SyPBGetEntityWaypointPoint;
 
-typedef void(*_SyPBLoadEntityWaypointPoint) (edict_t *, edict_t *, bool *);
 _SyPBLoadEntityWaypointPoint SwNPCAPI_SyPBLoadEntityWaypointPoint;
 
-typedef void(*_SyPBSetNPCNewWaypointPoint) (edict_t*, int, bool *);
 _SyPBSetNPCNewWaypointPoint SwNPCAPI_SyPBSetNPCNewWaypointPoint;
 
 void SyPBDataLoad(void)
@@ -83,41 +79,6 @@ void SyPBDataLoad(void)
 		return;
 	}
 
-	SwNPCAPI_SyPBGetWaypointData = (_SyPBGetWaypointData)GetProcAddress(dll, "SwNPC_GetWaypointData");
-	if (!SwNPCAPI_SyPBGetWaypointData)
-	{
-		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
-		return;
-	}
-
-	SwNPCAPI_SyPBSetEntityAction = (_SyPBSetEntityAction)GetProcAddress(dll, "Amxx_SetEntityAction");
-	if (!SwNPCAPI_SyPBSetEntityAction)
-	{
-		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
-		return;
-	}
-
-	SwNPCAPI_SyPBGetEntityWaypointPoint = (_SyPBGetEntityWaypointPoint)GetProcAddress(dll, "SwNPC_GetEntityWaypointIndex");
-	if (!SwNPCAPI_SyPBGetEntityWaypointPoint)
-	{
-		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
-		return;
-	}
-
-	SwNPCAPI_SyPBLoadEntityWaypointPoint = (_SyPBLoadEntityWaypointPoint)GetProcAddress(dll, "SwNPC_LoadEntityWaypointIndex");
-	if (!SwNPCAPI_SyPBLoadEntityWaypointPoint)
-	{
-		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
-		return;
-	}
-
-	SwNPCAPI_SyPBSetNPCNewWaypointPoint = (_SyPBSetNPCNewWaypointPoint)GetProcAddress(dll, "SwNPCAPI_SetNPCNewWaypointPoint");
-	if (!SwNPCAPI_SyPBSetNPCNewWaypointPoint)
-	{
-		LogToFile("Loading Fail, Pls Try upgrade your SyPB Version");
-		return;
-	}
-
 	g_swnpcRun = true;
 }
 
@@ -129,40 +90,9 @@ void SyPB_GetHostEntity(void)
 	SwNPCAPI_GetHostEntity(&g_hostEntity);
 }
 
-void GetWaypointData(void)
-{
-	Vector *origin;
-	float *radius;
-	int32 *flags;
-	int16 **index;
-	uint16 **cnFlags;
-	int32 **cnDistance;
-	Vector **cnVelocity;
-
-	g_numWaypoints = SwNPCAPI_SyPBGetWaypointData(&origin, &radius, &flags, &index, &cnFlags, &cnDistance, &cnVelocity);
-	g_waypoint->LoadWaypointData(origin, flags, radius, index, cnFlags, cnDistance, cnVelocity);
-}
-
 void SetEntityAction(int index, int team, int action)
 {
 	SwNPCAPI_SyPBSetEntityAction(index, team, action);
-}
-
-int GetEntityWaypointPoint(edict_t *entity)
-{
-	const int wpId = SwNPCAPI_SyPBGetEntityWaypointPoint(entity, &g_changeWaypoint);
-
-	return wpId;
-}
-
-void LoadEntityWaypointPoint(edict_t *getEntity, edict_t *targetEntity)
-{
-	SwNPCAPI_SyPBLoadEntityWaypointPoint(getEntity, targetEntity, &g_changeWaypoint);
-}
-
-void SetNPCNewWaypointPoint(edict_t* entity, int waypointPoint)
-{
-	SwNPCAPI_SyPBSetNPCNewWaypointPoint(entity, waypointPoint, &g_changeWaypoint);
 }
 
 int LogToFile(const char* szLogText, ...)
