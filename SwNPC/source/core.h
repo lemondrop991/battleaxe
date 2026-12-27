@@ -109,6 +109,8 @@ private:
 	int m_navPathCount;
 	int m_navPathIndex;
 	float m_navPathTime;
+	Vector m_idleTarget;
+	float m_idleNextTime;
 
 	float m_checkStuckTime;
 
