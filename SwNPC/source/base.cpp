@@ -739,47 +739,154 @@ void DrawLine(edict_t* client, Vector start, Vector end, Color color, int width,
 	g_engfuncs.pfnMessageEnd();
 }
 
+struct SwNPCHookEntry
+{
+	void **vtable;
+	void *originalTraceAttack;
+	void *originalTakeDamage;
+	int references;
+	bool traceAttackHooked;
+	bool takeDamageHooked;
+};
+
+static SwNPCHookEntry g_swnpcHookEntries[MAX_NPC];
+
+static SwNPCHookEntry *FindSwNPCHookEntry(void **vtable)
+{
+	for (int i = 0; i < MAX_NPC; i++)
+	{
+		if (g_swnpcHookEntries[i].vtable == vtable)
+			return &g_swnpcHookEntries[i];
+	}
+
+	return null;
+}
+
 void MakeHookFunction(NPC* npc)
 {
-	if (npc->m_iEntity->pvPrivateData == null)
+	if (npc == null || FNullEnt(npc->m_iEntity) || npc->m_iEntity->pvPrivateData == null)
 	{
-		LogToFile("[Error] Cannot Hook Entity Trace Attack - pEnt null - ID:%d", ENTINDEX(npc->m_iEntity));
+		LogToFile("[Error] Cannot Hook Entity Trace Attack - pEnt null");
 		return;
 	}
 
-	npc->vtable = *((void***)(((char*)npc->m_iEntity->pvPrivateData) + 0x0));
-	if (npc->vtable == null)
+	void **vtable = *((void***)(((char*)npc->m_iEntity->pvPrivateData) + 0x0));
+	if (vtable == null)
 	{
 		LogToFile("[Error] Cannot Hook Entity Trace Attack - vtable null - ID:%d", ENTINDEX(npc->m_iEntity));
 		return;
 	}
 
-	int** ivtable = (int**)npc->vtable;
-
-	npc->vFcTraceAttack = (void*)ivtable[TraceAttackOffset];
-	npc->vFcTakeDamage = (void*)ivtable[TakeDamageOffset];
-
-	if (npc->vFcTraceAttack == null)
-		LogToFile("[Error] Cannot Hook Entity Trace Attack - vFcTraceAttack null - ID:%d", ENTINDEX(npc->m_iEntity));
-	else
+	SwNPCHookEntry *entry = FindSwNPCHookEntry(vtable);
+	if (entry != null)
 	{
-		DWORD OldFlags;
-		VirtualProtect(&ivtable[TraceAttackOffset], sizeof(int*), PAGE_READWRITE, &OldFlags);
-
-		ivtable[TraceAttackOffset] = (int*)HookTraceAttack;
+		// The vtable is shared. Reuse its original functions instead of saving
+		// our own hooks as this NPC's "original" functions.
+		entry->references++;
+		npc->vtable = vtable;
+		npc->vFcTraceAttack = entry->originalTraceAttack;
+		npc->vFcTakeDamage = entry->originalTakeDamage;
+		npc->pvData = npc->m_iEntity->pvPrivateData;
+		return;
 	}
 
-	if (npc->vFcTakeDamage == null)
-		LogToFile("[Error] Cannot Hook Entity Take Damage - vFcTakeDamage null - ID:%d", ENTINDEX(npc->m_iEntity));
-	else
+	int freeIndex = -1;
+	for (int i = 0; i < MAX_NPC; i++)
 	{
-		DWORD OldFlags;
-		VirtualProtect(&ivtable[TakeDamageOffset], sizeof(int*), PAGE_READWRITE, &OldFlags);
-
-		ivtable[TakeDamageOffset] = (int*)HookTakeDamage;
+		if (g_swnpcHookEntries[i].vtable == null)
+		{
+			freeIndex = i;
+			break;
+		}
 	}
 
+	if (freeIndex == -1)
+	{
+		LogToFile("[Error] Cannot Hook Entity - hook registry is full - ID:%d", ENTINDEX(npc->m_iEntity));
+		return;
+	}
+
+	SwNPCHookEntry newEntry = {};
+	newEntry.vtable = vtable;
+	newEntry.originalTraceAttack = vtable[TraceAttackOffset];
+	newEntry.originalTakeDamage = vtable[TakeDamageOffset];
+
+	if (newEntry.originalTraceAttack != null)
+	{
+		DWORD oldFlags;
+		if (VirtualProtect(&vtable[TraceAttackOffset], sizeof(void*), PAGE_READWRITE, &oldFlags))
+		{
+			vtable[TraceAttackOffset] = (void*)HookTraceAttack;
+			DWORD ignored;
+			VirtualProtect(&vtable[TraceAttackOffset], sizeof(void*), oldFlags, &ignored);
+			newEntry.traceAttackHooked = true;
+		}
+	}
+	else
+		LogToFile("[Error] Cannot Hook Entity Trace Attack - function null - ID:%d", ENTINDEX(npc->m_iEntity));
+
+	if (newEntry.originalTakeDamage != null)
+	{
+		DWORD oldFlags;
+		if (VirtualProtect(&vtable[TakeDamageOffset], sizeof(void*), PAGE_READWRITE, &oldFlags))
+		{
+			vtable[TakeDamageOffset] = (void*)HookTakeDamage;
+			DWORD ignored;
+			VirtualProtect(&vtable[TakeDamageOffset], sizeof(void*), oldFlags, &ignored);
+			newEntry.takeDamageHooked = true;
+		}
+	}
+	else
+		LogToFile("[Error] Cannot Hook Entity Take Damage - function null - ID:%d", ENTINDEX(npc->m_iEntity));
+
+	if (!newEntry.traceAttackHooked && !newEntry.takeDamageHooked)
+		return;
+
+	newEntry.references = 1;
+	g_swnpcHookEntries[freeIndex] = newEntry;
+
+	npc->vtable = vtable;
+	npc->vFcTraceAttack = newEntry.originalTraceAttack;
+	npc->vFcTakeDamage = newEntry.originalTakeDamage;
 	npc->pvData = npc->m_iEntity->pvPrivateData;
+}
+
+void ReleaseHookFunction(NPC *npc)
+{
+	if (npc == null || npc->vtable == null)
+		return;
+
+	SwNPCHookEntry *entry = FindSwNPCHookEntry(npc->vtable);
+	if (entry != null && --entry->references <= 0)
+	{
+		if (entry->traceAttackHooked && entry->vtable[TraceAttackOffset] == (void*)HookTraceAttack)
+		{
+			DWORD oldFlags;
+			if (VirtualProtect(&entry->vtable[TraceAttackOffset], sizeof(void*), PAGE_READWRITE, &oldFlags))
+			{
+				entry->vtable[TraceAttackOffset] = entry->originalTraceAttack;
+				DWORD ignored;
+				VirtualProtect(&entry->vtable[TraceAttackOffset], sizeof(void*), oldFlags, &ignored);
+			}
+		}
+
+		if (entry->takeDamageHooked && entry->vtable[TakeDamageOffset] == (void*)HookTakeDamage)
+		{
+			DWORD oldFlags;
+			if (VirtualProtect(&entry->vtable[TakeDamageOffset], sizeof(void*), PAGE_READWRITE, &oldFlags))
+			{
+				entry->vtable[TakeDamageOffset] = entry->originalTakeDamage;
+				DWORD ignored;
+				VirtualProtect(&entry->vtable[TakeDamageOffset], sizeof(void*), oldFlags, &ignored);
+			}
+		}
+
+		memset(entry, 0, sizeof(*entry));
+	}
+
+	npc->vtable = null;
+	npc->vFcTraceAttack = null;
+	npc->vFcTakeDamage = null;
 }
 
 int __fastcall HookTraceAttack(void* pthis, int i, entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* ptr, int bitsDamageType)
