@@ -1245,35 +1245,32 @@ void NPC::DebugModeMsg(void)
 	const float waypointDistance = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
 		GetDistance2D(GetBottomOrigin(m_iEntity), nextPoint) : -1.0f;
 
-	char panel[5][220];
+	char panel[4][256];
 	_snprintf(panel[0], sizeof(panel[0]) - 1,
-		"NPC DEBUG | %s #%d | %d/%d\nTask: %s | Move: %s | Class: %d | Team: %d",
+		"NPC DEBUG | %s #%d | %d/%d | %s\nTask: %s | Move: %s | Class: %d | Team: %d",
 		GetEntityName(m_iEntity), ENTINDEX(m_iEntity), g_npcManager->g_SwNPCNum, MAX_NPC,
-		taskName, movement, m_npcClass, m_npcTeam);
+		IsAlive(m_iEntity) ? "ALIVE" : "DEAD", taskName, movement, m_npcClass, m_npcTeam);
 	_snprintf(panel[1], sizeof(panel[1]) - 1,
-		"HP: %.1f/%.1f | Alive: %s | Speed cap: %.1f\nPos: %.0f %.0f %.0f | Vel: %.1f %.1f %.1f",
-		pev->health, pev->max_health, IsAlive(m_iEntity) ? "yes" : "no", pev->maxspeed,
+		"HP: %.1f/%.1f | Speed cap: %.1f | Move: %.1f\nPos: %.0f %.0f %.0f | Vel: %.1f %.1f %.1f",
+		pev->health, pev->max_health, pev->maxspeed, m_moveSpeed,
 		pev->origin.x, pev->origin.y, pev->origin.z, velocity.x, velocity.y, velocity.z);
 	_snprintf(panel[2], sizeof(panel[2]) - 1,
-		"Bounds: min %.0f %.0f %.0f | max %.0f %.0f %.0f\nGround: %s | Duck: %s | Move speed: %.1f",
+		"Bounds: min %.0f %.0f %.0f | max %.0f %.0f %.0f\nGround: %s | Duck: %s | Enemy: %s #%d | Dist: %.1f",
 		mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z,
-		IsOnFloor(m_iEntity) ? "yes" : "no", (pev->flags & FL_DUCKING) ? "yes" : "no", m_moveSpeed);
+		IsOnFloor(m_iEntity) ? "yes" : "no", (pev->flags & FL_DUCKING) ? "yes" : "no",
+		enemyName, !FNullEnt(m_enemy) ? ENTINDEX(m_enemy) : 0, targetDistance);
 	_snprintf(panel[3], sizeof(panel[3]) - 1,
-		"Enemy: %s #%d | Dist: %.1f | Visible: %s\nEnemy pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f",
-		enemyName, !FNullEnt(m_enemy) ? ENTINDEX(m_enemy) : 0, targetDistance,
+		"Enemy vis: %s | Pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f\nNav: %s mode %d polys %d | Path %d/%d | Next %.0f %.0f %.0f | Dist %.1f",
 		!FNullEnt(m_enemy) && IsEnemyViewable(m_enemy) ? "yes" : "no",
 		enemyOrigin.x, enemyOrigin.y, enemyOrigin.z,
-		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z);
-	_snprintf(panel[4], sizeof(panel[4]) - 1,
-		"Nav: %s | Mode: %d | Polys: %d | Path: %d/%d\nNext: %.0f %.0f %.0f | WP dist: %.1f | Refresh: %.2f",
+		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z,
 		g_navMesh.IsLoaded() ? "ready" : "missing", NavMeshMode(), g_navMesh.PolyCount(),
-		m_navPathIndex, m_navPathCount, nextPoint.x, nextPoint.y, nextPoint.z, waypointDistance,
-		m_navPathTime - gpGlobals->time);
+		m_navPathIndex, m_navPathCount, nextPoint.x, nextPoint.y, nextPoint.z, waypointDistance);
 
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 4; i++)
 	{
 		panel[i][sizeof(panel[i]) - 1] = 0;
-		SendNPCDebugPanel(i + 1, 0.03f + i * 0.19f, panel[i]);
+		SendNPCDebugPanel(i, 0.03f + i * 0.23f, panel[i]);
 	}
 
 	if (!FNullEnt(m_enemy))
