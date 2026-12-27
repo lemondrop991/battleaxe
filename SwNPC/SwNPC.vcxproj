@@ -215,7 +215,6 @@
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
     </ClCompile>
     <ClCompile Include="source\sypbload.cpp" />
-    <ClCompile Include="source\waypoint.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="source\amxxmodule.h" />
