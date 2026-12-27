@@ -17,11 +17,15 @@ void NPCControl::Think(void)
 	if (g_SwNPCNum <= 0)
 		return;
 
-	if (!g_swnpcRun || !g_navMesh.IsLoaded())
+	if (!g_swnpcRun)
 	{
 		RemoveAll();
 		return;
 	}
+
+	// NPCs may be registered before the first map frame builds/loads the mesh.
+	if (!g_navMesh.IsLoaded())
+		return;
 
 	g_gameMode = int(CVAR_GET_FLOAT("sypb_gamemod"));
 	g_debugNPC = null;
