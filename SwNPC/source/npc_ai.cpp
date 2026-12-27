@@ -117,6 +117,8 @@ void NPC::ResetNPC(void)
 	m_navRetryTime = -1.0f;
 	m_directBlockedUntil = -1.0f;
 	m_directMove = false;
+	m_directClear = false;
+	m_directCheckTime = -1.0f;
 	m_blockedWaypointFrom = -1;
 	m_blockedWaypointTo = -1;
 	m_blockedWaypointUntil = -1.0f;
@@ -903,52 +905,63 @@ void NPC::MoveAction(void)
 	}
 }
 
+// Walks the NPC's hull toward the destination in short steps, the way it would
+// move: over slopes and stairs, but not through walls or off ledges.
 bool NPC::IsDirectPathClear(Vector destination)
 {
 	if (FNullEnt(m_iEntity))
 		return false;
 
-	const Vector startOrigin = GetBaseSizeOrigin();
-	const Vector endOrigin = destination;
+	const float stepLength = 16.0f;
+	const float stepHeight = 17.0f;
+	const float maxDrop = 32.0f;
 
-	// Direct pursuit is only suitable for ordinary walking. Large height changes
-	// must use the waypoint graph so ladders, jumps and drops remain meaningful.
-	if (fabs(destination.z - pev->origin.z) > 36.0f)
+	Vector position = GetBaseSizeOrigin() + Vector(0.0f, 0.0f, 1.0f);
+	const float distance = GetDistance2D(position, destination);
+	if (distance > 4096.0f)
 		return false;
 
+	// Use the floor under the destination, so a jumping or crouching target
+	// does not count as a change of height.
 	TraceResult tr;
-	TraceHull(startOrigin, endOrigin, ignore_monsters, human_hull, m_iEntity, &tr);
-	if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 0.98f)
+	TraceLine(destination, destination - Vector(0.0f, 0.0f, 256.0f),
+		ignore_monsters, ignore_glass, m_iEntity, &tr);
+	if (tr.flFraction >= 1.0f)
 		return false;
 
-	// A clear horizontal trace is not enough: sample the floor along the route
-	// so the NPC won't walk across ledges, pits or between different floors.
-	const Vector startBottom = GetBottomOrigin(m_iEntity);
-	const Vector endBottom = destination + (startBottom - GetEntityOrigin(m_iEntity));
-	const float distance = GetDistance2D(startBottom, endBottom);
-	if (distance > 1024.0f)
-		return false;
+	const float goalHeight = tr.vecEndPos.z + 36.0f;
 
-	const int steps = static_cast<int>(distance / 48.0f);
+	const int steps = static_cast<int>(distance / stepLength) + 1;
+	Vector step = destination - position;
+	step.x /= steps;
+	step.y /= steps;
+	step.z = 0.0f;
 
-	for (int i = 1; i < steps; i++)
+	for (int i = 0; i < steps; i++)
 	{
-		const float fraction = static_cast<float>(i) / static_cast<float>(steps);
-		const Vector sample = startBottom + (endBottom - startBottom) * fraction;
+		Vector next = position + step;
+		TraceHull(position, next, ignore_monsters, human_hull, m_iEntity, &tr);
 
-		TraceLine(sample + Vector(0.0f, 0.0f, 20.0f),
-			sample - Vector(0.0f, 0.0f, 40.0f),
-			ignore_monsters, ignore_glass, m_iEntity, &tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
+		{
+			// Blocked at this height: try again from one step higher.
+			const Vector raised = position + Vector(0.0f, 0.0f, stepHeight);
+			next = raised + step;
+			TraceHull(raised, next, ignore_monsters, human_hull, m_iEntity, &tr);
+			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
+				return false;
+		}
 
-		if (tr.fStartSolid || tr.flFraction >= 1.0f)
+		// Settle onto the floor; nothing within reach means a ledge or a pit.
+		const Vector below = Vector(next.x, next.y, position.z - maxDrop);
+		TraceHull(next, below, ignore_monsters, human_hull, m_iEntity, &tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
-		const float floorDelta = tr.vecEndPos.z - sample.z;
-		if (floorDelta > 18.0f || floorDelta < -32.0f)
-			return false;
+		position = tr.vecEndPos;
 	}
 
-	return true;
+	return fabs(position.z - goalHeight) <= 45.0f;
 }
 
 bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
@@ -973,7 +986,14 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const Vector directDestination = (distance <= stopDistance) ? targetOrigin : approachOrigin;
-	if (gpGlobals->time >= m_directBlockedUntil && IsDirectPathClear(directDestination))
+	// The walk test costs many traces, so reuse its result briefly.
+	if (gpGlobals->time >= m_directCheckTime)
+	{
+		m_directClear = IsDirectPathClear(directDestination);
+		m_directCheckTime = gpGlobals->time + 0.3f;
+	}
+
+	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
 	{
 		if (!m_directMove)
 		{
@@ -1052,30 +1072,40 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return false;
 	}
 
-	// Pick a waypoint close to the target that is also reachable from our
-	// current route node. The geometrically nearest target waypoint may be
-	// across a wall or on an unconnected floor.
+	// Head for the reachable waypoint closest to the target, preferring one
+	// that can see it. Route length only breaks near-ties, otherwise the node
+	// we are standing on wins simply because it costs nothing to reach.
 	int destinationIndex = -1;
 	float bestScore = 99999999.0f;
+	bool bestSeesTarget = false;
 	if (g_waypoint->m_distMatrix != null)
 	{
 		for (int i = 0; i < g_numWaypoints; i++)
 		{
-			const float targetDistance = GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]);
-			if (targetDistance > 256.0f ||
-				fabs(targetOrigin.z - g_waypoint->g_waypointPointOrigin[i].z) > 128.0f)
-				continue;
-
 			const int routeDistance = *(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + i);
 			if (routeDistance >= 999999)
 				continue;
 
-			const float score = static_cast<float>(routeDistance) + targetDistance * 1.5f;
-			if (score < bestScore)
+			const float score = GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]) +
+				static_cast<float>(routeDistance) * 0.05f;
+			if (bestSeesTarget && score >= bestScore)
+				continue;
+
+			bool seesTarget = false;
+			if (GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]) <= 512.0f)
 			{
-				bestScore = score;
-				destinationIndex = i;
+				TraceResult tr;
+				TraceLine(g_waypoint->g_waypointPointOrigin[i], targetOrigin,
+					ignore_monsters, ignore_glass, m_iEntity, &tr);
+				seesTarget = tr.flFraction >= 1.0f;
 			}
+
+			if (!seesTarget && (bestSeesTarget || score >= bestScore))
+				continue;
+
+			bestSeesTarget = seesTarget;
+			bestScore = score;
+			destinationIndex = i;
 		}
 	}
 

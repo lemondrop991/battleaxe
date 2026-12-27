@@ -116,6 +116,8 @@ private:
 	float m_navRetryTime;
 	float m_directBlockedUntil;
 	bool m_directMove;
+	bool m_directClear;
+	float m_directCheckTime;
 	int m_blockedWaypointFrom;
 	int m_blockedWaypointTo;
 	float m_blockedWaypointUntil;
