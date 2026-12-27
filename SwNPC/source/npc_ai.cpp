@@ -115,6 +115,7 @@ void NPC::ResetNPC(void)
 
 	m_currentWaypointIndex = -1;
 	m_navTime = gpGlobals->time;
+	m_navRetryTime = -1.0f;
 	m_directBlockedUntil = -1.0f;
 	m_directMove = false;
 	m_blockedWaypointFrom = -1;
@@ -1025,6 +1026,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		}
 
 		m_directMove = true;
+		m_navRetryTime = -1.0f;
 		m_lookAt = targetOrigin;
 
 		if (distance <= stopDistance)
@@ -1109,6 +1111,14 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	if (m_goalWaypoint == destinationIndex && m_navNode == null &&
+		m_navRetryTime > gpGlobals->time)
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
+		return false;
+	}
+
+	if (m_goalWaypoint == destinationIndex && m_navNode == null &&
 		m_blockedWaypointUntil > gpGlobals->time)
 	{
 		m_destOrigin = pev->origin;
@@ -1125,12 +1135,12 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		{
 			m_destOrigin = pev->origin;
 			m_moveSpeed = 0.0f;
-			if (m_blockedWaypointUntil > gpGlobals->time)
-				m_goalWaypoint = destinationIndex;
-			else
-				m_goalWaypoint = -1;
+			m_goalWaypoint = destinationIndex;
+			m_navRetryTime = (m_blockedWaypointUntil > gpGlobals->time) ?
+				m_blockedWaypointUntil : (gpGlobals->time + 1.0f);
 			return false;
 		}
+		m_navRetryTime = -1.0f;
 		SetWaypointOrigin();
 	}
 
@@ -1534,6 +1544,7 @@ void NPC::DeleteSearchNodes(void)
 	m_navNodeStart = null;
 	m_navNode = null;
 	m_oldNavIndex = -1;
+	m_navRetryTime = -1.0f;
 }
 
 void NPC::FindShortestPath(int srcIndex, int destIndex)
