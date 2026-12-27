@@ -327,6 +327,13 @@ public:
 	int RemoveNPCAPI(int npcId);
 
 	int SetTeam(int npcId, int team);
+	int SetHealth(int npcId, float value);
+	int SetMaxHealth(int npcId, float value);
+	int SetSpeed(int npcId, float value);
+	int SetSelectedHealth(float value);
+	int SetSelectedSpeed(float value);
+	int SetSelectedAttackDamage(float value);
+	int SetSelectedTeam(int team);
 	int SetSize(int npcId, Vector minSize, Vector maxSize);
 	int SetFEMode(int npcId, int feMode);
 
