@@ -769,7 +769,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		m_directMove = false;
 	}
 
-	m_currentWaypointIndex = -1;
 	m_oldNavIndex = -1;
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
