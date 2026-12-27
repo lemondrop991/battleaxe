@@ -21,7 +21,11 @@ native swnpc_select_class(classId);
 native swnpc_select_team(team);
 native swnpc_selection_clear();
 native swnpc_selection_count();
-native swnpc_selection_get(index); // entity index, or -1
+native swnpc_selection_get(index); // zero-based; entity index, or -1
+native swnpc_selection_set_health(Float:health);
+native swnpc_selection_set_speed(Float:speed);
+native swnpc_selection_set_attack_damage(Float:damage);
+native swnpc_selection_set_team(team);
 
 /* Instance handles are GoldSrc entity indexes returned by swnpc_spawn(). */
 native get_swnpc_maxnum();
@@ -29,6 +33,9 @@ native get_swnpc_num();
 native is_entity_swnpc(npcId);
 native swnpc_npc_remove(npcId);
 native swnpc_npc_get_team(npcId);
+native swnpc_npc_set_health(npcId, Float:health);
+native swnpc_npc_set_max_health(npcId, Float:maxHealth);
+native swnpc_npc_set_speed(npcId, Float:speed);
 native swnpc_npc_set_team(npcId, team);
 native swnpc_npc_set_size(npcId, Float:minSize[3], Float:maxSize[3]);
 native swnpc_npc_use_base_sequence(npcId);
