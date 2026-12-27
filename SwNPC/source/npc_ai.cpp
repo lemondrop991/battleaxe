@@ -772,6 +772,13 @@ void NPC::MoveAction(void)
 	float oldSpeed = pev->speed;
 	if (m_moveSpeed == 0.0f || !IsAlive (m_iEntity))
 	{
+		// Do not retain horizontal chase velocity after navigation has reached
+		// its stop distance; PUSHSTEP otherwise carries the NPC past the target.
+		pev->velocity.x = 0.0f;
+		pev->velocity.y = 0.0f;
+		if (pev->movetype == MOVETYPE_FLY)
+			pev->velocity.z = 0.0f;
+
 		pev->speed = m_moveSpeed;
 		if (!IsOnLadder(m_iEntity))
 			DROP_TO_FLOOR(m_iEntity);
