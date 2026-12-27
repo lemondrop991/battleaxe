@@ -749,9 +749,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	return false;
 }
 
-// Follows a path over the SwNPC-owned navmesh.
-// navmesh off, on a ladder, or no complete path (ladders and jumps are not in
-// the mesh yet).
+// Follows a complete path over the SwNPC-owned navmesh. Off-mesh links are not implemented yet.
 bool NPC::NavigateByMesh(const Vector &targetOrigin)
 {
 	if (NavMeshMode() <= 0 || !g_navMesh.IsLoaded() || IsOnLadder(m_iEntity))
@@ -797,7 +795,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		m_directMove = false;
 	}
 
-	m_oldNavIndex = -1;
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
 
