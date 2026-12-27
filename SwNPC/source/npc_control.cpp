@@ -137,14 +137,33 @@ int NPCControl::RegisterClass(const char *name, const char *className, const cha
 }
 int NPCControl::SpawnClass(int id, Vector origin)
 {
- if (id<0 || id>=MAX_NPC_CLASSES || !m_definitions[id].used) return -1;
- const NPCDefinition &d=m_definitions[id];
- int entityId=AddNPC(d.className,d.model,d.maxHealth,d.maxSpeed,d.team,origin);
- if (entityId <= 0) return entityId;
- NPC *npc=IsSwNPC(entityId); if (!npc) return entityId;
- npc->m_npcClass=id; SetAttackDamage(entityId,d.attackDamage); SetAttackCount(entityId,d.attackCount);
- SetAttackDistance(entityId,d.attackDistance); SetAttackDelayTime(entityId,d.attackDelayTime); SetDeadRemoveTime(entityId,d.deadRemoveTime);
- npc->BaseSequence(); return entityId;
+ if (id < 0 || id >= MAX_NPC_CLASSES || !m_definitions[id].used)
+ {
+  LogToFile("Cannot spawn SwNPC class: invalid class id %d", id);
+  return -1;
+ }
+
+ const NPCDefinition &d = m_definitions[id];
+ const int entityId = AddNPC(d.className, d.model, d.maxHealth, d.maxSpeed, d.team, origin);
+ if (entityId <= 0)
+ {
+  LogToFile("Cannot spawn SwNPC class '%s': AddNPC returned %d (running=%d, waypointChanging=%d, waypointCount=%d)",
+   d.name, entityId, g_swnpcRun ? 1 : 0, g_changeWaypoint ? 1 : 0, g_numWaypoints);
+  return entityId;
+ }
+
+ NPC *npc = IsSwNPC(entityId);
+ if (npc == null)
+  return entityId;
+
+ npc->m_npcClass = id;
+ SetAttackDamage(entityId, d.attackDamage);
+ SetAttackCount(entityId, d.attackCount);
+ SetAttackDistance(entityId, d.attackDistance);
+ SetAttackDelayTime(entityId, d.attackDelayTime);
+ SetDeadRemoveTime(entityId, d.deadRemoveTime);
+ npc->BaseSequence();
+ return entityId;
 }
 int NPCControl::SetClassAttackDamage(int id,float v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used||v<0.0f)return -1; m_definitions[id].attackDamage=v; return 1; }
 int NPCControl::SetClassAttackCount(int id,int v) { if(id<0||id>=MAX_NPC_CLASSES||!m_definitions[id].used)return -1; m_definitions[id].attackCount=min(max(v,1),5); return 1; }
