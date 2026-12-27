@@ -462,7 +462,7 @@ namespace swnav
 		}
 
 		const int maxEdge = static_cast<int>(256.0f / cellSize);
-		if (!rcBuildRegions(&context, *data.compact, 0, 64, 400) ||
+		if (!rcBuildRegions(&context, *data.compact, 0, 16, 64) ||
 			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
 			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
