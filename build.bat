@@ -24,6 +24,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo Source update complete.
+for /f "delims=" %%I in ('git rev-parse --short HEAD') do echo Building commit: %%I
 echo.
 set "SOLUTION=%ROOT%Project_SyPB.sln"
 set "OUTPUT=%ROOT%Project_OutPut_Release"
@@ -167,6 +168,7 @@ echo   "%AMXX_MODULE_DIR%\SwNPC_amxx.dll"
 echo   "%AMXX_INCLUDE_DIR%\sypb.inc"
 echo   "%AMXX_INCLUDE_DIR%\swnpc.inc"
 echo.
+popd
 exit /b 0
 
 :deploy_failed
