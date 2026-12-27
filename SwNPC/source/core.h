@@ -104,6 +104,9 @@ private:
 	float m_setFootStepSoundTime;
 
 	bool m_directMove;
+	bool m_directClear;
+	float m_directBlockedUntil;
+	float m_directCheckTime;
 	bool m_navMeshMove;
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
@@ -111,6 +114,7 @@ private:
 	float m_navPathTime;
 	Vector m_idleTarget;
 	float m_idleNextTime;
+	float m_waitLadderTime;
 
 	float m_checkStuckTime;
 
