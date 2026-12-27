@@ -114,6 +114,8 @@ private:
 	PathNode *m_navNode;
 	PathNode *m_navNodeStart;
 	float m_navTime;
+	float m_directBlockedUntil;
+	bool m_directMove;
 	int m_oldNavIndex;
 	int m_currentWaypointIndex;
 	Vector m_waypointOrigin;
@@ -166,6 +168,8 @@ private:
 
 	bool DoWaypointNav(void);
 	bool GoalIsValid(void);
+	bool IsDirectPathClear(Vector destination);
+	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	void HeadTowardWaypoint(void);
 
 	bool FindWaypoint(void);
