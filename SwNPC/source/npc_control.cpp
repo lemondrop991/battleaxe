@@ -156,7 +156,7 @@ int NPCControl::SelectAll(void) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) i
 int NPCControl::SelectClass(int id) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) if(m_npcs[i]&&m_npcs[i]->m_npcClass==id) m_selection[m_selectionCount++]=ENTINDEX(m_npcs[i]->m_iEntity); return m_selectionCount; }
 int NPCControl::SelectTeam(int team) { ClearSelection(); for(int i=0;i<MAX_NPC;i++) if(m_npcs[i]&&m_npcs[i]->m_npcTeam==team) m_selection[m_selectionCount++]=ENTINDEX(m_npcs[i]->m_iEntity); return m_selectionCount; }
 int NPCControl::GetSelectionCount(void) { return m_selectionCount; }
-int NPCControl::GetSelectionAt(int i) { if(i<0||i>=m_selectionCount)return -1; int id=m_selection[i]; return IsSwNPC(id)?id:-1; }
+int NPCControl::GetSelectionAt(int i) { if(i<0||i>=m_selectionCount)return -1; int id=m_selection[i]; if(id<=0)return -1; return IsSwNPC(id)?id:-1; }
 
 int NPCControl::RemoveNPCAPI(int id)
 {
@@ -506,6 +506,9 @@ NPC *NPCControl::IsSwNPC(edict_t *ent)
 
 NPC *NPCControl::IsSwNPC(int index)
 {
+	if (index <= 0)
+		return null;
+
 	return IsSwNPC(INDEXENT(index));
 }
 
