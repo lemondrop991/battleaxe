@@ -19,7 +19,9 @@ namespace
 	float RandomUnit(void) { return static_cast<float>(rand()) / (static_cast<float>(RAND_MAX) + 1.0f); }
 
 	// GoldSrc movement limits, in units.
-	const float AGENT_RADIUS = 16.0f;
+	// Slightly wider than the default 16-unit NPC half-width so Detour's
+	// funnel points leave room for the complete collision box at corners.
+	const float AGENT_RADIUS = 20.0f;
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float MAX_CLIMB = 17.0f;
@@ -297,7 +299,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 1;
+		const unsigned int version = 2;
 		FILE *file = fopen(path, "wb");
 		if (!file)
 			return false;
@@ -325,7 +327,7 @@ namespace swnav
 		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 1 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
+			magic == 0x4D4E5753 && version == 2 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
 		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
 		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
