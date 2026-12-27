@@ -17,7 +17,7 @@ void NPCControl::Think(void)
 	if (g_SwNPCNum <= 0)
 		return;
 
-	if (!g_swnpcRun || g_changeWaypoint || g_numWaypoints == -1)
+	if (!g_swnpcRun || !g_navMesh.IsLoaded())
 	{
 		RemoveAll();
 		return;
@@ -147,8 +147,7 @@ int NPCControl::SpawnClass(int id, Vector origin)
  const int entityId = AddNPC(d.className, d.model, d.maxHealth, d.maxSpeed, d.team, origin);
  if (entityId <= 0)
  {
-  LogToFile("Cannot spawn SwNPC class '%s': AddNPC returned %d (running=%d, waypointChanging=%d, waypointCount=%d)",
-   d.name, entityId, g_swnpcRun ? 1 : 0, g_changeWaypoint ? 1 : 0, g_numWaypoints);
+  LogToFile("Cannot spawn SwNPC class '%s': AddNPC returned %d (running=%d, navmesh=%d)", d.name, entityId, g_swnpcRun ? 1 : 0, g_navMesh.IsLoaded() ? 1 : 0);
   return entityId;
  }
 
@@ -459,15 +458,7 @@ int NPCControl::SetAttackDelayTime(int npcId, float delayTime)
 
 int NPCControl::SetGoalWaypoint(int npcId, int goal)
 {
-	NPC *npc = IsSwNPC(npcId);
-	if (npc == null)
-		return -2;
-
-	if (goal < 0 || goal >= g_numWaypoints)
-		return -1;
-
-	npc->m_goalWaypointAPI = goal;
-	return 1;
+	return -1;
 }
 
 int NPCControl::SetEnemy(int npcId, int enemyId)
@@ -487,23 +478,12 @@ int NPCControl::SetEnemy(int npcId, int enemyId)
 
 int NPCControl::GetWpData(int npcId, int mode)
 {
-	NPC *npc = IsSwNPC(npcId);
-	if (npc == null)
-		return -2;
-
-	if (mode == -2)
-		return npc->CheckPointAPI();
-
-	return npc->GetNavDataAPI(mode);
+	return -1;
 }
 
 int NPCControl::GetGoalWaypoint(int npcId)
 {
-	NPC *npc = IsSwNPC(npcId);
-	if (npc == null)
-		return -2;
-
-	return npc->CheckGoalWaypoint();
+	return -1;
 }
 
 NPC *NPCControl::IsSwNPC(edict_t *ent)
