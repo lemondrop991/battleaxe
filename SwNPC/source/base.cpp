@@ -859,6 +859,8 @@ void ReleaseHookFunction(NPC *npc)
 	SwNPCHookEntry *entry = FindSwNPCHookEntry(npc->vtable);
 	if (entry != null && --entry->references <= 0)
 	{
+		bool restoreComplete = true;
+
 		if (entry->traceAttackHooked && entry->vtable[TraceAttackOffset] == (void*)HookTraceAttack)
 		{
 			DWORD oldFlags;
@@ -867,6 +869,11 @@ void ReleaseHookFunction(NPC *npc)
 				entry->vtable[TraceAttackOffset] = entry->originalTraceAttack;
 				DWORD ignored;
 				VirtualProtect(&entry->vtable[TraceAttackOffset], sizeof(void*), oldFlags, &ignored);
+			}
+			else
+			{
+				LogToFile("[Error] Cannot restore shared TraceAttack vtable hook");
+				restoreComplete = false;
 			}
 		}
 
@@ -879,9 +886,17 @@ void ReleaseHookFunction(NPC *npc)
 				DWORD ignored;
 				VirtualProtect(&entry->vtable[TakeDamageOffset], sizeof(void*), oldFlags, &ignored);
 			}
+			else
+			{
+				LogToFile("[Error] Cannot restore shared TakeDamage vtable hook");
+				restoreComplete = false;
+			}
 		}
 
-		memset(entry, 0, sizeof(*entry));
+		// Keep the original-function record if page protection prevented a
+		// restore. A later NPC can safely reuse it instead of saving our hook.
+		if (restoreComplete)
+			memset(entry, 0, sizeof(*entry));
 	}
 
 	npc->vtable = null;
