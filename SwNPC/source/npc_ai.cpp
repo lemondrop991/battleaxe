@@ -1595,7 +1595,7 @@ void NPC::FindShortestPath(int srcIndex, int destIndex)
 				continue;
 
 			const float heuristic = GetDistance(g_waypoint->g_waypointPointOrigin[i],
-				g_waypoint->g_waypointPointOrigin[destIndex]);
+				g_waypoint->g_waypointPointOrigin[destIndex]) * 0.5f;
 			const float cost = nodes[i].g + heuristic;
 			if (cost < bestCost)
 			{
@@ -1962,7 +1962,7 @@ void NPC::SetWaypointOrigin(void)
 				candidateBottom - Vector(0.0f, 0.0f, 40.0f),
 				ignore_monsters, ignore_glass, m_iEntity, &tr);
 
-			if (tr.fStartSolid || tr.flFraction >= 1.0f ||
+			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
 				fabs(tr.vecEndPos.z - candidateBottom.z) > 24.0f)
 				continue;
 		}
