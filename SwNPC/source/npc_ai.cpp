@@ -236,19 +236,10 @@ void NPC::NPCAi(void)
 	m_npcAS = ASC_IDLE;
 	m_moveSpeed = 0.0f;
 	m_deadActionTime = -1.0f;
-
 	m_destOrigin = nullvec;
-	FindWaypoint();
 
 	FindEnemy();
 	NPCTask();
-
-	if (m_destOrigin == nullvec && m_currentWaypointIndex != -1)
-	{
-		m_destOrigin = m_waypointOrigin;
-		m_lookAt = m_destOrigin;
-		m_moveSpeed = pev->maxspeed;
-	}
 
 	if (m_iDamage)
 	{
@@ -279,38 +270,15 @@ void NPC::NPCTask(void)
 
 void NPC::TaskBase(void)
 {
-	if (m_goalWaypointAPI != -1)
-	{
-		if (m_goalWaypointAPI != m_goalWaypoint)
-		{
-			DeleteSearchNodes();
-			m_goalWaypoint = m_goalWaypointAPI;
-		}
-	}
-	else if (m_followEntity != null)
+	if (!FNullEnt(m_followEntity))
 	{
 		TaskB_FollowEntity();
 		return;
 	}
 
-	if (DoWaypointNav())
-	{
-		m_goalWaypoint = -1;
-
-		if (m_goalWaypointAPI != -1 && m_goalWaypointAPI == m_currentWaypointIndex)
-			m_goalWaypointAPI = -1;
-	}
-
-	if (!GoalIsValid())
-	{
-		if (m_goalWaypoint == -1)
-			m_goalWaypoint = RANDOM_LONG(0, g_numWaypoints - 1);
-
-		FindWaypoint();
-
-		DeleteSearchNodes();
-		FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
-	}
+	m_destOrigin = pev->origin;
+	m_lookAt = pev->origin;
+	m_moveSpeed = 0.0f;
 }
 
 void NPC::TaskEnemy(void)
@@ -578,25 +546,14 @@ void NPC::SetEnemy(edict_t *entity)
 {
 	if (FNullEnt(entity) || !IsAlive(entity))
 	{
-		if (!FNullEnt(m_enemy))
-		{
-			LoadEntityWaypointPoint(m_iEntity, m_enemy);
-
-			m_currentWaypointIndex = -1;
-			FindWaypoint();
-		}
-
 		m_enemy = null;
 		m_task &= ~TASK_ENEMY;
 		m_enemyUpdateTime = -1.0f;
 		return;
 	}
-
 	SetMoveTarget(null);
-
 	m_enemy = entity;
 	m_task |= TASK_ENEMY;
-
 	m_enemyUpdateTime = gpGlobals->time + 1.5f;
 }
 
@@ -604,31 +561,12 @@ void NPC::SetMoveTarget(edict_t *entity)
 {
 	if (FNullEnt(entity) || !IsAlive(entity))
 	{
-		if (!FNullEnt(m_moveTargetEntity))
-		{
-			LoadEntityWaypointPoint(m_iEntity, m_moveTargetEntity);
-
-			m_currentWaypointIndex = -1;
-			FindWaypoint();
-		}
-
 		m_moveTargetEntity = null;
 		m_task &= ~TASK_MOVETOTARGET;
 		m_enemyUpdateTime = -1.0f;
 		return;
 	}
-
-	if (!FNullEnt (m_enemy) || m_moveTargetEntity != entity)
-	{
-		LoadEntityWaypointPoint(entity);
-		LoadEntityWaypointPoint(m_iEntity, entity);
-		m_currentWaypointIndex = -1;
-
-		FindWaypoint();
-	}
-	
 	SetEnemy(null);
-
 	m_moveTargetEntity = entity;
 	m_task |= TASK_MOVETOTARGET;
 	m_enemyUpdateTime = gpGlobals->time + 0.3f;
@@ -636,36 +574,7 @@ void NPC::SetMoveTarget(edict_t *entity)
 
 float NPC::GetEntityDistance(edict_t *entity)
 {
-	if (FNullEnt(entity))
-		return 9999.9f;
-
-	const float distance = GetDistance(pev->origin, GetEntityOrigin (entity));
-	if (m_attackDistance >= 120.0f || distance <= 60.0f)
-		return distance;
-
-	const int srcIndex = m_currentWaypointIndex;
-	const int destIndex = g_waypoint->GetEntityWpIndex(entity);
-
-	if (srcIndex < 0 || srcIndex >= g_numWaypoints || destIndex < 0 || destIndex >= g_numWaypoints ||
-		srcIndex == destIndex)
-		return distance;
-
-	for (int j = 0; j < Const_MaxPathIndex; j++)
-	{
-		if (g_waypoint->g_wpConnectionIndex[srcIndex][j] != destIndex)
-			continue;
-
-		if (g_waypoint->g_wpConnectionFlags[srcIndex][j] & PATHFLAG_JUMP)
-			break;
-
-		return distance;
-	}
-
-	const float wpDistance = *(g_waypoint->m_distMatrix + (srcIndex * g_numWaypoints) + destIndex);
-	if (wpDistance <= distance)
-		return distance;
-
-	return wpDistance;
+	return FNullEnt(entity) ? 9999.9f : GetDistance(pev->origin, GetEntityOrigin(entity));
 }
 
 Vector NPC::GetBaseSizeOrigin(void)
@@ -758,154 +667,82 @@ void NPC::MoveAction(void)
 	if (m_waitLadderTime > gpGlobals->time)
 		return;
 
-	if (m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints &&
-		((g_waypoint->g_waypointPointFlag[m_currentWaypointIndex] & WAYPOINT_LADDER &&
-		GetDistance2D(pev->origin, g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex]) <= 10.0f) ||
-		(m_oldNavIndex >= 0 && m_oldNavIndex < g_numWaypoints && g_waypoint->g_waypointPointFlag[m_oldNavIndex] & WAYPOINT_LADDER &&
-			GetDistance2D(pev->origin, g_waypoint->g_waypointPointOrigin[m_oldNavIndex]) <= 10.0f)))
-	{
-		if (pev->movetype != MOVETYPE_FLY)
-			m_setFootStepSoundTime = gpGlobals->time;
-
-		pev->movetype = MOVETYPE_FLY;
-	}
-	else if (pev->movetype != MOVETYPE_PUSHSTEP)
+	if (pev->movetype != MOVETYPE_PUSHSTEP)
 	{
 		pev->movetype = MOVETYPE_PUSHSTEP;
 		m_setFootStepSoundTime = gpGlobals->time;
 	}
 
-	float oldSpeed = pev->speed;
-	if (m_moveSpeed == 0.0f || !IsAlive (m_iEntity))
+	const float oldSpeed = pev->speed;
+	if (m_moveSpeed == 0.0f || !IsAlive(m_iEntity))
 	{
-		// Do not retain horizontal chase velocity after navigation has reached
-		// its stop distance; PUSHSTEP otherwise carries the NPC past the target.
 		pev->velocity.x = 0.0f;
 		pev->velocity.y = 0.0f;
-		if (pev->movetype == MOVETYPE_FLY)
-			pev->velocity.z = 0.0f;
-
-		pev->speed = m_moveSpeed;
-		if (!IsOnLadder(m_iEntity))
-			DROP_TO_FLOOR(m_iEntity);
+		pev->speed = 0.0f;
+		DROP_TO_FLOOR(m_iEntity);
 		return;
 	}
 
 	const Vector oldVelocity = pev->velocity;
-	Vector vecMove = m_destOrigin - pev->origin;
-	float trueSpeed = 0.0f;
-
-	bool ladderMove = IsOnLadder(m_iEntity);
-	if (ladderMove)
-	{
-		if (m_destOrigin.z > pev->origin.z)
-			vecMove = Vector(0, 0, pev->maxspeed);
-		else if (m_destOrigin.z < pev->origin.z && IsOnFloor(m_iEntity) && GetDistance2D(m_destOrigin - pev->origin) >= 2.0f)
-		{
-			vecMove.z -= vecMove.z;
-			ladderMove = false;
-		}
-	}
-
-	if (ladderMove)
-		pev->velocity = vecMove * sqrt(m_moveSpeed * m_moveSpeed / (vecMove.x * vecMove.x + vecMove.y * vecMove.y + vecMove.z * vecMove.z));
-	else
-	{
-		Vector vecFwd, vecAng;
-		VEC_TO_ANGLES(vecMove, vecAng);
-		vecAng = Vector(0.0f, vecAng.y, 0.0f);
-		UTIL_MakeVectorsPrivate(vecAng, vecFwd, null, null);
-
-		pev->velocity.x = vecFwd.x * m_moveSpeed;
-		pev->velocity.y = vecFwd.y * m_moveSpeed;
-	} 
+	const Vector vecMove = m_destOrigin - pev->origin;
+	Vector vecAng;
+	VEC_TO_ANGLES(vecMove, vecAng);
+	vecAng = Vector(0.0f, vecAng.y, 0.0f);
+	Vector vecFwd;
+	UTIL_MakeVectorsPrivate(vecAng, vecFwd, null, null);
+	pev->velocity.x = vecFwd.x * m_moveSpeed;
+	pev->velocity.y = vecFwd.y * m_moveSpeed;
 
 	Vector crouchSize = m_npcSize[1];
-	if (!m_crouchAction && pev->flags & FL_DUCKING && m_crouchDelayTime < gpGlobals->time)
+	if (!m_crouchAction && (pev->flags & FL_DUCKING) && m_crouchDelayTime < gpGlobals->time)
 	{
 		pev->flags &= ~FL_DUCKING;
 		SetNPCSize();
 		if (CheckEntityStuck(pev->origin))
 			m_crouchAction = true;
 	}
-
 	if (m_crouchAction && !(pev->flags & FL_DUCKING))
 	{
 		crouchSize.z = 0.0f;
 		SetNPCSize(m_npcSize[0], crouchSize);
 		pev->flags |= FL_DUCKING;
-
 		m_crouchDelayTime = gpGlobals->time + 0.5f;
 	}
 
 	if (m_jumpAction)
 	{
 		m_npcAS |= ASC_JUMP;
-
-		if (m_desiredVelocity != nullvec)
-		{
-			pev->velocity = m_desiredVelocity;
-			m_desiredVelocity = nullvec;
-		}
 		pev->velocity.z = 270.0f + ((pev->flags & FL_DUCKING) ? 36.0f : 32.0f);
-	
 		m_crouchAction = true;
 		m_jumpAction = false;
 	}
 
-	bool onFloor = IsOnFloor(m_iEntity);
-	trueSpeed = GetDistance2D(oldVelocity);
-
+	const bool onFloor = IsOnFloor(m_iEntity);
+	const float trueSpeed = GetDistance2D(oldVelocity);
 	if (onFloor && trueSpeed > 0.0f)
 	{
-		Vector vecAng;
-		VEC_TO_ANGLES(vecMove, vecAng);
-		vecAng = Vector(0.0f, vecAng.y, 0.0f);
-		MakeVectors(vecAng);
-
-		const Vector src = pev->origin;
-		const Vector dest = GetBottomOrigin(m_iEntity) + gpGlobals->v_forward * 32;
-
+		Vector stepAngles;
+		VEC_TO_ANGLES(vecMove, stepAngles);
+		stepAngles = Vector(0.0f, stepAngles.y, 0.0f);
+		MakeVectors(stepAngles);
 		TraceResult tr;
-		TraceHull(src, dest, ignore_monsters, head_hull, m_iEntity, &tr);
+		TraceHull(pev->origin, GetBottomOrigin(m_iEntity) + gpGlobals->v_forward * 32,
+			ignore_monsters, head_hull, m_iEntity, &tr);
 		if (tr.flFraction < 1.0f && !tr.fAllSolid && !tr.fStartSolid && FNullEnt(tr.pHit))
 		{
-			float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 18;
-
-			if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) < 16.1f && 
+			const float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 18;
+			if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) < 16.1f &&
 				!CheckEntityStuck(Vector(pev->origin.x, pev->origin.y, newOriginZ + 1)))
 				pev->origin.z = newOriginZ + 1;
 		}
 	}
-
 	CheckStuck(oldSpeed);
 	pev->speed = m_moveSpeed;
-
-	if (onFloor)
+	if (onFloor && trueSpeed > 10.0f)
 	{
-		if (trueSpeed > 10.0f || trueSpeed < -10.0f)
-		{
-			m_npcAS |= ASC_MOVE;
-			if ((trueSpeed >= (pev->maxspeed / 2) || trueSpeed <= (-pev->maxspeed / 2)))
-			{
-				if (m_setFootStepSoundTime <= gpGlobals->time)
-				{
-					m_setFootStepSoundTime = gpGlobals->time + 0.3f;
-					PlayNPCSound(NS_FOOTSTEP);
-				}
-			}
-		}
-	}
-	else if (pev->movetype == MOVETYPE_FLY)
-	{
-		if ((trueSpeed > 10.0f || trueSpeed < -10.0f) && (trueSpeed >= (pev->maxspeed / 2) || trueSpeed <= (-pev->maxspeed / 2)))
-		{
-			if (m_setFootStepSoundTime <= gpGlobals->time)
-			{
-				m_setFootStepSoundTime = gpGlobals->time + 0.2f;
-				PlayNPCSound(NS_FOOTSTEP);
-			}
-		}
+		m_npcAS |= ASC_MOVE;
+		if (trueSpeed >= pev->maxspeed / 2)
+			m_setFootStepSoundTime = gpGlobals->time;
 	}
 }
 
@@ -970,14 +807,17 @@ bool NPC::IsDirectPathClear(Vector destination)
 
 bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 {
-	if (FNullEnt(entity) || !IsAlive(entity))
+	if (FNullEnt(entity) || !IsAlive(entity) || !g_navMesh.IsLoaded())
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
 		return false;
+	}
 
 	const Vector targetOrigin = GetEntityOrigin(entity);
 	const float distance = GetDistance2D(pev->origin, targetOrigin);
 	Vector approachOrigin = targetOrigin;
-
-	if (distance > stopDistance)
+	if (distance > stopDistance && distance > 0.01f)
 	{
 		Vector away = pev->origin - targetOrigin;
 		const float length = GetDistance2D(away);
@@ -985,192 +825,30 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		{
 			away.x /= length;
 			away.y /= length;
-			approachOrigin = approachOrigin + away * stopDistance;
+			approachOrigin = targetOrigin + away * stopDistance;
 		}
 	}
 
-	const Vector directDestination = (distance <= stopDistance) ? targetOrigin : approachOrigin;
-	// The walk test costs many traces, so reuse its result briefly.
-	if (gpGlobals->time >= m_directCheckTime)
+	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
+	if (IsDirectPathClear(destination))
 	{
-		m_directClear = IsDirectPathClear(directDestination);
-		m_directCheckTime = gpGlobals->time + 0.3f;
-	}
-
-	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
-	{
-		if (!m_directMove)
-		{
-			DeleteSearchNodes();
-			m_goalWaypoint = -1;
-			m_crouchAction = false;
-		}
-
+		m_navPathCount = 0;
+		m_navMeshMove = false;
 		m_directMove = true;
-		m_navRetryTime = -1.0f;
-		m_navPathTime = -1.0f; // any navmesh path is now stale
 		m_lookAt = targetOrigin;
-
-		if (distance <= stopDistance)
-		{
-			m_destOrigin = pev->origin;
-			m_moveSpeed = 0.0f;
-		}
-		else
-		{
-			m_destOrigin = approachOrigin;
-			m_moveSpeed = pev->maxspeed;
-		}
-
+		m_destOrigin = distance <= stopDistance ? pev->origin : destination;
+		m_moveSpeed = distance <= stopDistance ? 0.0f : pev->maxspeed;
 		return true;
 	}
 
+	m_directMove = false;
 	if (NavigateByMesh(targetOrigin))
 		return true;
 
-	// Waypoints are not tracked during direct or navmesh movement, so the last
-	// route node may be far behind us. Re-anchor before routing again.
-	if (m_directMove || m_navMeshMove)
-	{
-		m_directMove = false;
-		m_navMeshMove = false;
-
-		float bestAnchor = 99999999.0f;
-		int anchorIndex = -1;
-		for (int i = 0; i < g_numWaypoints; i++)
-		{
-			const float anchorDistance = GetDistance(pev->origin, g_waypoint->g_waypointPointOrigin[i]);
-			if (anchorDistance < bestAnchor && IsDirectPathClear(g_waypoint->g_waypointPointOrigin[i]))
-			{
-				bestAnchor = anchorDistance;
-				anchorIndex = i;
-			}
-		}
-
-		if (anchorIndex == -1)
-			anchorIndex = g_waypoint->FindNearest(pev->origin);
-
-		m_currentWaypointIndex = anchorIndex;
-		if (anchorIndex >= 0 && anchorIndex < g_numWaypoints)
-		{
-			SetNPCNewWaypointPoint(m_iEntity, anchorIndex);
-			SetWaypointOrigin();
-		}
-	}
-
-	if (g_numWaypoints <= 0)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-		return false;
-	}
-
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-	{
-		m_currentWaypointIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-		if (m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints)
-		{
-			SetNPCNewWaypointPoint(m_iEntity, m_currentWaypointIndex);
-			SetWaypointOrigin();
-		}
-	}
-
-	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-		return false;
-	}
-
-	// Head for the reachable waypoint closest to the target, preferring one
-	// that can see it. Route length only breaks near-ties, otherwise the node
-	// we are standing on wins simply because it costs nothing to reach.
-	int destinationIndex = -1;
-	float bestScore = 99999999.0f;
-	bool bestSeesTarget = false;
-	if (g_waypoint->m_distMatrix != null)
-	{
-		for (int i = 0; i < g_numWaypoints; i++)
-		{
-			const int routeDistance = *(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + i);
-			if (routeDistance >= 999999)
-				continue;
-
-			const float score = GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]) +
-				static_cast<float>(routeDistance) * 0.05f;
-			if (bestSeesTarget && score >= bestScore)
-				continue;
-
-			bool seesTarget = false;
-			if (GetDistance(targetOrigin, g_waypoint->g_waypointPointOrigin[i]) <= 512.0f)
-			{
-				TraceResult tr;
-				TraceLine(g_waypoint->g_waypointPointOrigin[i], targetOrigin,
-					ignore_monsters, ignore_glass, m_iEntity, &tr);
-				seesTarget = tr.flFraction >= 1.0f;
-			}
-
-			if (!seesTarget && (bestSeesTarget || score >= bestScore))
-				continue;
-
-			bestSeesTarget = seesTarget;
-			bestScore = score;
-			destinationIndex = i;
-		}
-	}
-
-	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
-		destinationIndex = g_waypoint->GetEntityWpIndex(entity);
-
-	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-		return false;
-	}
-
-	if (m_goalWaypoint == destinationIndex && m_navNode == null &&
-		m_navRetryTime > gpGlobals->time)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-		return false;
-	}
-
-	if (m_goalWaypoint != destinationIndex || !GoalIsValid())
-	{
-		DeleteSearchNodes();
-		m_goalWaypoint = destinationIndex;
-		FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
-		if (!GoalIsValid())
-		{
-			m_destOrigin = pev->origin;
-			m_moveSpeed = 0.0f;
-			m_goalWaypoint = destinationIndex;
-			m_navRetryTime = (m_blockedWaypointUntil > gpGlobals->time) ?
-				m_blockedWaypointUntil : (gpGlobals->time + 1.0f);
-			return false;
-		}
-		m_navRetryTime = -1.0f;
-		SetWaypointOrigin();
-	}
-
-	const bool reachedGoal = DoWaypointNav();
-	// Velocity follows m_destOrigin, so face the same way while travelling.
-	m_lookAt = reachedGoal ? targetOrigin : m_waypointOrigin;
-
-	if (reachedGoal)
-	{
-		m_destOrigin = pev->origin;
-		m_moveSpeed = 0.0f;
-	}
-	else
-	{
-		m_destOrigin = m_waypointOrigin;
-		m_moveSpeed = pev->maxspeed;
-	}
-
-	return true;
+	m_navMeshMove = false;
+	m_destOrigin = pev->origin;
+	m_moveSpeed = 0.0f;
+	return false;
 }
 
 // Follows a navmesh path. Returns false to leave the job to the waypoints:
@@ -1240,76 +918,28 @@ void NPC::CheckStuck(float oldSpeed)
 {
 	if (m_checkStuckTime > gpGlobals->time)
 		return;
-
 	m_checkStuckTime = gpGlobals->time + 0.2f;
 
 	const float moveDistance = GetDistance(pev->origin, m_prevOrigin);
 	m_prevOrigin = pev->origin;
-
 	if (oldSpeed < 10.0f || pev->speed < 10.0f || moveDistance > 2.0f)
 		return;
 
-	if (!m_crouchAction && m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints)
-	{
-		if (g_waypoint->g_waypointPointFlag[m_currentWaypointIndex] & WAYPOINT_CROUCH)
-		{
-			m_crouchAction = true;
-			return;
-		}
-	}
-
 	MakeVectors(pev->angles);
-
 	TraceResult tr;
 	const Vector dest = pev->origin + Vector(0, 0, 36);
 	const Vector src = pev->origin + gpGlobals->v_forward * 36;
-
 	TraceHull(dest, src, dont_ignore_monsters, head_hull, m_iEntity, &tr);
 	if (tr.flFraction > 0.0f && tr.flFraction != 1.0f && FNullEnt(tr.pHit))
 	{
 		const float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 36;
 		if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) <= 36)
-		{
 			pev->velocity.z = (270.0f * pev->gravity) + 36.0f;
-			m_jumpAction = false;
-		}
 	}
-
-	// Remember the route edge that failed. The next path search will try to
-	// route around it for a short period instead of selecting the same edge.
-	if (m_navNode != null && m_navNode->next != null)
-	{
-		m_blockedWaypointFrom = m_navNode->index;
-		m_blockedWaypointTo = m_navNode->next->index;
-		m_blockedWaypointUntil = gpGlobals->time + 10.0f;
-	}
-
-	// Search again from where we are.
 	m_navPathTime = -1.0f;
-
-	// A direct chase can be blocked by a dynamic obstacle after its trace test.
-	// Temporarily force waypoint navigation instead of repeating the same push.
-	if (m_directMove)
-	{
-		m_directMove = false;
-		m_directBlockedUntil = gpGlobals->time + 2.0f;
-	}
-
-	// Re-anchor the route at a nearby waypoint, but keep the original goal so
-	// the next think can calculate a fresh route instead of forgetting the task.
-	int nearest = g_waypoint->FindNearest(pev->origin, 256.0f);
-	if (nearest < 0 || nearest >= g_numWaypoints)
-		nearest = g_waypoint->GetEntityWpIndex(m_iEntity);
-
-	DeleteSearchNodes();
-	m_currentWaypointIndex = nearest;
-
-	if (m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints)
-	{
-		SetNPCNewWaypointPoint(m_iEntity, m_currentWaypointIndex);
-		SetWaypointOrigin();
-	}
-
+	m_navPathCount = 0;
+	m_navMeshMove = false;
+	m_directMove = false;
 }
 
 bool NPC::CheckEntityStuck(Vector checkOrigin, bool tryUnstuck)
@@ -1608,19 +1238,8 @@ void NPC::SetUpNPCWeapon(const char* pmodelName)
 
 void NPC::DeleteSearchNodes(void)
 {
-	PathNode *deletingNode = null;
-	PathNode *node = m_navNodeStart;
-
-	while (node != null)
-	{
-		deletingNode = node->next;
-		delete node;
-
-		node = deletingNode;
-	}
 	m_navNodeStart = null;
 	m_navNode = null;
-	m_oldNavIndex = -1;
 	m_navRetryTime = -1.0f;
 }
 
@@ -2066,21 +1685,6 @@ void NPC::SetWaypointOrigin(void)
 
 int NPC::GetNavDataAPI(int data)
 {
-	PathNode *navid = &m_navNode[0];
-	int pointNum = 0;
-
-	while (navid != null)
-	{
-		pointNum++;
-		if (pointNum == data)
-			return navid->index;
-
-		navid = navid->next;
-	}
-
-	if (data == -1)
-		return pointNum;
-
 	return -1;
 }
 
