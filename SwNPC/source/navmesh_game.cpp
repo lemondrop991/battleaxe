@@ -38,8 +38,8 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 		TraceResult tr;
 		TraceHull(centre, centre, ignore_monsters, crouch ? head_hull : human_hull, null, &tr);
 
-		// Entities such as closed doors may move away; only the world counts.
-		if (!tr.fStartSolid || !FNullEnt(tr.pHit))
+		// Dynamic entities such as doors may move away; only world geometry blocks the mesh.
+		if (!tr.fStartSolid || (!FNullEnt(tr.pHit) && ENTINDEX(tr.pHit) != 0))
 			return true;
 	}
 
