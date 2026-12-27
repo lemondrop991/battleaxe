@@ -58,6 +58,14 @@ static cell AMX_NATIVE_CALL amxx_clearSelection(AMX *amx, cell *params) { g_npcM
 static cell AMX_NATIVE_CALL amxx_selectionCount(AMX *amx, cell *params) { return g_npcManager->GetSelectionCount(); }
 static cell AMX_NATIVE_CALL amxx_selectionGet(AMX *amx, cell *params) { return g_npcManager->GetSelectionAt(params[1]); }
 
+static cell AMX_NATIVE_CALL amxx_npcSetHealth(AMX *amx, cell *params) { return g_npcManager->SetHealth(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_npcSetMaxHealth(AMX *amx, cell *params) { return g_npcManager->SetMaxHealth(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_npcSetSpeed(AMX *amx, cell *params) { return g_npcManager->SetSpeed(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_selectionSetHealth(AMX *amx, cell *params) { return g_npcManager->SetSelectedHealth(amx_ctof(params[1])); }
+static cell AMX_NATIVE_CALL amxx_selectionSetSpeed(AMX *amx, cell *params) { return g_npcManager->SetSelectedSpeed(amx_ctof(params[1])); }
+static cell AMX_NATIVE_CALL amxx_selectionSetAttackDamage(AMX *amx, cell *params) { return g_npcManager->SetSelectedAttackDamage(amx_ctof(params[1])); }
+static cell AMX_NATIVE_CALL amxx_selectionSetTeam(AMX *amx, cell *params) { return g_npcManager->SetSelectedTeam(params[1]); }
+
 static cell AMX_NATIVE_CALL amxx_removeNPC(AMX *amx, cell *params) // 1.42
 {
 	const int npcId = params[1];
@@ -388,6 +396,13 @@ AMX_NATIVE_INFO swnpc_natives[] =
 	{ "swnpc_selection_clear", amxx_clearSelection },
 	{ "swnpc_selection_count", amxx_selectionCount },
 	{ "swnpc_selection_get", amxx_selectionGet },
+	{ "swnpc_npc_set_health", amxx_npcSetHealth },
+	{ "swnpc_npc_set_max_health", amxx_npcSetMaxHealth },
+	{ "swnpc_npc_set_speed", amxx_npcSetSpeed },
+	{ "swnpc_selection_set_health", amxx_selectionSetHealth },
+	{ "swnpc_selection_set_speed", amxx_selectionSetSpeed },
+	{ "swnpc_selection_set_attack_damage", amxx_selectionSetAttackDamage },
+	{ "swnpc_selection_set_team", amxx_selectionSetTeam },
 
 	// Base SwNPC
 	{ "get_swnpc_maxnum", amxx_checkSwNPCMaxNum },
