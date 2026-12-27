@@ -116,6 +116,9 @@ private:
 	float m_navTime;
 	float m_directBlockedUntil;
 	bool m_directMove;
+	int m_blockedWaypointFrom;
+	int m_blockedWaypointTo;
+	float m_blockedWaypointUntil;
 	int m_oldNavIndex;
 	int m_currentWaypointIndex;
 	Vector m_waypointOrigin;
