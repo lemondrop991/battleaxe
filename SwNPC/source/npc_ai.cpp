@@ -1203,69 +1203,13 @@ void NPC::SetNPCSize(Vector mins, Vector maxs)
 	SET_SIZE(m_iEntity, mins, maxs);
 }
 
-void NPC::DebugModeMsg(void)
+static void SendNPCDebugPanel(int channel, float y, const char *text)
 {
-	if (!IsValidPlayer(g_hostEntity))
-		return;
-
-	const char *taskName = (m_task & TASK_ENEMY) ? "ENEMY" :
-		((m_task & TASK_MOVETOTARGET) ? "MOVE TARGET" : "IDLE");
-	const char *movement = m_directMove ? "DIRECT" : (m_navMeshMove ? "NAVMESH" : "STOPPED");
-	const char *enemyName = (!FNullEnt(m_enemy) ? GetEntityName(m_enemy) :
-		(!FNullEnt(m_moveTargetEntity) ? GetEntityName(m_moveTargetEntity) : "none"));
-	const Vector velocity = pev->velocity;
-	const Vector mins = pev->mins;
-	const Vector maxs = pev->maxs;
-	const Vector nextPoint = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
-		Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, m_navPath[m_navPathIndex].pos.z) : nullvec;
-	const float targetDistance = !FNullEnt(m_enemy) ? GetDistance(pev->origin, GetEntityOrigin(m_enemy)) : -1.0f;
-	const float waypointDistance = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
-		GetDistance2D(GetBottomOrigin(m_iEntity), nextPoint) : -1.0f;
-
-	char outputBuffer[1200];
-	_snprintf(outputBuffer, sizeof(outputBuffer) - 1,
-		"\\n\\n\\n\\n\\nNPC DEBUG | %s #%d | %d/%d"
-		"\\nTask: %s | Move: %s | Class: %d | Team: %d"
-		"\\nHealth: %.1f/%.1f | Alive: %s | Speed cap: %.1f"
-		"\\nOrigin: %.1f %.1f %.1f"
-		"\\nBounds: min %.1f %.1f %.1f | max %.1f %.1f %.1f"
-		"\\nVelocity: %.1f %.1f %.1f | 2D %.1f | Ground: %s"
-		"\\nEnemy: %s (#%d) | Dist: %.1f | Visible: %s"
-		"\\nEnemy pos: %.1f %.1f %.1f | Last known: %.1f %.1f %.1f"
-		"\\nMove target: %s | Follow: %s"
-		"\\nDestination: %.1f %.1f %.1f | Look: %.1f %.1f %.1f"
-		"\\nNavmesh: %s | Cvar: %.0f | Polys: %d"
-		"\\nPath: %d/%d | Next: %.1f %.1f %.1f | WP dist: %.1f"
-		"\\nPath refresh in: %.2f | Direct clear: %s | Direct retry: %.2f"
-		"\\nMove speed: %.1f | Stuck check: %.2f | Crouch: %s | Jump: %s | Ladder wait: %.2f",
-		GetEntityName(m_iEntity), ENTINDEX(m_iEntity), g_npcManager->g_SwNPCNum, MAX_NPC,
-		taskName, movement, m_npcClass, m_npcTeam,
-		pev->health, pev->max_health, IsAlive(m_iEntity) ? "yes" : "no", pev->maxspeed,
-		pev->origin.x, pev->origin.y, pev->origin.z,
-		mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z,
-		velocity.x, velocity.y, velocity.z, GetDistance2D(velocity), IsOnFloor(m_iEntity) ? "yes" : "no",
-		enemyName, !FNullEnt(m_enemy) ? ENTINDEX(m_enemy) : 0, targetDistance,
-		!FNullEnt(m_enemy) && IsEnemyViewable(m_enemy) ? "yes" : "no",
-		!FNullEnt(m_enemy) ? GetEntityOrigin(m_enemy).x : 0.0f,
-		!FNullEnt(m_enemy) ? GetEntityOrigin(m_enemy).y : 0.0f,
-		!FNullEnt(m_enemy) ? GetEntityOrigin(m_enemy).z : 0.0f,
-		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z,
-		!FNullEnt(m_moveTargetEntity) ? GetEntityName(m_moveTargetEntity) : "none",
-		!FNullEnt(m_followEntity) ? GetEntityName(m_followEntity) : "none",
-		m_destOrigin.x, m_destOrigin.y, m_destOrigin.z, m_lookAt.x, m_lookAt.y, m_lookAt.z,
-		g_navMesh.IsLoaded() ? "ready" : "missing", NavMeshMode(), g_navMesh.PolyCount(),
-		m_navPathIndex, m_navPathCount, nextPoint.x, nextPoint.y, nextPoint.z, waypointDistance,
-		m_navPathTime - gpGlobals->time, m_directClear ? "yes" : "no",
-		m_directBlockedUntil - gpGlobals->time, m_moveSpeed,
-		m_checkStuckTime - gpGlobals->time, (pev->flags & FL_DUCKING) ? "yes" : "no",
-		m_jumpAction ? "yes" : "no", m_waitLadderTime - gpGlobals->time);
-	outputBuffer[sizeof(outputBuffer) - 1] = 0;
-
 	MESSAGE_BEGIN(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, null, g_hostEntity);
 	WRITE_BYTE(TE_TEXTMESSAGE);
-	WRITE_BYTE(1);
+	WRITE_BYTE(channel);
 	WRITE_SHORT(FixedSigned16(-1, 1 << 13));
-	WRITE_SHORT(FixedSigned16(0, 1 << 13));
+	WRITE_SHORT(FixedSigned16(y, 1 << 13));
 	WRITE_BYTE(0);
 	WRITE_BYTE(255);
 	WRITE_BYTE(100);
@@ -1278,11 +1222,62 @@ void NPC::DebugModeMsg(void)
 	WRITE_SHORT(FixedUnsigned16(0, 1 << 8));
 	WRITE_SHORT(FixedUnsigned16(0, 1 << 8));
 	WRITE_SHORT(FixedUnsigned16(1.0, 1 << 8));
-	WRITE_STRING(outputBuffer);
+	WRITE_STRING(text);
 	MESSAGE_END();
+}
+
+void NPC::DebugModeMsg(void)
+{
+	if (!IsValidPlayer(g_hostEntity))
+		return;
+
+	const char *taskName = (m_task & TASK_ENEMY) ? "ENEMY" :
+		((m_task & TASK_MOVETOTARGET) ? "MOVE TARGET" : "IDLE");
+	const char *movement = m_directMove ? "DIRECT" : (m_navMeshMove ? "NAVMESH" : "STOPPED");
+	const char *enemyName = !FNullEnt(m_enemy) ? GetEntityName(m_enemy) : "none";
+	const Vector velocity = pev->velocity;
+	const Vector mins = pev->mins;
+	const Vector maxs = pev->maxs;
+	const Vector nextPoint = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
+		Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, m_navPath[m_navPathIndex].pos.z) : nullvec;
+	const Vector enemyOrigin = !FNullEnt(m_enemy) ? GetEntityOrigin(m_enemy) : nullvec;
+	const float targetDistance = !FNullEnt(m_enemy) ? GetDistance(pev->origin, enemyOrigin) : -1.0f;
+	const float waypointDistance = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
+		GetDistance2D(GetBottomOrigin(m_iEntity), nextPoint) : -1.0f;
+
+	char panel[5][220];
+	_snprintf(panel[0], sizeof(panel[0]) - 1,
+		"NPC DEBUG | %s #%d | %d/%d\nTask: %s | Move: %s | Class: %d | Team: %d",
+		GetEntityName(m_iEntity), ENTINDEX(m_iEntity), g_npcManager->g_SwNPCNum, MAX_NPC,
+		taskName, movement, m_npcClass, m_npcTeam);
+	_snprintf(panel[1], sizeof(panel[1]) - 1,
+		"HP: %.1f/%.1f | Alive: %s | Speed cap: %.1f\nPos: %.0f %.0f %.0f | Vel: %.1f %.1f %.1f",
+		pev->health, pev->max_health, IsAlive(m_iEntity) ? "yes" : "no", pev->maxspeed,
+		pev->origin.x, pev->origin.y, pev->origin.z, velocity.x, velocity.y, velocity.z);
+	_snprintf(panel[2], sizeof(panel[2]) - 1,
+		"Bounds: min %.0f %.0f %.0f | max %.0f %.0f %.0f\nGround: %s | Duck: %s | Move speed: %.1f",
+		mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z,
+		IsOnFloor(m_iEntity) ? "yes" : "no", (pev->flags & FL_DUCKING) ? "yes" : "no", m_moveSpeed);
+	_snprintf(panel[3], sizeof(panel[3]) - 1,
+		"Enemy: %s #%d | Dist: %.1f | Visible: %s\nEnemy pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f",
+		enemyName, !FNullEnt(m_enemy) ? ENTINDEX(m_enemy) : 0, targetDistance,
+		!FNullEnt(m_enemy) && IsEnemyViewable(m_enemy) ? "yes" : "no",
+		enemyOrigin.x, enemyOrigin.y, enemyOrigin.z,
+		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z);
+	_snprintf(panel[4], sizeof(panel[4]) - 1,
+		"Nav: %s | Mode: %d | Polys: %d | Path: %d/%d\nNext: %.0f %.0f %.0f | WP dist: %.1f | Refresh: %.2f",
+		g_navMesh.IsLoaded() ? "ready" : "missing", NavMeshMode(), g_navMesh.PolyCount(),
+		m_navPathIndex, m_navPathCount, nextPoint.x, nextPoint.y, nextPoint.z, waypointDistance,
+		m_navPathTime - gpGlobals->time);
+
+	for (int i = 0; i < 5; i++)
+	{
+		panel[i][sizeof(panel[i]) - 1] = 0;
+		SendNPCDebugPanel(i + 1, 0.03f + i * 0.19f, panel[i]);
+	}
 
 	if (!FNullEnt(m_enemy))
-		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin(m_enemy), Color(255, 0, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
+		DrawLine(g_hostEntity, pev->origin, enemyOrigin, Color(255, 0, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
 	if (!FNullEnt(m_moveTargetEntity))
 		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin(m_moveTargetEntity), Color(0, 255, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
 	if (m_navPathCount > 0 && m_navPathIndex < m_navPathCount)
