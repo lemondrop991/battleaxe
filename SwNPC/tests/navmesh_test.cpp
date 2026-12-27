@@ -1,0 +1,182 @@
+// Offline test: writes small synthetic BSP30 maps and checks the paths.
+// Build and run from SwNPC/:  sh tests/run_navmesh_test.sh
+#include "../source/navmesh/NavMesh.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+using swnav::NavMesh;
+using swnav::PathPoint;
+using swnav::Point;
+
+struct Map
+{
+	std::vector<float> planes, verts;
+	std::vector<char> faces;
+	std::vector<unsigned short> edges;
+	std::vector<int> surfEdges;
+	int numFaces = 0;
+
+	void Face(const float quad[4][3], float nx, float ny, float nz)
+	{
+		const short plane = static_cast<short>(planes.size() / 5), side = 0;
+		const float p[5] = { nx, ny, nz, 0.0f, 0.0f };
+		planes.insert(planes.end(), p, p + 5);
+
+		const int first = static_cast<int>(surfEdges.size());
+		const unsigned short base = static_cast<unsigned short>(verts.size() / 3);
+		for (int i = 0; i < 4; i++)
+		{
+			verts.insert(verts.end(), quad[i], quad[i] + 3);
+			surfEdges.push_back(static_cast<int>(edges.size() / 2));
+			edges.push_back(static_cast<unsigned short>(base + i));
+			edges.push_back(static_cast<unsigned short>(base + (i + 1) % 4));
+		}
+
+		char face[20] = { 0 };
+		const short count = 4, tex = -1;
+		memcpy(face, &plane, 2);
+		memcpy(face + 2, &side, 2);
+		memcpy(face + 4, &first, 4);
+		memcpy(face + 8, &count, 2);
+		memcpy(face + 10, &tex, 2);
+		faces.insert(faces.end(), face, face + 20);
+		numFaces++;
+	}
+
+	void Floor(float x0, float y0, float x1, float y1, float z)
+	{
+		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
+		Face(q, 0, 0, 1);
+	}
+
+	void Ceiling(float x0, float y0, float x1, float y1, float z)
+	{
+		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
+		Face(q, 0, 0, -1);
+	}
+
+	// A vertical face at constant x, or constant y.
+	void WallX(float x, float y0, float y1, float z0, float z1, float nx)
+	{
+		const float q[4][3] = { { x, y0, z0 }, { x, y1, z0 }, { x, y1, z1 }, { x, y0, z1 } };
+		Face(q, nx, 0, 0);
+	}
+
+	std::vector<unsigned char> Bsp()
+	{
+		int model[16] = { 0 };
+		model[15] = numFaces;
+		const char entities[] = "{\n\"classname\" \"worldspawn\"\n}\n";
+
+		std::vector<unsigned char> out(4 + 15 * 8, 0);
+		const int version = 30;
+		memcpy(&out[0], &version, 4);
+		auto lump = [&](int index, const void *data, size_t size)
+		{
+			const int offset = static_cast<int>(out.size()), length = static_cast<int>(size);
+			const unsigned char *bytes = static_cast<const unsigned char *>(data);
+			out.insert(out.end(), bytes, bytes + size);
+			while (out.size() % 4)
+				out.push_back(0);
+			memcpy(&out[4 + index * 8], &offset, 4);
+			memcpy(&out[8 + index * 8], &length, 4);
+		};
+		lump(0, entities, sizeof(entities));
+		lump(1, planes.data(), planes.size() * 4);
+		lump(3, verts.data(), verts.size() * 4);
+		lump(7, faces.data(), faces.size());
+		lump(12, edges.data(), edges.size() * 2);
+		lump(13, surfEdges.data(), surfEdges.size() * 4);
+		lump(14, model, sizeof(model));
+		return out;
+	}
+};
+
+static int failures = 0;
+
+static void Check(bool ok, const char *what)
+{
+	printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
+	if (!ok)
+		failures++;
+}
+
+static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial)
+{
+	NavMesh mesh;
+	char error[128] = "";
+	const std::vector<unsigned char> bsp = map.Bsp();
+	if (!mesh.Build(bsp.data(), static_cast<int>(bsp.size()), error, sizeof(error)))
+	{
+		printf("      build error: %s\n", error);
+		return 0;
+	}
+
+	return mesh.FindPath(a, b, points, 32, &partial);
+}
+
+int main()
+{
+	const Point a = { -400, 0, 0 }, b = { 400, 0, 0 };
+	PathPoint p[32];
+	bool partial = false;
+
+	{ // open floor
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		const int n = Path(m, a, b, p, partial);
+		Check(n == 2 && !partial && fabs(p[1].pos.x - 400) < 16 && fabs(p[1].pos.z) < 8, "open floor: straight line");
+	}
+	{ // wall with a gap at +y
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.WallX(-8, -256, 128, 0, 128, -1);
+		m.WallX(8, -256, 128, 0, 128, 1);
+		const int n = Path(m, a, b, p, partial);
+		bool aroundGap = false;
+		for (int i = 0; i < n; i++)
+			aroundGap = aroundGap || (p[i].pos.y > 136 && fabs(p[i].pos.x) < 64);
+		Check(n > 2 && !partial && aroundGap, "wall: path goes through the gap");
+	}
+	{ // 16 unit step up is walkable
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(0, -256, 512, 256, 16);
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, a, high, p, partial);
+		Check(n >= 2 && !partial, "16 unit step: walkable");
+	}
+	{ // 64 unit ledge is not
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 64, -1);
+		m.Floor(0, -256, 512, 256, 64);
+		const Point high = { 400, 0, 64 };
+		const int n = Path(m, a, high, p, partial);
+		Check(n == 0 || partial, "64 unit ledge: no full path");
+	}
+	{ // 48 unit high tunnel section needs crouching
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.Ceiling(-64, -256, 64, 256, 48);
+		const int n = Path(m, a, b, p, partial);
+		bool crouch = false;
+		for (int i = 0; i < n; i++)
+			crouch = crouch || p[i].crouch;
+		Check(n >= 2 && !partial && crouch, "low ceiling: path marked crouch");
+	}
+	{ // bad input is rejected
+		NavMesh mesh;
+		const unsigned char junk[200] = { 29 };
+		char error[64];
+		Check(!mesh.Build(junk, sizeof(junk), error, sizeof(error)) && !mesh.IsLoaded(), "bad file rejected");
+	}
+
+	printf(failures ? "%d FAILED\n" : "all passed\n", failures);
+	return failures ? 1 : 0;
+}

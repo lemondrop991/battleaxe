@@ -1,6 +1,7 @@
 
 
 #include "main.h"
+#include "navmesh/NavMesh.h"
 
 //#define NON_WORK_ON_NONPLAYER_ENTITY
 
@@ -118,6 +119,11 @@ private:
 	bool m_directMove;
 	bool m_directClear;
 	float m_directCheckTime;
+	bool m_navMeshMove;
+	swnav::PathPoint m_navPath[32];
+	int m_navPathCount;
+	int m_navPathIndex;
+	float m_navPathTime;
 	int m_blockedWaypointFrom;
 	int m_blockedWaypointTo;
 	float m_blockedWaypointUntil;
@@ -175,6 +181,7 @@ private:
 	bool GoalIsValid(void);
 	bool IsDirectPathClear(Vector destination);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
+	bool NavigateByMesh(const Vector &targetOrigin);
 	void HeadTowardWaypoint(void);
 
 	bool FindWaypoint(void);
@@ -415,6 +422,11 @@ constexpr int TakeDamageOffset = 12;
 extern bool g_swnpcRun;
 extern bool g_changeWaypoint;
 extern int g_numWaypoints;
+
+extern swnav::NavMesh g_navMesh;
+int NavMeshMode(void);
+void NavMeshReset(void);
+void NavMeshFrame(void);
 
 extern edict_t *g_hostEntity;
 

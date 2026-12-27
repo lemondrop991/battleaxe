@@ -1,0 +1,54 @@
+// Navigation mesh built from a GoldSrc BSP. No engine dependencies, so it can be
+// tested outside the game. All positions are GoldSrc coordinates (Z up) and are
+// floor (foot) positions.
+#ifndef SWNPC_NAVMESH_H
+#define SWNPC_NAVMESH_H
+
+class dtNavMesh;
+class dtNavMeshQuery;
+
+namespace swnav
+{
+	struct Point
+	{
+		float x, y, z;
+	};
+
+	struct PathPoint
+	{
+		Point pos;
+		bool crouch;
+	};
+
+	class NavMesh
+	{
+	public:
+		NavMesh(void);
+		~NavMesh(void);
+
+		bool Build(const unsigned char *bsp, int size, char *error, int errorSize);
+		void Clear(void);
+		bool IsLoaded(void) const { return m_query != 0; }
+		int PolyCount(void) const;
+
+		// Returns the number of points written, 0 if there is no path. partial is
+		// set when the path stops short of the goal.
+		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, bool *partial) const;
+
+		// Disables every polygon whose centre fails the test. Returns how many.
+		typedef bool (*PointTest)(const Point &floor, bool crouch);
+		int Validate(PointTest test);
+
+		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
+		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
+
+	private:
+		NavMesh(const NavMesh &);
+		NavMesh &operator=(const NavMesh &);
+
+		dtNavMesh *m_mesh;
+		dtNavMeshQuery *m_query;
+	};
+}
+
+#endif

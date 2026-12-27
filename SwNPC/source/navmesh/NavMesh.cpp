@@ -1,0 +1,554 @@
+#include "NavMesh.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+#include "Recast.h"
+#include "DetourAlloc.h"
+#include "DetourCommon.h"
+#include "DetourNavMesh.h"
+#include "DetourNavMeshBuilder.h"
+#include "DetourNavMeshQuery.h"
+
+namespace
+{
+	// GoldSrc movement limits, in units.
+	const float AGENT_RADIUS = 16.0f;
+	const float STAND_HEIGHT = 72.0f;
+	const float CROUCH_HEIGHT = 36.0f;
+	const float MAX_CLIMB = 17.0f;
+	const float MAX_SLOPE = 45.0f;
+	const float CELL_HEIGHT = 4.0f;
+
+	const unsigned char AREA_STAND = 1;
+	const unsigned char AREA_CROUCH = 2;
+
+	const int MAX_PATH_POLYS = 512;
+
+	// ---- BSP version 30 ------------------------------------------------------
+	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_TEXINFO = 6,
+		LUMP_FACES = 7, LUMP_EDGES = 12, LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
+
+	struct Lump { int offset, length; };
+	struct Header { int version; Lump lumps[LUMP_COUNT]; };
+	struct Plane { float normal[3]; float dist; int type; };
+	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
+	struct Edge { unsigned short v[2]; };
+	struct TexInfo { float vecs[2][4]; int mipTex, flags; };
+	struct Model { float mins[3], maxs[3], origin[3]; int headNode[4]; int visLeafs, firstFace, numFaces; };
+
+	struct Geometry
+	{
+		std::vector<float> verts; // Recast coordinates (Y up)
+		std::vector<int> tris;
+	};
+
+	// A rotation, not a mirror, so triangle winding is preserved.
+	void ToRecast(const float *gold, float *out)
+	{
+		out[0] = gold[0];
+		out[1] = gold[2];
+		out[2] = -gold[1];
+	}
+
+	swnav::Point ToGold(const float *rc)
+	{
+		swnav::Point p = { rc[0], -rc[2], rc[1] };
+		return p;
+	}
+
+	template <class T> const T *LumpData(const unsigned char *bsp, const Header &header, int lump, int &count)
+	{
+		count = header.lumps[lump].length / static_cast<int>(sizeof(T));
+		return reinterpret_cast<const T *>(bsp + header.lumps[lump].offset);
+	}
+
+	bool SkipTexture(const unsigned char *bsp, const Header &header, int mipTex)
+	{
+		const Lump &lump = header.lumps[LUMP_TEXTURES];
+		if (lump.length < 4)
+			return false;
+
+		int count, offset;
+		memcpy(&count, bsp + lump.offset, 4);
+		if (mipTex < 0 || mipTex >= count || 8 + mipTex * 4 > lump.length)
+			return false;
+
+		memcpy(&offset, bsp + lump.offset + 4 + mipTex * 4, 4);
+		if (offset < 0 || offset + 16 > lump.length)
+			return false;
+
+		char name[17] = { 0 };
+		memcpy(name, bsp + lump.offset + offset, 16);
+		for (int i = 0; i < 16; i++)
+		{
+			if (name[i] >= 'A' && name[i] <= 'Z')
+				name[i] = static_cast<char>(name[i] - 'A' + 'a');
+		}
+
+		// Sky, triggers and liquid surfaces are not floors or walls.
+		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 || name[0] == '!';
+	}
+
+	void AddModel(const unsigned char *bsp, const Header &header, int modelIndex, const float *offset, Geometry &out)
+	{
+		int numModels, numFaces, numPlanes, numVerts, numEdges, numSurfEdges, numTexInfo;
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
+		const Face *faces = LumpData<Face>(bsp, header, LUMP_FACES, numFaces);
+		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, numPlanes);
+		const float *verts = reinterpret_cast<const float *>(bsp + header.lumps[LUMP_VERTEXES].offset);
+		numVerts = header.lumps[LUMP_VERTEXES].length / 12;
+		const Edge *edges = LumpData<Edge>(bsp, header, LUMP_EDGES, numEdges);
+		const int *surfEdges = LumpData<int>(bsp, header, LUMP_SURFEDGES, numSurfEdges);
+		const TexInfo *texInfo = LumpData<TexInfo>(bsp, header, LUMP_TEXINFO, numTexInfo);
+
+		if (modelIndex < 0 || modelIndex >= numModels)
+			return;
+
+		const Model &model = models[modelIndex];
+		for (int f = model.firstFace; f < model.firstFace + model.numFaces; f++)
+		{
+			if (f < 0 || f >= numFaces)
+				continue;
+
+			const Face &face = faces[f];
+			const int planeIndex = static_cast<unsigned short>(face.plane);
+			if (planeIndex >= numPlanes || face.numEdges < 3)
+				continue;
+
+			if (face.texInfo >= 0 && face.texInfo < numTexInfo && SkipTexture(bsp, header, texInfo[face.texInfo].mipTex))
+				continue;
+
+			const int base = static_cast<int>(out.verts.size() / 3);
+			int added = 0;
+			for (int e = 0; e < face.numEdges; e++)
+			{
+				const int s = face.firstEdge + e;
+				if (s < 0 || s >= numSurfEdges)
+					break;
+
+				const int edge = surfEdges[s] >= 0 ? surfEdges[s] : -surfEdges[s];
+				if (edge >= numEdges)
+					break;
+
+				const int v = edges[edge].v[surfEdges[s] >= 0 ? 0 : 1];
+				if (v >= numVerts)
+					break;
+
+				const float gold[3] = { verts[v * 3] + offset[0], verts[v * 3 + 1] + offset[1], verts[v * 3 + 2] + offset[2] };
+				float rc[3];
+				ToRecast(gold, rc);
+				out.verts.insert(out.verts.end(), rc, rc + 3);
+				added++;
+			}
+
+			// The face's plane says which way it points; wind triangles to match,
+			// because Recast decides walkability from the winding.
+			const float sign = face.side ? -1.0f : 1.0f;
+			const float goldNormal[3] = { planes[planeIndex].normal[0] * sign,
+				planes[planeIndex].normal[1] * sign, planes[planeIndex].normal[2] * sign };
+			float normal[3];
+			ToRecast(goldNormal, normal);
+
+			for (int i = 1; i + 1 < added; i++)
+			{
+				int a = base, b = base + i, c = base + i + 1;
+				const float *va = &out.verts[a * 3], *vb = &out.verts[b * 3], *vc = &out.verts[c * 3];
+				const float u[3] = { vb[0] - va[0], vb[1] - va[1], vb[2] - va[2] };
+				const float w[3] = { vc[0] - va[0], vc[1] - va[1], vc[2] - va[2] };
+				const float dot = (u[1] * w[2] - u[2] * w[1]) * normal[0] +
+					(u[2] * w[0] - u[0] * w[2]) * normal[1] + (u[0] * w[1] - u[1] * w[0]) * normal[2];
+
+				if (dot < 0.0f)
+				{
+					const int swap = b;
+					b = c;
+					c = swap;
+				}
+
+				out.tris.push_back(a);
+				out.tris.push_back(b);
+				out.tris.push_back(c);
+			}
+		}
+	}
+
+	bool NextQuoted(const char *&p, const char *end, std::string &out)
+	{
+		while (p < end && *p != '"' && *p != '}')
+			p++;
+
+		if (p >= end || *p != '"')
+			return false;
+
+		const char *start = ++p;
+		while (p < end && *p != '"')
+			p++;
+
+		out.assign(start, p);
+		if (p < end)
+			p++;
+
+		return true;
+	}
+
+	// Brush entities that are solid and stay put. Doors are left open.
+	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out)
+	{
+		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
+		const char *end = p + header.lumps[LUMP_ENTITIES].length;
+
+		while (p < end)
+		{
+			while (p < end && *p != '{')
+				p++;
+
+			if (p >= end)
+				break;
+
+			p++;
+
+			std::string key, value, className, model;
+			float origin[3] = { 0.0f, 0.0f, 0.0f };
+			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
+			{
+				if (key == "classname")
+					className = value;
+				else if (key == "model")
+					model = value;
+				else if (key == "origin")
+					sscanf(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+			}
+
+			if (model.size() > 1 && model[0] == '*' &&
+				(className == "func_wall" || className == "func_wall_toggle" || className == "func_breakable"))
+				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out);
+		}
+	}
+
+	bool Fail(char *error, int errorSize, const char *text)
+	{
+		if (error != 0 && errorSize > 0)
+		{
+			strncpy(error, text, errorSize - 1);
+			error[errorSize - 1] = 0;
+		}
+
+		return false;
+	}
+
+	// Owns the Recast working data so that every exit path frees it.
+	struct BuildData
+	{
+		rcHeightfield *solid;
+		rcCompactHeightfield *compact;
+		rcContourSet *contours;
+		rcPolyMesh *mesh;
+		rcPolyMeshDetail *detail;
+
+		BuildData() : solid(rcAllocHeightfield()), compact(rcAllocCompactHeightfield()),
+			contours(rcAllocContourSet()), mesh(rcAllocPolyMesh()), detail(rcAllocPolyMeshDetail()) {}
+
+		~BuildData()
+		{
+			rcFreeHeightField(solid);
+			rcFreeCompactHeightfield(compact);
+			rcFreeContourSet(contours);
+			rcFreePolyMesh(mesh);
+			rcFreePolyMeshDetail(detail);
+		}
+	};
+
+	void PolyCentre(const dtMeshTile *tile, const dtPoly *poly, float *centre)
+	{
+		centre[0] = centre[1] = centre[2] = 0.0f;
+		for (int i = 0; i < poly->vertCount; i++)
+		{
+			const float *v = &tile->verts[poly->verts[i] * 3];
+			centre[0] += v[0] / poly->vertCount;
+			centre[1] += v[1] / poly->vertCount;
+			centre[2] += v[2] / poly->vertCount;
+		}
+	}
+}
+
+namespace swnav
+{
+	NavMesh::NavMesh(void) : m_mesh(0), m_query(0) {}
+
+	NavMesh::~NavMesh(void)
+	{
+		Clear();
+	}
+
+	void NavMesh::Clear(void)
+	{
+		dtFreeNavMeshQuery(m_query);
+		dtFreeNavMesh(m_mesh);
+		m_query = 0;
+		m_mesh = 0;
+	}
+
+	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
+	{
+		Clear();
+
+		Header header;
+		if (bsp == 0 || size < static_cast<int>(sizeof(Header)))
+			return Fail(error, errorSize, "file too small");
+
+		memcpy(&header, bsp, sizeof(Header));
+		if (header.version != 30)
+			return Fail(error, errorSize, "not a version 30 BSP");
+
+		for (int i = 0; i < LUMP_COUNT; i++)
+		{
+			if (header.lumps[i].offset < 0 || header.lumps[i].length < 0 ||
+				header.lumps[i].offset > size - header.lumps[i].length)
+				return Fail(error, errorSize, "BSP lump out of bounds");
+		}
+
+		Geometry geometry;
+		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
+		AddModel(bsp, header, 0, noOffset, geometry);
+		AddSolidEntities(bsp, header, geometry);
+
+		if (geometry.tris.empty())
+			return Fail(error, errorSize, "no geometry");
+
+		const float *verts = &geometry.verts[0];
+		const int *tris = &geometry.tris[0];
+		const int numVerts = static_cast<int>(geometry.verts.size() / 3);
+		const int numTris = static_cast<int>(geometry.tris.size() / 3);
+
+		float bmin[3], bmax[3];
+		rcCalcBounds(verts, numVerts, bmin, bmax);
+		bmax[1] += STAND_HEIGHT;
+
+		// Coarser cells on very large maps keep memory and build time bounded.
+		float cellSize = 8.0f;
+		int width = 0, height = 0;
+		rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
+		if (static_cast<double>(width) * height > 2000000.0)
+		{
+			cellSize = 12.0f;
+			rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
+		}
+
+		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
+		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
+		const int walkableRadius = static_cast<int>(ceilf(AGENT_RADIUS / cellSize));
+
+		rcContext context(false);
+		BuildData data;
+		if (!data.solid || !data.compact || !data.contours || !data.mesh || !data.detail ||
+			!rcCreateHeightfield(&context, *data.solid, width, height, bmin, bmax, cellSize, CELL_HEIGHT))
+			return Fail(error, errorSize, "out of memory");
+
+		std::vector<unsigned char> areas(numTris, 0);
+		rcMarkWalkableTriangles(&context, MAX_SLOPE, verts, numVerts, tris, numTris, &areas[0]);
+		if (!rcRasterizeTriangles(&context, verts, numVerts, tris, &areas[0], numTris, *data.solid, walkableClimb))
+			return Fail(error, errorSize, "rasterization failed");
+
+		rcFilterLowHangingWalkableObstacles(&context, walkableClimb, *data.solid);
+		rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
+		rcFilterWalkableLowHeightSpans(&context, walkableHeight, *data.solid);
+
+		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
+			return Fail(error, errorSize, "compact heightfield failed");
+
+		// Places too low to stand in become their own area.
+		for (int i = 0; i < data.compact->spanCount; i++)
+		{
+			if (data.compact->areas[i] != RC_NULL_AREA)
+				data.compact->areas[i] = data.compact->spans[i].h * CELL_HEIGHT < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
+		}
+
+		const int maxEdge = static_cast<int>(256.0f / cellSize);
+		if (!rcErodeWalkableArea(&context, walkableRadius, *data.compact) ||
+			!rcBuildDistanceField(&context, *data.compact) ||
+			!rcBuildRegions(&context, *data.compact, 0, 64, 400) ||
+			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
+			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
+			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
+			return Fail(error, errorSize, "navmesh generation failed");
+
+		rcPolyMesh &mesh = *data.mesh;
+		if (mesh.npolys <= 0)
+			return Fail(error, errorSize, "no walkable area");
+
+		if (mesh.nverts >= 0xffff)
+			return Fail(error, errorSize, "map too large for a single navmesh tile");
+
+		for (int i = 0; i < mesh.npolys; i++)
+			mesh.flags[i] = 1;
+
+		dtNavMeshCreateParams params;
+		memset(&params, 0, sizeof(params));
+		params.verts = mesh.verts;
+		params.vertCount = mesh.nverts;
+		params.polys = mesh.polys;
+		params.polyAreas = mesh.areas;
+		params.polyFlags = mesh.flags;
+		params.polyCount = mesh.npolys;
+		params.nvp = mesh.nvp;
+		params.detailMeshes = data.detail->meshes;
+		params.detailVerts = data.detail->verts;
+		params.detailVertsCount = data.detail->nverts;
+		params.detailTris = data.detail->tris;
+		params.detailTriCount = data.detail->ntris;
+		params.walkableHeight = CROUCH_HEIGHT;
+		params.walkableRadius = AGENT_RADIUS;
+		params.walkableClimb = MAX_CLIMB;
+		rcVcopy(params.bmin, mesh.bmin);
+		rcVcopy(params.bmax, mesh.bmax);
+		params.cs = mesh.cs;
+		params.ch = mesh.ch;
+		params.buildBvTree = true;
+
+		unsigned char *navData = 0;
+		int navSize = 0;
+		if (!dtCreateNavMeshData(&params, &navData, &navSize))
+			return Fail(error, errorSize, "Detour data creation failed");
+
+		m_mesh = dtAllocNavMesh();
+		if (!m_mesh || dtStatusFailed(m_mesh->init(navData, navSize, DT_TILE_FREE_DATA)))
+		{
+			dtFree(navData);
+			Clear();
+			return Fail(error, errorSize, "Detour mesh init failed");
+		}
+
+		m_query = dtAllocNavMeshQuery();
+		if (!m_query || dtStatusFailed(m_query->init(m_mesh, 8192)))
+		{
+			Clear();
+			return Fail(error, errorSize, "Detour query init failed");
+		}
+
+		return true;
+	}
+
+	int NavMesh::PolyCount(void) const
+	{
+		if (!m_mesh)
+			return 0;
+
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+		return tile->header ? tile->header->polyCount : 0;
+	}
+
+	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, bool *partial) const
+	{
+		if (partial)
+			*partial = false;
+
+		if (!IsLoaded() || out == 0 || maxPoints < 2)
+			return 0;
+
+		const float goldStart[3] = { start.x, start.y, start.z };
+		const float goldGoal[3] = { goal.x, goal.y, goal.z };
+		float from[3], to[3], nearFrom[3], nearTo[3];
+		ToRecast(goldStart, from);
+		ToRecast(goldGoal, to);
+
+		const float startExtents[3] = { 32.0f, 40.0f, 32.0f };
+		const float goalExtents[3] = { 64.0f, 40.0f, 64.0f };
+		const dtQueryFilter filter;
+		dtPolyRef startRef = 0, goalRef = 0;
+		m_query->findNearestPoly(from, startExtents, &filter, &startRef, nearFrom);
+		m_query->findNearestPoly(to, goalExtents, &filter, &goalRef, nearTo);
+		if (!startRef || !goalRef)
+			return 0;
+
+		dtPolyRef polys[MAX_PATH_POLYS];
+		int numPolys = 0;
+		m_query->findPath(startRef, goalRef, nearFrom, nearTo, &filter, polys, &numPolys, MAX_PATH_POLYS);
+		if (numPolys <= 0)
+			return 0;
+
+		if (polys[numPolys - 1] != goalRef)
+		{
+			if (partial)
+				*partial = true;
+
+			m_query->closestPointOnPoly(polys[numPolys - 1], to, nearTo, 0);
+		}
+
+		float straight[64 * 3];
+		unsigned char flags[64];
+		dtPolyRef refs[64];
+		int count = 0;
+		m_query->findStraightPath(nearFrom, nearTo, polys, numPolys, straight, flags, refs, &count,
+			maxPoints < 64 ? maxPoints : 64, DT_STRAIGHTPATH_AREA_CROSSINGS);
+
+		for (int i = 0; i < count; i++)
+		{
+			out[i].pos = ToGold(&straight[i * 3]);
+			unsigned char area = 0;
+			if (refs[i])
+				m_mesh->getPolyArea(refs[i], &area);
+
+			out[i].crouch = area == AREA_CROUCH;
+		}
+
+		return count;
+	}
+
+	int NavMesh::Validate(PointTest test)
+	{
+		if (!IsLoaded() || !test)
+			return 0;
+
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+		const dtPolyRef base = m_mesh->getPolyRefBase(tile);
+		int removed = 0;
+
+		for (int i = 0; i < tile->header->polyCount; i++)
+		{
+			float centre[3], onSurface[3];
+			PolyCentre(tile, &tile->polys[i], centre);
+			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
+				dtVcopy(centre, onSurface);
+
+			if (!test(ToGold(centre), tile->polys[i].getArea() == AREA_CROUCH))
+			{
+				m_mesh->setPolyFlags(base | i, 0);
+				removed++;
+			}
+		}
+
+		return removed;
+	}
+
+	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
+	{
+		if (!IsLoaded() || !visit)
+			return;
+
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+		int drawn = 0;
+
+		for (int i = 0; i < tile->header->polyCount && drawn < maxEdges; i++)
+		{
+			const dtPoly &poly = tile->polys[i];
+			float middle[3];
+			PolyCentre(tile, &poly, middle);
+
+			const Point p = ToGold(middle);
+			const float dx = p.x - centre.x, dy = p.y - centre.y, dz = p.z - centre.z;
+			if (poly.flags == 0 || dx * dx + dy * dy + dz * dz > radius * radius)
+				continue;
+
+			for (int j = 0; j < poly.vertCount && drawn < maxEdges; j++, drawn++)
+			{
+				visit(ToGold(&tile->verts[poly.verts[j] * 3]),
+					ToGold(&tile->verts[poly.verts[(j + 1) % poly.vertCount] * 3]), poly.getArea() == AREA_CROUCH);
+			}
+		}
+	}
+}

@@ -122,6 +122,7 @@ void AllReLoad(void)
 		g_bloodIndex[i] = -1;
 
 	g_npcManager->RemoveAll();
+	NavMeshReset();
 }
 
 void FN_DispatchThink(edict_t *pent)
@@ -161,6 +162,9 @@ void FN_StartFrame(void)
 	}
 
 	apiBuffer = 0;
+
+	if (g_swnpcRun)
+		NavMeshFrame();
 
 	g_npcManager->Think();
 

@@ -119,6 +119,10 @@ void NPC::ResetNPC(void)
 	m_directMove = false;
 	m_directClear = false;
 	m_directCheckTime = -1.0f;
+	m_navMeshMove = false;
+	m_navPathCount = 0;
+	m_navPathIndex = 0;
+	m_navPathTime = -1.0f;
 	m_blockedWaypointFrom = -1;
 	m_blockedWaypointTo = -1;
 	m_blockedWaypointUntil = -1.0f;
@@ -999,10 +1003,12 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		{
 			DeleteSearchNodes();
 			m_goalWaypoint = -1;
+			m_crouchAction = false;
 		}
 
 		m_directMove = true;
 		m_navRetryTime = -1.0f;
+		m_navPathTime = -1.0f; // any navmesh path is now stale
 		m_lookAt = targetOrigin;
 
 		if (distance <= stopDistance)
@@ -1019,11 +1025,15 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return true;
 	}
 
-	// Waypoints are not tracked during direct pursuit, so the last route node
-	// may be far behind us (or behind a wall). Re-anchor before routing again.
-	if (m_directMove)
+	if (NavigateByMesh(targetOrigin))
+		return true;
+
+	// Waypoints are not tracked during direct or navmesh movement, so the last
+	// route node may be far behind us. Re-anchor before routing again.
+	if (m_directMove || m_navMeshMove)
 	{
 		m_directMove = false;
+		m_navMeshMove = false;
 
 		float bestAnchor = 99999999.0f;
 		int anchorIndex = -1;
@@ -1163,6 +1173,69 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	return true;
 }
 
+// Follows a navmesh path. Returns false to leave the job to the waypoints:
+// navmesh off, on a ladder, or no complete path (ladders and jumps are not in
+// the mesh yet).
+bool NPC::NavigateByMesh(const Vector &targetOrigin)
+{
+	if (NavMeshMode() <= 0 || !g_navMesh.IsLoaded() || IsOnLadder(m_iEntity))
+		return false;
+
+	const Vector foot = GetBottomOrigin(m_iEntity);
+
+	if (m_navPathTime <= gpGlobals->time)
+	{
+		// Stagger NPCs so they do not all search on the same frame.
+		m_navPathTime = gpGlobals->time + RANDOM_FLOAT(0.3f, 0.5f);
+		m_navPathCount = 0;
+		m_navPathIndex = 1;
+
+		// The floor under the target, in case it is jumping.
+		TraceResult tr;
+		TraceLine(targetOrigin, targetOrigin - Vector(0.0f, 0.0f, 256.0f),
+			ignore_monsters, ignore_glass, m_iEntity, &tr);
+
+		const swnav::Point start = { foot.x, foot.y, foot.z };
+		const swnav::Point goal = { tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z };
+
+		bool partial = false;
+		const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, &partial);
+		if (!partial && count >= 2)
+			m_navPathCount = count;
+	}
+
+	if (m_navPathCount == 0)
+		return false;
+
+	while (m_navPathIndex < m_navPathCount - 1 &&
+		GetDistance2D(foot, Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, foot.z)) < 20.0f)
+		m_navPathIndex++;
+
+	const swnav::PathPoint &next = m_navPath[m_navPathIndex];
+	const Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
+
+	if (!m_navMeshMove)
+	{
+		DeleteSearchNodes();
+		m_goalWaypoint = -1;
+		m_navMeshMove = true;
+		m_directMove = false;
+	}
+
+	// Keeps the waypoint code (ladder detection, fallback heading) out of the way.
+	m_currentWaypointIndex = -1;
+	m_oldNavIndex = -1;
+	m_jumpAction = false;
+	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
+
+	const bool arrived = m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 20.0f;
+	m_destOrigin = arrived ? pev->origin : destination;
+	m_lookAt = arrived ? targetOrigin : destination;
+	m_moveSpeed = arrived ? 0.0f : pev->maxspeed;
+
+	return true;
+}
+
 void NPC::CheckStuck(float oldSpeed)
 {
 	if (m_checkStuckTime > gpGlobals->time)
@@ -1210,6 +1283,9 @@ void NPC::CheckStuck(float oldSpeed)
 		m_blockedWaypointTo = m_navNode->next->index;
 		m_blockedWaypointUntil = gpGlobals->time + 10.0f;
 	}
+
+	// Search again from where we are.
+	m_navPathTime = -1.0f;
 
 	// A direct chase can be blocked by a dynamic obstacle after its trace test.
 	// Temporarily force waypoint navigation instead of repeating the same push.

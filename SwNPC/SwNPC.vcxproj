@@ -82,7 +82,7 @@
       <SDLCheck>
       </SDLCheck>
       <ConformanceMode>Default</ConformanceMode>
-      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;.\thirdparty\recastnavigation\Recast\Include;.\thirdparty\recastnavigation\Detour\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <SupportJustMyCode />
       <BasicRuntimeChecks>Default</BasicRuntimeChecks>
@@ -108,7 +108,7 @@
       <SDLCheck>
       </SDLCheck>
       <ConformanceMode>false</ConformanceMode>
-      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;.\thirdparty\recastnavigation\Recast\Include;.\thirdparty\recastnavigation\Detour\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <SupportJustMyCode>
       </SupportJustMyCode>
@@ -132,7 +132,7 @@
       <SDLCheck>
       </SDLCheck>
       <ConformanceMode>false</ConformanceMode>
-      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.\sdk\engine;.\sdk\common;.\pm_shared;.\sdk\sdk;.\thirdparty\recastnavigation\Recast\Include;.\thirdparty\recastnavigation\Detour\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <Link>
@@ -156,6 +156,64 @@
     <ClCompile Include="source\main.cpp" />
     <ClCompile Include="source\npc_ai.cpp" />
     <ClCompile Include="source\npc_control.cpp" />
+    <ClCompile Include="source\navmesh_game.cpp" />
+    <ClCompile Include="source\navmesh\NavMesh.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourAlloc.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourAssert.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourCommon.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourNavMesh.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourNavMeshBuilder.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourNavMeshQuery.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Detour\Source\DetourNode.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\Recast.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastAlloc.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastArea.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastAssert.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastContour.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastFilter.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastLayers.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastMesh.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastMeshDetail.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastRasterization.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
+    <ClCompile Include="thirdparty\recastnavigation\Recast\Source\RecastRegion.cpp">
+      <Optimization Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">MaxSpeed</Optimization>
+    </ClCompile>
     <ClCompile Include="source\sypbload.cpp" />
     <ClCompile Include="source\waypoint.cpp" />
   </ItemGroup>

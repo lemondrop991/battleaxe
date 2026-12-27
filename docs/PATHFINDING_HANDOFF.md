@@ -7,8 +7,29 @@ For an AI (or person) picking this up. Written 2026-12-27.
 The owner wants to replace SwNPC's pathfinding rather than keep patching it.
 SwNPC is an AMXX/Metamod NPC module for GoldSrc (CS 1.6), forked from SyPB's swnpc.
 
-**Status: a plan is proposed below. No overhaul code exists. The owner has not
-yet approved the approach, so confirm it before starting Phase 1.**
+**Status: the owner approved the Recast/Detour design. A first implementation
+is in, off by default (`swnpc_navmesh 0`). It has NOT been built with MSVC or run
+in game. Next step: the owner builds and tests it.**
+
+## Implemented
+
+- `SwNPC/thirdparty/recastnavigation/`: unmodified Recast and Detour (zlib).
+- `SwNPC/source/navmesh/`: engine-free BSP30 reader, navmesh build and queries.
+- `SwNPC/source/navmesh_game.cpp`: cvar, map load, clip brush check, debug view.
+- `NPC::NavigateByMesh` in `npc_ai.cpp`: used when direct chase is not possible.
+  Falls back to waypoints on ladders or when there is no complete path.
+- `SwNPC/tests/run_navmesh_test.sh`: synthetic-map tests. Run after changes.
+
+`swnpc_navmesh`: 0 off, 1 on, 2 on and draw the mesh near the host (blue standing,
+orange crouching). The result of the build is written to the SwNPC log.
+
+Differences from the plan below: the navigator and locomotion layers (phases 1
+and 2) were not split out; the mesh plugs into `NavigateToEntity` instead.
+
+Known gaps: no off-mesh links (ladders, jumps, drops); doors are treated as
+open; the clip brush check only tests polygon centres; waypoints are still
+required for the module to run and for wandering and goal natives; no crowd
+avoidance; the build runs on the game thread, so it hitches once per map.
 
 ## Working rules
 
@@ -51,7 +72,7 @@ with over 32 NPCs) sets `pev->velocity`. `MoveAction` climbs steps by writing
 - Routes follow node to node, with no smoothing.
 - Target choice, path planning and movement are mixed together.
 
-## Proposed design: Recast and Detour
+## Design: Recast and Detour
 
 [recastnavigation](https://github.com/recastnavigation/recastnavigation): zlib
 licence, C++98, no dependencies. `Recast` builds a navmesh from level
@@ -120,6 +141,6 @@ i686-w64-mingw32-g++ -fsyntax-only -fpermissive -w -I. -Isource \
 
 > Read `docs/PATHFINDING_HANDOFF.md` on branch `npc-class-registration` of
 > https://github.com/Lembarkii/swnpc. Check it against the current code, tell me
-> what has changed, and continue from the first unfinished phase. Ask me before
-> starting Phase 1 if I have not approved the design. Update the document's
+> what has changed. Continue from the status
+> section and my test results. Update the document's
 > status after each phase.
