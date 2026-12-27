@@ -802,7 +802,7 @@ void NPC::MoveAction(void)
 	if (m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints &&
 		((g_waypoint->g_waypointPointFlag[m_currentWaypointIndex] & WAYPOINT_LADDER &&
 		GetDistance2D(pev->origin, g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex]) <= 10.0f) ||
-		(m_oldNavIndex != -1 && g_waypoint->g_waypointPointFlag[m_oldNavIndex] & WAYPOINT_LADDER &&
+		(m_oldNavIndex >= 0 && m_oldNavIndex < g_numWaypoints && g_waypoint->g_waypointPointFlag[m_oldNavIndex] & WAYPOINT_LADDER &&
 			GetDistance2D(pev->origin, g_waypoint->g_waypointPointOrigin[m_oldNavIndex]) <= 10.0f)))
 	{
 		if (pev->movetype != MOVETYPE_FLY)
@@ -1092,6 +1092,13 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		DeleteSearchNodes();
 		m_goalWaypoint = destinationIndex;
 		FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
+		if (!GoalIsValid())
+		{
+			m_goalWaypoint = -1;
+			m_destOrigin = pev->origin;
+			m_moveSpeed = 0.0f;
+			return false;
+		}
 		SetWaypointOrigin();
 	}
 
@@ -1180,7 +1187,7 @@ void NPC::CheckStuck(float oldSpeed)
 bool NPC::CheckEntityStuck(Vector checkOrigin, bool tryUnstuck)
 {
 	TraceResult tr;
-	TraceHull(checkOrigin, checkOrigin, dont_ignore_monsters, dont_ignore_glass, head_hull, m_iEntity, &tr);
+	TraceHull(checkOrigin, checkOrigin, dont_ignore_monsters, dont_ignore_glass, human_hull, m_iEntity, &tr);
 	if (tr.fAllSolid || tr.fStartSolid)
 	{
 		if (tryUnstuck)
