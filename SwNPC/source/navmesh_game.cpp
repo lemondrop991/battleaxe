@@ -48,15 +48,25 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 
 static void BuildForCurrentMap(void)
 {
-	char path[128];
-	_snprintf(path, sizeof(path) - 1, "maps/%s.bsp", STRING(gpGlobals->mapname));
-	path[sizeof(path) - 1] = 0;
+	char navPath[256];
+	_snprintf(navPath, sizeof(navPath) - 1, "addons/sypb/waypoints/%s.navmesh", STRING(gpGlobals->mapname));
+	navPath[sizeof(navPath) - 1] = 0;
+
+	if (g_navMesh.Load(navPath))
+	{
+		LogToFile("[NavMesh] Loaded %s: %d polygons", navPath, g_navMesh.PolyCount());
+		return;
+	}
+
+	char bspPath[128];
+	_snprintf(bspPath, sizeof(bspPath) - 1, "maps/%s.bsp", STRING(gpGlobals->mapname));
+	bspPath[sizeof(bspPath) - 1] = 0;
 
 	int size = 0;
-	unsigned char *bsp = LOAD_FILE_FOR_ME(path, &size);
+	unsigned char *bsp = LOAD_FILE_FOR_ME(bspPath, &size);
 	if (bsp == null)
 	{
-		LogToFile("[NavMesh] Cannot read %s", path);
+		LogToFile("[NavMesh] Cannot read %s", bspPath);
 		return;
 	}
 
@@ -66,12 +76,19 @@ static void BuildForCurrentMap(void)
 
 	if (!built)
 	{
-		LogToFile("[NavMesh] Build failed for %s: %s (using waypoints)", path, error);
+		LogToFile("[NavMesh] Build failed for %s: %s", bspPath, error);
 		return;
 	}
 
 	const int removed = g_navMesh.Validate(HullFits);
-	LogToFile("[NavMesh] %s ready: %d polygons, %d blocked", path, g_navMesh.PolyCount(), removed);
+	CreateDirectoryA("addons", null);
+	CreateDirectoryA("addons/sypb", null);
+	CreateDirectoryA("addons/sypb/waypoints", null);
+	if (g_navMesh.Save(navPath))
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked", navPath, g_navMesh.PolyCount(), removed);
+	else
+		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
+			bspPath, navPath, g_navMesh.PolyCount(), removed);
 }
 
 static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
