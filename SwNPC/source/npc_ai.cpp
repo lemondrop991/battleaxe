@@ -797,7 +797,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		if (tr.flFraction < 1.0f)
 		{
 			bool partial = false;
-			const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, &partial);
+			const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, NavMeshCornerClearance(), &partial);
 			// A partial corridor is still useful: follow it to the closest reachable
 			// polygon instead of standing still when the goal is disconnected.
 			if (count >= 2)
