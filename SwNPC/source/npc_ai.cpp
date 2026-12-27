@@ -1130,8 +1130,7 @@ void NPC::SetUpNPCWeapon(const char* pmodelName)
 
 void NPC::DeleteSearchNodes(void)
 {
-	m_navPathCount = 0;
-	m_navPathIndex = 0;
+	// Navigation state is owned directly by the navmesh path buffer.
 }
 
 void NPC::BaseSequence()
