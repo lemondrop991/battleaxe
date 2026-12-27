@@ -23,10 +23,6 @@ void NPCControl::Think(void)
 		return;
 	}
 
-	// NPCs may be registered before the first map frame builds/loads the mesh.
-	if (!g_navMesh.IsLoaded())
-		return;
-
 	g_gameMode = int(CVAR_GET_FLOAT("sypb_gamemod"));
 	g_debugNPC = null;
 
