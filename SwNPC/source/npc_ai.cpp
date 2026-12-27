@@ -115,6 +115,8 @@ void NPC::ResetNPC(void)
 
 	m_currentWaypointIndex = -1;
 	m_navTime = gpGlobals->time;
+	m_directBlockedUntil = -1.0f;
+	m_directMove = false;
 	m_waitLadderTime = -1.0f;
 	m_goalWaypoint = -1;
 	m_desiredVelocity = nullvec;
@@ -279,9 +281,7 @@ void NPC::TaskBase(void)
 	else if (m_followEntity != null)
 	{
 		TaskB_FollowEntity();
-
-		if (FNullEnt(m_followEntity))
-			return;
+		return;
 	}
 
 	if (DoWaypointNav())
@@ -306,16 +306,10 @@ void NPC::TaskBase(void)
 
 void NPC::TaskEnemy(void)
 {
-	if (FNullEnt(m_enemy))
+	if (FNullEnt(m_enemy) || !IsAlive(m_enemy))
 		return;
 
-	m_destOrigin = GetEntityOrigin (m_enemy);
-	m_lookAt = m_destOrigin;
-
-	DeleteSearchNodes();
-	m_goalWaypoint = -1;
-
-	m_moveSpeed = pev->maxspeed;
+	NavigateToEntity(m_enemy, (m_attackDistance > 8.0f) ? (m_attackDistance - 8.0f) : 0.0f);
 	AttackAction();
 }
 
@@ -387,55 +381,11 @@ void NPC::TaskB_FollowEntity(void)
 	if (FNullEnt(m_followEntity) || !IsAlive(m_followEntity))
 	{
 		m_followEntity = null;
+		m_directMove = false;
 		return;
 	}
 
-	const int destIndex = g_waypoint->GetEntityWpIndex(m_followEntity);
-	if (destIndex >= 0 && destIndex < g_numWaypoints)
-	{
-		bool needMoveToTarget = false;
-
-		if (m_currentWaypointIndex == destIndex)
-			m_moveSpeed = 0.0f;
-		else if (m_goalWaypoint == destIndex && !GoalIsValid())
-			needMoveToTarget = true;
-		else
-		{
-			needMoveToTarget = true;
-			if (&m_navNode[0] != null)
-			{
-				PathNode *node = m_navNode;
-
-				while (node->next != null)
-					node = node->next;
-
-				if (node->index == destIndex)
-					needMoveToTarget = false;
-			}
-		}
-
-		if (needMoveToTarget)
-		{
-			int srcIndex = m_currentWaypointIndex;
-			if (m_currentWaypointIndex != g_waypoint->GetEntityWpIndex(m_iEntity))
-			{
-				if (*(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + destIndex) <=
-					*(g_waypoint->m_distMatrix + (g_waypoint->GetEntityWpIndex(m_iEntity) * g_numWaypoints) + destIndex))
-					srcIndex = m_currentWaypointIndex;
-				else
-					srcIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-			}
-
-			DeleteSearchNodes();
-			m_currentWaypointIndex = srcIndex;
-			SetNPCNewWaypointPoint(m_iEntity, srcIndex);
-			m_navTime = gpGlobals->time + 5.0f;
-			SetWaypointOrigin();
-
-			m_goalWaypoint = destIndex;
-			FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
-		}
-	}
+	NavigateToEntity(m_followEntity, 72.0f);
 }
 
 void NPC::FindEnemy(void)
