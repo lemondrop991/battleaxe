@@ -64,7 +64,7 @@ void SyPBVersionMSG(edict_t *entity = null)
 		"%s"
 		"------------------------------------------------\n"
 		"SwNPC: %s \n"
-		"SwNPC Version: %.2f (%u.%u.%u.%u)\n"
+		"SwNPC Version: %.2f\n"
 		"%s"
 		"------------------------------------------------\n"
 		"Builded by: %s\n"
@@ -83,7 +83,6 @@ void SyPBVersionMSG(edict_t *entity = null)
 		// SwNPC
 		(SwNPC_Version == -1.0 || SwNPC_Version != float{ SWNPC_VERSION_F }) ? "FAIL" : "RUNNING",
 		(SwNPC_Version == -1.0) ? 0.00 : SwNPC_Version,
-		SwNPC_Build[0], SwNPC_Build[1], SwNPC_Build[2], SwNPC_Build[3],
 		(SwNPC_Version == -1.0) ? "You can install SwNPC\n" : (SwNPC_Version > float{ SWNPC_VERSION_F } ? "You can upgarde your SyPB Version\n" : (SwNPC_Version < float{ SWNPC_VERSION_F } ? "You can upgarde your SwNPC Version\n" : "")),
 		PRODUCT_AUTHOR, PRODUCT_URL, __DATE__, __TIME__, META_INTERFACE_VERSION);
 	
