@@ -43,26 +43,7 @@ void NPC::Remove()
 
 	SetUpNPCWeapon("null");
 
-	if (vtable != null)
-	{
-		int **ivtable = (int **)vtable;
-
-		if (vFcTraceAttack != null)
-		{
-			DWORD OldFlags;
-			VirtualProtect(&ivtable[TraceAttackOffset], sizeof(int*), PAGE_READWRITE, &OldFlags);
-			ivtable[TraceAttackOffset] = (int *)vFcTraceAttack;
-			VirtualFree(HookTraceAttack, 0, MEM_RELEASE);
-		}
-
-		if (vFcTakeDamage != null)
-		{
-			DWORD OldFlags;
-			VirtualProtect(&ivtable[TakeDamageOffset], sizeof(int*), PAGE_READWRITE, &OldFlags);
-			ivtable[TakeDamageOffset] = (int *)vFcTakeDamage;
-			VirtualFree(HookTakeDamage, 0, MEM_RELEASE);
-		}
-	}
+	ReleaseHookFunction(this);
 
 	if (pev != null && !FNullEnt(m_iEntity) && pvData == m_iEntity->pvPrivateData)
 	{
@@ -75,6 +56,10 @@ void NPC::NewNPCSetting(void)
 {
 	pev = null;
 	m_iEntity = null;
+	pvData = null;
+	vtable = null;
+	vFcTraceAttack = null;
+	vFcTakeDamage = null;
 
 	m_needRemove = false;
 	m_workNPC = false;
