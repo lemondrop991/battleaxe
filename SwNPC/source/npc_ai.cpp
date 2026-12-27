@@ -945,7 +945,7 @@ void NPC::MoveAction(void)
 
 bool NPC::IsDirectPathClear(Vector destination)
 {
-	if (FNullEnt(m_iEntity) || g_numWaypoints <= 0)
+	if (FNullEnt(m_iEntity))
 		return false;
 
 	const Vector startOrigin = GetBaseSizeOrigin();
@@ -966,6 +966,9 @@ bool NPC::IsDirectPathClear(Vector destination)
 	const Vector startBottom = GetBottomOrigin(m_iEntity);
 	const Vector endBottom = destination + (startBottom - GetEntityOrigin(m_iEntity));
 	const float distance = GetDistance2D(startBottom, endBottom);
+	if (distance > 1024.0f)
+		return false;
+
 	const int steps = static_cast<int>(distance / 48.0f);
 
 	for (int i = 1; i < steps; i++)
@@ -990,7 +993,7 @@ bool NPC::IsDirectPathClear(Vector destination)
 
 bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 {
-	if (FNullEnt(entity) || !IsAlive(entity) || g_numWaypoints <= 0)
+	if (FNullEnt(entity) || !IsAlive(entity))
 		return false;
 
 	const Vector targetOrigin = GetEntityOrigin(entity);
@@ -1037,6 +1040,13 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 
 	m_directMove = false;
 
+	if (g_numWaypoints <= 0)
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
+		return false;
+	}
+
 	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
 	{
 		m_currentWaypointIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
@@ -1049,7 +1059,11 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	if (m_currentWaypointIndex < 0 || m_currentWaypointIndex >= g_numWaypoints)
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
 		return false;
+	}
 
 	// Pick a waypoint close to the target that is also reachable from our
 	// current route node. The geometrically nearest target waypoint may be
@@ -1085,7 +1099,11 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		destinationIndex = g_waypoint->GetEntityWpIndex(entity);
 
 	if (destinationIndex < 0 || destinationIndex >= g_numWaypoints)
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
 		return false;
+	}
 
 	if (m_goalWaypoint != destinationIndex || !GoalIsValid())
 	{
