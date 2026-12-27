@@ -16,6 +16,8 @@
 
 namespace
 {
+	float RandomUnit(void) { return static_cast<float>(rand()) / (static_cast<float>(RAND_MAX) + 1.0f); }
+
 	// GoldSrc movement limits, in units.
 	const float AGENT_RADIUS = 16.0f;
 	const float STAND_HEIGHT = 72.0f;
@@ -568,6 +570,27 @@ namespace swnav
 		}
 
 		return count;
+	}
+
+	bool NavMesh::RandomPointAround(const Point &centre, float radius, Point &out) const
+	{
+		if (!IsLoaded() || radius <= 0.0f)
+			return false;
+
+		const float gold[3] = { centre.x, centre.y, centre.z };
+		float recast[3], nearest[3], randomPoint[3];
+		ToRecast(gold, recast);
+		const float extents[3] = { 64.0f, 64.0f, 64.0f };
+		const dtQueryFilter filter;
+		dtPolyRef startRef = 0, randomRef = 0;
+		if (dtStatusFailed(m_query->findNearestPoly(recast, extents, &filter, &startRef, nearest)) || !startRef)
+			return false;
+		if (dtStatusFailed(m_query->findRandomPointAroundCircle(startRef, nearest, radius, &filter,
+			RandomUnit, &randomRef, randomPoint)) || !randomRef)
+			return false;
+
+		out = ToGold(randomPoint);
+		return true;
 	}
 
 	int NavMesh::Validate(PointTest test)
