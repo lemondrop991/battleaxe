@@ -67,8 +67,6 @@ void NPC::NewNPCSetting(void)
 	m_pmodel = null;
 	m_weaponModel = null;
 
-	m_navNode = null;
-	m_navNodeStart = null;
 
 	BaseSequence();
 #ifdef NON_WORK_ON_NONPLAYER_ENTITY
@@ -113,8 +111,6 @@ void NPC::ResetNPC(void)
 	m_changeActionTime = -1.0f;
 	m_setFootStepSoundTime = -1.0f;
 
-	m_currentWaypointIndex = -1;
-	m_navRetryTime = -1.0f;
 	m_directBlockedUntil = -1.0f;
 	m_directMove = false;
 	m_directClear = false;
@@ -123,12 +119,7 @@ void NPC::ResetNPC(void)
 	m_navPathCount = 0;
 	m_navPathIndex = 0;
 	m_navPathTime = -1.0f;
-	m_blockedWaypointFrom = -1;
-	m_blockedWaypointTo = -1;
-	m_blockedWaypointUntil = -1.0f;
 	m_waitLadderTime = -1.0f;
-	m_goalWaypoint = -1;
-	m_desiredVelocity = nullvec;
 
 	m_asTime = 0.0f;
 
@@ -144,7 +135,6 @@ void NPC::ResetNPC(void)
 
 	m_iDamage = false;
 
-	m_goalWaypointAPI = -1;
 	m_enemyAPI = null;
 
 	DeleteSearchNodes();
@@ -152,7 +142,7 @@ void NPC::ResetNPC(void)
 
 void NPC::Think(void)
 {
-	if (!g_swnpcRun || g_changeWaypoint || g_numWaypoints == -1)
+	if (!g_swnpcRun || !g_navMesh.IsLoaded())
 		return;
 
 	if (!m_workNPC)
@@ -775,12 +765,10 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	if (!m_navMeshMove)
 	{
 		DeleteSearchNodes();
-		m_goalWaypoint = -1;
 		m_navMeshMove = true;
 		m_directMove = false;
 	}
 
-	// Keeps the waypoint code (ladder detection, fallback heading) out of the way.
 	m_currentWaypointIndex = -1;
 	m_oldNavIndex = -1;
 	m_jumpAction = false;
@@ -1118,9 +1106,8 @@ void NPC::SetUpNPCWeapon(const char* pmodelName)
 
 void NPC::DeleteSearchNodes(void)
 {
-	m_navNodeStart = null;
-	m_navNode = null;
-	m_navRetryTime = -1.0f;
+	m_navPathCount = 0;
+	m_navPathIndex = 0;
 }
 
 void NPC::BaseSequence()
