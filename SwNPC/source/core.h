@@ -159,7 +159,6 @@ private:
 	void CheckStuck(float oldSpeed);
 	bool CheckEntityStuck(Vector checkOrigin, bool tryUnstuck = false);
 
-	bool GoalIsValid(void);
 	bool IsDirectPathClear(Vector destination);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
@@ -254,7 +253,6 @@ public:
 
 	void DeleteSearchNodes(void);
 
-	int GetNavDataAPI(int data);
 
 	void BaseSequence(void);
 	void SetSequence(int asClass, int assClass, const char *asName, int asModelId);
