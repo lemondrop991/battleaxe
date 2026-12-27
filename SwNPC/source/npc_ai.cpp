@@ -114,7 +114,6 @@ void NPC::ResetNPC(void)
 	m_setFootStepSoundTime = -1.0f;
 
 	m_currentWaypointIndex = -1;
-	m_navTime = gpGlobals->time;
 	m_navRetryTime = -1.0f;
 	m_directBlockedUntil = -1.0f;
 	m_directMove = false;
@@ -1008,7 +1007,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		if (m_currentWaypointIndex >= 0 && m_currentWaypointIndex < g_numWaypoints)
 		{
 			SetNPCNewWaypointPoint(m_iEntity, m_currentWaypointIndex);
-			m_navTime = gpGlobals->time + 5.0f;
 			SetWaypointOrigin();
 		}
 	}
@@ -1174,7 +1172,6 @@ void NPC::CheckStuck(float oldSpeed)
 		SetWaypointOrigin();
 	}
 
-	m_navTime = gpGlobals->time + 5.0f;
 }
 
 bool NPC::CheckEntityStuck(Vector checkOrigin, bool tryUnstuck)
@@ -1815,7 +1812,6 @@ void NPC::HeadTowardWaypoint(void)
 			{
 				const float waitTime = RANDOM_FLOAT(0.8f, 1.3f);
 				m_waitLadderTime = gpGlobals->time + waitTime;
-				m_navTime += waitTime;
 				return;
 			}
 		}
@@ -1846,7 +1842,6 @@ void NPC::HeadTowardWaypoint(void)
 	}
 
 	SetWaypointOrigin();
-	m_navTime = gpGlobals->time + 5.0f;
 }
 
 bool NPC::FindWaypoint(void)
@@ -1862,7 +1857,6 @@ bool NPC::FindWaypoint(void)
 	{
 		DeleteSearchNodes();
 		m_currentWaypointIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-		m_navTime = gpGlobals->time + 5.0f;
 		SetWaypointOrigin();
 	}
 
