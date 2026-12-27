@@ -357,6 +357,7 @@ extern bool g_swnpcRun;
 
 extern swnav::NavMesh g_navMesh;
 int NavMeshMode(void);
+float NavMeshCornerClearance(void);
 void NavMeshReset(void);
 void NavMeshFrame(void);
 
