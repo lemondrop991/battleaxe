@@ -106,6 +106,10 @@ if not exist "%ROOT%AMXX\swnpc.inc" (
     echo ERROR: Missing AMXX include: "%ROOT%AMXX\swnpc.inc"
     exit /b 1
 )
+if not exist "%ROOT%AMXX\swnpc_zombie_example.sma" (
+    echo ERROR: Missing example plugin: "%ROOT%AMXX\swnpc_zombie_example.sma"
+    exit /b 1
+)
 
 rem Create the game's destination folders if they do not already exist.
 if not exist "%SYPB_DLL_DIR%" mkdir "%SYPB_DLL_DIR%"
@@ -127,6 +131,8 @@ if errorlevel 1 goto :deploy_failed
 copy /y "%ROOT%AMXX\sypb.inc" "%AMXX_INCLUDE_DIR%\sypb.inc" >nul
 if errorlevel 1 goto :deploy_failed
 copy /y "%ROOT%AMXX\swnpc.inc" "%AMXX_INCLUDE_DIR%\swnpc.inc" >nul
+if errorlevel 1 goto :deploy_failed
+copy /y "%ROOT%AMXX\swnpc_zombie_example.sma" "%AMXX_SCRIPTING_DIR%\swnpc_zombie_example.sma" >nul
 if errorlevel 1 goto :deploy_failed
 
 rem Future example .sma plugins should be placed in:
