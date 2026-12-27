@@ -119,6 +119,8 @@ void NPC::ResetNPC(void)
 	m_navPathCount = 0;
 	m_navPathIndex = 0;
 	m_navPathTime = -1.0f;
+	m_idleTarget = nullvec;
+	m_idleNextTime = -1.0f;
 	m_waitLadderTime = -1.0f;
 
 	m_asTime = 0.0f;
@@ -266,8 +268,34 @@ void NPC::TaskBase(void)
 		return;
 	}
 
+	if (!g_navMesh.IsLoaded())
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
+		return;
+	}
+
+	if (m_idleNextTime <= gpGlobals->time || m_idleTarget == nullvec)
+	{
+		const Vector foot = GetBottomOrigin(m_iEntity);
+		const swnav::Point centre = { foot.x, foot.y, foot.z };
+		swnav::Point randomPoint;
+		if (g_navMesh.RandomPointAround(centre, 512.0f, randomPoint))
+		{
+			m_idleTarget = Vector(randomPoint.x, randomPoint.y, randomPoint.z + 36.0f);
+			m_navPathTime = -1.0f;
+			m_navPathCount = 0;
+			m_navPathIndex = 1;
+			m_idleNextTime = gpGlobals->time + RANDOM_FLOAT(5.0f, 10.0f);
+		}
+		else
+			m_idleNextTime = gpGlobals->time + 2.0f;
+	}
+
+	if (m_idleTarget != nullvec && NavigateByMesh(m_idleTarget))
+		return;
+
 	m_destOrigin = pev->origin;
-	m_lookAt = pev->origin;
 	m_moveSpeed = 0.0f;
 }
 
