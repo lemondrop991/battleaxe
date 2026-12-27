@@ -34,6 +34,30 @@ static cell AMX_NATIVE_CALL amxx_addNPC(AMX *amx, cell *params) // 1.42
 	return npcId;
 }
 
+static cell AMX_NATIVE_CALL amxx_registerClass(AMX *amx, cell *params)
+{
+ const char *name=MF_GetAmxString(amx,params[1],apiBuffer++,null);
+ const char *classname=MF_GetAmxString(amx,params[2],apiBuffer++,null);
+ const char *model=MF_GetAmxString(amx,params[3],apiBuffer++,null);
+ return g_npcManager->RegisterClass(name,classname,model,amx_ctof(params[4]),amx_ctof(params[5]),params[6]);
+}
+static cell AMX_NATIVE_CALL amxx_spawnClass(AMX *amx, cell *params)
+{
+ const cell *v=g_fn_GetAmxAddr(amx,params[2]);
+ return g_npcManager->SpawnClass(params[1],Vector(amx_ctof((float)v[0]),amx_ctof((float)v[1]),amx_ctof((float)v[2])));
+}
+static cell AMX_NATIVE_CALL amxx_classAttackDamage(AMX *amx, cell *params) { return g_npcManager->SetClassAttackDamage(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_classAttackCount(AMX *amx, cell *params) { return g_npcManager->SetClassAttackCount(params[1],params[2]); }
+static cell AMX_NATIVE_CALL amxx_classAttackDistance(AMX *amx, cell *params) { return g_npcManager->SetClassAttackDistance(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_classAttackDelay(AMX *amx, cell *params) { return g_npcManager->SetClassAttackDelayTime(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_classDeadRemove(AMX *amx, cell *params) { return g_npcManager->SetClassDeadRemoveTime(params[1],amx_ctof(params[2])); }
+static cell AMX_NATIVE_CALL amxx_selectAll(AMX *amx, cell *params) { return g_npcManager->SelectAll(); }
+static cell AMX_NATIVE_CALL amxx_selectClass(AMX *amx, cell *params) { return g_npcManager->SelectClass(params[1]); }
+static cell AMX_NATIVE_CALL amxx_selectTeam(AMX *amx, cell *params) { return g_npcManager->SelectTeam(params[1]); }
+static cell AMX_NATIVE_CALL amxx_clearSelection(AMX *amx, cell *params) { g_npcManager->ClearSelection(); return 1; }
+static cell AMX_NATIVE_CALL amxx_selectionCount(AMX *amx, cell *params) { return g_npcManager->GetSelectionCount(); }
+static cell AMX_NATIVE_CALL amxx_selectionGet(AMX *amx, cell *params) { return g_npcManager->GetSelectionAt(params[1]); }
+
 static cell AMX_NATIVE_CALL amxx_removeNPC(AMX *amx, cell *params) // 1.42
 {
 	const int npcId = params[1];
@@ -351,6 +375,20 @@ static cell AMX_NATIVE_CALL amxx_TDP_SetDamageValue(AMX *amx, cell *params)
 
 AMX_NATIVE_INFO swnpc_natives[] =
 {
+	{ "swnpc_register", amxx_registerClass },
+	{ "swnpc_spawn", amxx_spawnClass },
+	{ "swnpc_class_set_attack_damage", amxx_classAttackDamage },
+	{ "swnpc_class_set_attack_count", amxx_classAttackCount },
+	{ "swnpc_class_set_attack_distance", amxx_classAttackDistance },
+	{ "swnpc_class_set_attack_delay", amxx_classAttackDelay },
+	{ "swnpc_class_set_dead_remove_time", amxx_classDeadRemove },
+	{ "swnpc_select_all", amxx_selectAll },
+	{ "swnpc_select_class", amxx_selectClass },
+	{ "swnpc_select_team", amxx_selectTeam },
+	{ "swnpc_selection_clear", amxx_clearSelection },
+	{ "swnpc_selection_count", amxx_selectionCount },
+	{ "swnpc_selection_get", amxx_selectionGet },
+
 	// Base SwNPC
 	{ "get_swnpc_maxnum", amxx_checkSwNPCMaxNum },
 	{ "get_swnpc_num", amxx_checkSwNPCNum }, 
@@ -358,55 +396,55 @@ AMX_NATIVE_INFO swnpc_natives[] =
 
 	// Add / Remove SwNPC
 	{ "swnpc_add_npc", amxx_addNPC },
-	{ "swnpc_remove_npc", amxx_removeNPC }, 
+	{ "swnpc_npc_remove", amxx_removeNPC }, 
 
 	// SwNPC Base
-	{ "swnpc_get_team", amxx_getTeam },
-	{ "swnpc_set_team", amxx_setTeam },
+	{ "swnpc_npc_get_team", amxx_getTeam },
+	{ "swnpc_npc_set_team", amxx_setTeam },
 
-	{ "swnpc_set_size", amxx_setSize }, 
+	{ "swnpc_npc_set_size", amxx_setSize }, 
 
-	{ "swnpc_use_base_sequence", amxx_baseSequence },
-	{ "swnpc_set_sequence_name", amxx_setSequenceName },
-	{ "swnpc_set_sequence_id", amxx_setSequenceId }, 
+	{ "swnpc_npc_use_base_sequence", amxx_baseSequence },
+	{ "swnpc_npc_set_sequence_name", amxx_setSequenceName },
+	{ "swnpc_npc_set_sequence_id", amxx_setSequenceId }, 
 
-	{ "swnpc_set_need_footstep", amxx_setFootStepSound },
-	{ "swnpc_set_blood_color", amxx_setBloodColor },
+	{ "swnpc_npc_set_need_footstep", amxx_setFootStepSound },
+	{ "swnpc_npc_set_blood_color", amxx_setBloodColor },
 
-	{ "swnpc_set_find_enemy_mode", amxx_findEnemyMode }, 
+	{ "swnpc_npc_set_find_enemy_mode", amxx_findEnemyMode }, 
 
-	{ "swnpc_set_add_frags", amxx_setAddFrags }, 
-	{ "swnpc_set_add_money", amx_setAddMoney  },
+	{ "swnpc_npc_set_add_frags", amxx_setAddFrags }, 
+	{ "swnpc_npc_set_add_money", amx_setAddMoney  },
 
-	{ "swnpc_set_dead_remove_time", amxx_setDeadRemoveTime }, 
-	{ "swnpc_set_has_weapon", amxx_setHasWeapon }, 
+	{ "swnpc_npc_set_dead_remove_time", amxx_setDeadRemoveTime }, 
+	{ "swnpc_npc_set_has_weapon", amxx_setHasWeapon }, 
 	
 	// Attack and Damage
-	{ "swnpc_set_damage_multiples", amxx_setDamageMultiples },
-	{ "swnpc_set_damage_miss_armor", amxx_setDamageMissArmor },
+	{ "swnpc_npc_set_damage_multiples", amxx_setDamageMultiples },
+	{ "swnpc_npc_set_damage_miss_armor", amxx_setDamageMissArmor },
 
-	{ "swnpc_set_attack_damage", amxx_setAttackDamage }, 
-	{ "swnpc_set_attack_count", amx_setAttackCount },
-	{ "swnpc_set_attack_distance", amxx_setAttackDistance }, 
-	{ "swnpc_set_attack_delay_time", amxx_setAttackDelayTime }, 
+	{ "swnpc_npc_set_attack_damage", amxx_setAttackDamage }, 
+	{ "swnpc_npc_set_attack_count", amx_setAttackCount },
+	{ "swnpc_npc_set_attack_distance", amxx_setAttackDistance }, 
+	{ "swnpc_npc_set_attack_delay_time", amxx_setAttackDelayTime }, 
 
 	// Fake Damage and Kill
-	{ "swnpc_fake_takedamage", amxx_FakeTakeDamage },
-	{ "swnpc_fake_kill", amxx_FakeKill},
+	{ "swnpc_npc_fake_takedamage", amxx_FakeTakeDamage },
+	{ "swnpc_npc_fake_kill", amxx_FakeKill},
 
 	// Waypoint
-	{ "swnpc_get_this_point", amxx_getNpcWpIndex },
-	{ "swnpc_get_this_nav_num", amxx_getNpcNavNums },
-	{ "swnpc_get_this_nav_pointId", amxx_getNpcNavPointId },
-	{ "swnpc_get_goal_waypoint", amxx_getGoalWaypoint },
-	{ "swnpc_set_goal_waypoint", amxx_setGoalWaypoint }, 
+	{ "swnpc_npc_get_this_point", amxx_getNpcWpIndex },
+	{ "swnpc_npc_get_this_nav_num", amxx_getNpcNavNums },
+	{ "swnpc_npc_get_this_nav_pointId", amxx_getNpcNavPointId },
+	{ "swnpc_npc_get_goal_waypoint", amxx_getGoalWaypoint },
+	{ "swnpc_npc_set_goal_waypoint", amxx_setGoalWaypoint }, 
 
 	// About Enemy / other entity
-	{ "swnpc_get_movetarget", amxx_getMoveTarget},
-	{ "swnpc_get_enemy", amxx_getEnemy},
-	{ "swnpc_set_enemy", amxx_setEnemy }, 
-	{ "swnpc_get_follow_entity", amxx_getFollowEntity },
-	{ "swnpc_set_follow_entity", amxx_setFollowEntity }, 
+	{ "swnpc_npc_get_movetarget", amxx_getMoveTarget},
+	{ "swnpc_npc_get_enemy", amxx_getEnemy},
+	{ "swnpc_npc_set_enemy", amxx_setEnemy }, 
+	{ "swnpc_npc_get_follow_entity", amxx_getFollowEntity },
+	{ "swnpc_npc_set_follow_entity", amxx_setFollowEntity }, 
 
 	// Only For TakeDamage_Pre
 	{ "SetDamageValue", amxx_TDP_SetDamageValue  }, 
