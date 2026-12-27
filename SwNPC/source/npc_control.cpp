@@ -237,10 +237,10 @@ int NPCControl::SetTeam(int npcId, int team)
 int NPCControl::SetHealth(int id,float value) { NPC *npc=IsSwNPC(id); if(!npc||value<0.0f)return -1; npc->pev->health=value; return 1; }
 int NPCControl::SetMaxHealth(int id,float value) { NPC *npc=IsSwNPC(id); if(!npc||value<=0.0f)return -1; npc->pev->max_health=value; if(npc->pev->health>value)npc->pev->health=value; return 1; }
 int NPCControl::SetSpeed(int id,float value) { NPC *npc=IsSwNPC(id); if(!npc||value<0.0f)return -1; npc->pev->maxspeed=value; return 1; }
-int NPCControl::SetSelectedHealth(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(SetHealth(m_selection[i],value)>0)changed++; return changed; }
-int NPCControl::SetSelectedSpeed(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(SetSpeed(m_selection[i],value)>0)changed++; return changed; }
-int NPCControl::SetSelectedAttackDamage(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(SetAttackDamage(m_selection[i],value)>0)changed++; return changed; }
-int NPCControl::SetSelectedTeam(int team) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(SetTeam(m_selection[i],team)>0)changed++; return changed; }
+int NPCControl::SetSelectedHealth(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(m_selection[i]>0 && SetHealth(m_selection[i],value)>0)changed++; return changed; }
+int NPCControl::SetSelectedSpeed(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(m_selection[i]>0 && SetSpeed(m_selection[i],value)>0)changed++; return changed; }
+int NPCControl::SetSelectedAttackDamage(float value) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(m_selection[i]>0 && SetAttackDamage(m_selection[i],value)>0)changed++; return changed; }
+int NPCControl::SetSelectedTeam(int team) { int changed=0; for(int i=0;i<m_selectionCount;i++) if(m_selection[i]>0 && SetTeam(m_selection[i],team)>0)changed++; return changed; }
 
 int NPCControl::SetSize(int npcId, Vector minSize, Vector maxSize)
 {
