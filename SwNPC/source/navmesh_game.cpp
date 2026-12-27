@@ -15,6 +15,10 @@ static char s_crouchClearanceName[] = "npc_navmesh_crouch_clearance";
 static char s_crouchClearanceValue[] = "8";
 static cvar_t s_crouchClearanceCvar = { s_crouchClearanceName, s_crouchClearanceValue };
 
+static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
+static char s_cornerClearanceValue[] = "16";
+static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearanceValue };
+
 static char s_generateCommand[] = "npc_navmesh_generate";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
@@ -27,6 +31,11 @@ int NavMeshMode(void)
 	return static_cast<int>(CVAR_GET_FLOAT(s_cvarName));
 }
 
+float NavMeshCornerClearance(void)
+{
+	return max(0.0f, min(48.0f, CVAR_GET_FLOAT(s_cornerClearanceName)));
+}
+
 void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
@@ -35,6 +44,8 @@ void NavMeshReset(void)
 		CVAR_REGISTER(&s_standClearanceCvar);
 	if (CVAR_GET_POINTER(s_crouchClearanceName) == null)
 		CVAR_REGISTER(&s_crouchClearanceCvar);
+	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
+		CVAR_REGISTER(&s_cornerClearanceCvar);
 
 	if (!s_commandsRegistered)
 	{
