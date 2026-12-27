@@ -319,65 +319,15 @@ void NPC::TaskEnemy(void)
 
 void NPC::TaskMoveTarget(void)
 {
-	if (FNullEnt(m_moveTargetEntity))
+	if (FNullEnt(m_moveTargetEntity) || !IsAlive(m_moveTargetEntity))
 		return;
 
-	if (DoWaypointNav())
-		DeleteSearchNodes();
+	const float stopDistance = (m_attackDistance > 8.0f) ? (m_attackDistance - 8.0f) : 0.0f;
+	NavigateToEntity(m_moveTargetEntity, stopDistance);
 
-	const int destIndex = g_waypoint->GetEntityWpIndex(m_moveTargetEntity);
-	if (destIndex >= 0 && destIndex < g_numWaypoints)
-	{
-		bool needMoveToTarget = false;
-		if (m_goalWaypoint == destIndex && !GoalIsValid())
-			needMoveToTarget = true;
-		else
-		{
-			needMoveToTarget = true;
-			if (&m_navNode[0] != null)
-			{
-				PathNode *node = m_navNode;
-
-				while (node->next != null)
-					node = node->next;
-
-				if (node->index == destIndex)
-					needMoveToTarget = false;
-			}
-		}
-
-		if (needMoveToTarget)
-		{
-			int srcIndex = m_currentWaypointIndex;
-			if (m_currentWaypointIndex != g_waypoint->GetEntityWpIndex(m_iEntity))
-			{
-				if (*(g_waypoint->m_distMatrix + (m_currentWaypointIndex * g_numWaypoints) + destIndex) <=
-					*(g_waypoint->m_distMatrix + (g_waypoint->GetEntityWpIndex(m_iEntity) * g_numWaypoints) + destIndex))
-					srcIndex = m_currentWaypointIndex;
-				else
-					srcIndex = g_waypoint->GetEntityWpIndex(m_iEntity);
-			}
-
-			if (&m_navNode[0] != null && m_navNode->next != null)
-			{
-				if (*(g_waypoint->m_distMatrix + (m_navNode->next->index * g_numWaypoints) + destIndex) <=
-					*(g_waypoint->m_distMatrix + (srcIndex * g_numWaypoints) + destIndex))
-					srcIndex = m_navNode->next->index;
-			}
-
-			DeleteSearchNodes();
-			m_currentWaypointIndex = srcIndex;
-			SetNPCNewWaypointPoint(m_iEntity, srcIndex);
-			m_navTime = gpGlobals->time + 5.0f;
-			SetWaypointOrigin();
-
-			m_goalWaypoint = destIndex;
-			FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
-		}
-
-		if (m_currentWaypointIndex == m_goalWaypoint || m_currentWaypointIndex == destIndex)
-			SetEnemy(m_moveTargetEntity);
-	}
+	if (GetDistance(pev->origin, GetEntityOrigin(m_moveTargetEntity)) <= m_attackDistance &&
+		IsEnemyViewable(m_moveTargetEntity))
+		SetEnemy(m_moveTargetEntity);
 }
 
 void NPC::TaskB_FollowEntity(void)
