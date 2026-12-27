@@ -728,7 +728,13 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
-	if (IsDirectPathClear(destination))
+	if (gpGlobals->time >= m_directCheckTime)
+	{
+		m_directClear = IsDirectPathClear(destination);
+		m_directCheckTime = gpGlobals->time + 0.3f;
+	}
+
+	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
 	{
 		m_navPathCount = 0;
 		m_navMeshMove = false;
@@ -831,6 +837,12 @@ void NPC::CheckStuck(float oldSpeed)
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
 	m_navMeshMove = false;
+	if (m_directMove)
+	{
+		m_directClear = false;
+		m_directBlockedUntil = gpGlobals->time + 2.0f;
+		m_directCheckTime = m_directBlockedUntil;
+	}
 	m_directMove = false;
 }
 
