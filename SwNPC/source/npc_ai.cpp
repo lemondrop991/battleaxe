@@ -1108,6 +1108,14 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return false;
 	}
 
+	if (m_goalWaypoint == destinationIndex && m_navNode == null &&
+		m_blockedWaypointUntil > gpGlobals->time)
+	{
+		m_destOrigin = pev->origin;
+		m_moveSpeed = 0.0f;
+		return false;
+	}
+
 	if (m_goalWaypoint != destinationIndex || !GoalIsValid())
 	{
 		DeleteSearchNodes();
@@ -1115,9 +1123,12 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		FindShortestPath(m_currentWaypointIndex, m_goalWaypoint);
 		if (!GoalIsValid())
 		{
-			m_goalWaypoint = -1;
 			m_destOrigin = pev->origin;
 			m_moveSpeed = 0.0f;
+			if (m_blockedWaypointUntil > gpGlobals->time)
+				m_goalWaypoint = destinationIndex;
+			else
+				m_goalWaypoint = -1;
 			return false;
 		}
 		SetWaypointOrigin();
@@ -1529,7 +1540,7 @@ void NPC::FindShortestPath(int srcIndex, int destIndex)
 {
 	DeleteSearchNodes();
 
-	if (g_numWaypoints <= 0 || srcIndex < 0 || srcIndex >= g_numWaypoints ||
+	if (g_numWaypoints <= 0 || g_numWaypoints > Const_MaxWaypoints || srcIndex < 0 || srcIndex >= g_numWaypoints ||
 		destIndex < 0 || destIndex >= g_numWaypoints)
 	{
 		m_goalWaypoint = -1;
@@ -1913,47 +1924,59 @@ void NPC::SetWaypointOrigin(void)
 		return;
 	}
 
-	m_waypointOrigin = g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex];
+	const Vector baseOrigin = g_waypoint->g_waypointPointOrigin[m_currentWaypointIndex];
+	m_waypointOrigin = baseOrigin;
 
 	const float radius = g_waypoint->g_waypointPointRadius[m_currentWaypointIndex];
-	if (radius > 0)
+	if (radius <= 0.0f || m_navNode == null || m_navNode->next == null)
+		return;
+
+	const int nextIndex = m_navNode->next->index;
+	if (nextIndex < 0 || nextIndex >= g_numWaypoints)
+		return;
+
+	float bestDistance = 999999.0f;
+	Vector bestOrigin = baseOrigin;
+	bool foundCandidate = false;
+
+	for (int i = 0; i < 5; i++)
 	{
-		if (&m_navNode[0] != null && m_navNode->next != null)
+		Vector candidate = baseOrigin;
+		candidate.x += RANDOM_FLOAT(-radius, radius);
+		candidate.y += RANDOM_FLOAT(-radius, radius);
+
+		TraceResult tr;
+		TraceHull(candidate, candidate, ignore_monsters, ignore_glass, human_hull, m_iEntity, &tr);
+		if (tr.fStartSolid || tr.fAllSolid)
+			continue;
+
+		// Ordinary ground waypoints must still have floor beneath the candidate.
+		// Ladder points are exempt because their valid position may be airborne.
+		if (!(g_waypoint->g_waypointPointFlag[m_currentWaypointIndex] & WAYPOINT_LADDER))
 		{
-			Vector waypointOrigin[5];
-			for (int i = 0; i < 5; i++)
-			{
-				waypointOrigin[i] = m_waypointOrigin;
-				waypointOrigin[i].x += RANDOM_FLOAT(-radius, radius);
-				waypointOrigin[i].y += RANDOM_FLOAT(-radius, radius);
-			}
+			const Vector candidateBottom = candidate + (GetBottomOrigin(m_iEntity) - GetEntityOrigin(m_iEntity));
+			TraceLine(candidateBottom + Vector(0.0f, 0.0f, 20.0f),
+				candidateBottom - Vector(0.0f, 0.0f, 40.0f),
+				ignore_monsters, ignore_glass, m_iEntity, &tr);
 
-			const int destIndex = m_navNode->next->index;
-
-			float sDistance = 9999.0f;
-			int sPoint = -1;
-			for (int i = 0; i < 5; i++)
-			{
-				const float distance = GetDistance2D(pev->origin, waypointOrigin[i]) +
-					GetDistance2D(waypointOrigin[i], g_waypoint->g_waypointPointOrigin[destIndex]);
-
-				if (distance < sDistance)
-				{
-					sPoint = i;
-					sDistance = distance;
-				}
-			}
-
-			if (sPoint != -1)
-			{
-				m_waypointOrigin = waypointOrigin[sPoint];
-				return;
-			}
+			if (tr.fStartSolid || tr.flFraction >= 1.0f ||
+				fabs(tr.vecEndPos.z - candidateBottom.z) > 24.0f)
+				continue;
 		}
 
-		m_waypointOrigin.x += RANDOM_FLOAT(-radius, radius);
-		m_waypointOrigin.y += RANDOM_FLOAT(-radius, radius);
+		const float distance = GetDistance2D(pev->origin, candidate) +
+			GetDistance2D(candidate, g_waypoint->g_waypointPointOrigin[nextIndex]);
+
+		if (distance < bestDistance)
+		{
+			bestDistance = distance;
+			bestOrigin = candidate;
+			foundCandidate = true;
+		}
 	}
+
+	if (foundCandidate)
+		m_waypointOrigin = bestOrigin;
 }
 
 int NPC::GetNavDataAPI(int data)
