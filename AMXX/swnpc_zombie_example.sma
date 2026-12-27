@@ -43,7 +43,7 @@ public cmd_spawn_zombie(id)
         return PLUGIN_HANDLED;
     }
 
-    swnpc_set_use_base_sequence(npc);
+    swnpc_use_base_sequence(npc);
     swnpc_set_attack_damage(npc, 20.0);
     swnpc_set_attack_distance(npc, 64.0);
     swnpc_set_attack_delay_time(npc, 1.5);
