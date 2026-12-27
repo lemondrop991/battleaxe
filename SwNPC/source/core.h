@@ -194,6 +194,8 @@ public:
 
 	edict_t *m_enemy;
 	float m_enemyUpdateTime;
+	Vector m_lastEnemyOrigin;
+	float m_lastEnemySeenTime;
 	edict_t *m_moveTargetEntity;
 	edict_t *m_followEntity;
 
