@@ -117,6 +117,9 @@ void NPC::ResetNPC(void)
 	m_navTime = gpGlobals->time;
 	m_directBlockedUntil = -1.0f;
 	m_directMove = false;
+	m_blockedWaypointFrom = -1;
+	m_blockedWaypointTo = -1;
+	m_blockedWaypointUntil = -1.0f;
 	m_waitLadderTime = -1.0f;
 	m_goalWaypoint = -1;
 	m_desiredVelocity = nullvec;
@@ -1176,6 +1179,15 @@ void NPC::CheckStuck(float oldSpeed)
 		}
 	}
 
+	// Remember the route edge that failed. The next path search will try to
+	// route around it for a short period instead of selecting the same edge.
+	if (m_navNode != null && m_navNode->next != null)
+	{
+		m_blockedWaypointFrom = m_navNode->index;
+		m_blockedWaypointTo = m_navNode->next->index;
+		m_blockedWaypointUntil = gpGlobals->time + 10.0f;
+	}
+
 	// A direct chase can be blocked by a dynamic obstacle after its trace test.
 	// Temporarily force waypoint navigation instead of repeating the same push.
 	if (m_directMove)
@@ -1517,56 +1529,200 @@ void NPC::FindShortestPath(int srcIndex, int destIndex)
 {
 	DeleteSearchNodes();
 
-	if (g_numWaypoints <= 0 || g_waypoint->m_pathMatrix == null ||
-		srcIndex < 0 || srcIndex >= g_numWaypoints || destIndex < 0 || destIndex >= g_numWaypoints)
+	if (g_numWaypoints <= 0 || srcIndex < 0 || srcIndex >= g_numWaypoints ||
+		destIndex < 0 || destIndex >= g_numWaypoints)
 	{
 		m_goalWaypoint = -1;
 		return;
 	}
 
-	PathNode *node = new PathNode;
-	if (node == null)
+	struct AStarNode
+	{
+		float g;
+		int parent;
+		bool open;
+		bool closed;
+	};
+
+	AStarNode nodes[Const_MaxWaypoints];
+	for (int i = 0; i < g_numWaypoints; i++)
+	{
+		nodes[i].g = 99999999.0f;
+		nodes[i].parent = -1;
+		nodes[i].open = false;
+		nodes[i].closed = false;
+	}
+
+	const bool avoidBlockedEdge = (m_blockedWaypointUntil > gpGlobals->time &&
+		m_blockedWaypointFrom >= 0 && m_blockedWaypointFrom < g_numWaypoints &&
+		m_blockedWaypointTo >= 0 && m_blockedWaypointTo < g_numWaypoints);
+
+	if (m_blockedWaypointUntil <= gpGlobals->time)
+	{
+		m_blockedWaypointFrom = -1;
+		m_blockedWaypointTo = -1;
+		m_blockedWaypointUntil = -1.0f;
+	}
+
+	nodes[srcIndex].g = 0.0f;
+	nodes[srcIndex].open = true;
+
+	bool pathFound = false;
+	for (int iteration = 0; iteration < g_numWaypoints; iteration++)
+	{
+		int current = -1;
+		float bestCost = 99999999.0f;
+
+		// The graph is small (1024 nodes max). A bounded open-set scan keeps
+		// this implementation allocation-free and deterministic.
+		for (int i = 0; i < g_numWaypoints; i++)
+		{
+			if (!nodes[i].open)
+				continue;
+
+			const float heuristic = GetDistance(g_waypoint->g_waypointPointOrigin[i],
+				g_waypoint->g_waypointPointOrigin[destIndex]);
+			const float cost = nodes[i].g + heuristic;
+			if (cost < bestCost)
+			{
+				bestCost = cost;
+				current = i;
+			}
+		}
+
+		if (current == -1)
+			break;
+
+		if (current == destIndex)
+		{
+			pathFound = true;
+			break;
+		}
+
+		nodes[current].open = false;
+		nodes[current].closed = true;
+
+		for (int edge = 0; edge < Const_MaxPathIndex; edge++)
+		{
+			const int next = g_waypoint->g_wpConnectionIndex[current][edge];
+			if (next < 0 || next >= g_numWaypoints)
+				continue;
+
+			if (avoidBlockedEdge &&
+				((current == m_blockedWaypointFrom && next == m_blockedWaypointTo) ||
+				 (current == m_blockedWaypointTo && next == m_blockedWaypointFrom)))
+				continue;
+
+			float edgeCost = g_waypoint->g_wpConnectionDistance[current][edge];
+			if (edgeCost <= 0.0f)
+				edgeCost = GetDistance(g_waypoint->g_waypointPointOrigin[current],
+					g_waypoint->g_waypointPointOrigin[next]);
+
+			if (g_waypoint->g_waypointPointFlag[current] & WAYPOINT_CROUCH ||
+				g_waypoint->g_waypointPointFlag[next] & WAYPOINT_CROUCH)
+				edgeCost *= 50.0f;
+
+			const float newCost = nodes[current].g + edgeCost;
+			if (newCost >= nodes[next].g)
+				continue;
+
+			nodes[next].g = newCost;
+			nodes[next].parent = current;
+			nodes[next].open = true;
+			nodes[next].closed = false;
+		}
+	}
+
+	// If there was no temporary edge exclusion, retain the legacy Floyd path
+	// as a safety fallback for unusual or incomplete waypoint connection data.
+	if (!pathFound && !avoidBlockedEdge && g_waypoint->m_pathMatrix != null)
+	{
+		int current = srcIndex;
+		int reversePath[Const_MaxWaypoints];
+		int count = 0;
+
+		while (current != destIndex && count < g_numWaypoints)
+		{
+			reversePath[count++] = current;
+			current = *(g_waypoint->m_pathMatrix + (current * g_numWaypoints) + destIndex);
+			if (current < 0 || current >= g_numWaypoints)
+				break;
+		}
+
+		if (current == destIndex)
+		{
+			reversePath[count++] = destIndex;
+			PathNode *tail = null;
+			for (int i = 0; i < count; i++)
+			{
+				PathNode *node = new PathNode;
+				if (node == null)
+				{
+					DeleteSearchNodes();
+					m_goalWaypoint = -1;
+					return;
+				}
+
+				node->index = reversePath[i];
+				node->next = null;
+				if (m_navNodeStart == null)
+					m_navNodeStart = node;
+				else
+					tail->next = node;
+				tail = node;
+			}
+
+			m_navNode = m_navNodeStart;
+			return;
+		}
+	}
+
+	if (!pathFound)
 	{
 		m_goalWaypoint = -1;
 		return;
 	}
 
-	node->index = srcIndex;
-	node->next = null;
+	// Reconstruct the A* route from destination back to source, then build
+	// the linked list in forward order.
+	int reversePath[Const_MaxWaypoints];
+	int count = 0;
+	int current = destIndex;
+	while (current != -1 && count < g_numWaypoints)
+	{
+		reversePath[count++] = current;
+		if (current == srcIndex)
+			break;
+		current = nodes[current].parent;
+	}
 
-	m_navNodeStart = node;
+	if (count == 0 || reversePath[count - 1] != srcIndex)
+	{
+		m_goalWaypoint = -1;
+		return;
+	}
+
+	PathNode *tail = null;
+	for (int i = count - 1; i >= 0; i--)
+	{
+		PathNode *node = new PathNode;
+		if (node == null)
+		{
+			DeleteSearchNodes();
+			m_goalWaypoint = -1;
+			return;
+		}
+
+		node->index = reversePath[i];
+		node->next = null;
+		if (m_navNodeStart == null)
+			m_navNodeStart = node;
+		else
+			tail->next = node;
+		tail = node;
+	}
+
 	m_navNode = m_navNodeStart;
-
-	int pathSteps = 0;
-	while (srcIndex != destIndex && pathSteps++ < g_numWaypoints)
-	{
-		srcIndex = *(g_waypoint->m_pathMatrix + (srcIndex * g_numWaypoints) + destIndex);
-		if (srcIndex < 0 || srcIndex >= g_numWaypoints)
-		{
-			DeleteSearchNodes();
-			m_goalWaypoint = -1;
-			return;
-		}
-
-		PathNode *nextNode = new PathNode;
-		if (nextNode == null)
-		{
-			DeleteSearchNodes();
-			m_goalWaypoint = -1;
-			return;
-		}
-
-		nextNode->index = srcIndex;
-		nextNode->next = null;
-		node->next = nextNode;
-		node = nextNode;
-	}
-
-	if (srcIndex != destIndex)
-	{
-		DeleteSearchNodes();
-		m_goalWaypoint = -1;
-	}
 }
 
 
