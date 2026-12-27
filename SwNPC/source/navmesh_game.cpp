@@ -48,9 +48,33 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 
 static void BuildForCurrentMap(void)
 {
-	char navPath[256];
-	_snprintf(navPath, sizeof(navPath) - 1, "addons/sypb/waypoints/%s.navmesh", STRING(gpGlobals->mapname));
+	// File I/O uses the process working directory, which may be the game root
+	// rather than the active mod directory. Ask the engine for the game folder.
+	char gameDir[MAX_PATH] = "";
+	(*g_engfuncs.pfnGetGameDir)(gameDir);
+	if (!gameDir[0])
+	{
+		LogToFile("[NavMesh] Cannot resolve the game directory");
+		return;
+	}
+
+	char navDirectory[MAX_PATH];
+	_snprintf(navDirectory, sizeof(navDirectory) - 1, "%s\\addons\\sypb\\waypoints", gameDir);
+	navDirectory[sizeof(navDirectory) - 1] = 0;
+
+	char navPath[MAX_PATH];
+	_snprintf(navPath, sizeof(navPath) - 1, "%s\\%s.navmesh", navDirectory, STRING(gpGlobals->mapname));
 	navPath[sizeof(navPath) - 1] = 0;
+
+	char addonsPath[MAX_PATH];
+	_snprintf(addonsPath, sizeof(addonsPath) - 1, "%s\\addons", gameDir);
+	addonsPath[sizeof(addonsPath) - 1] = 0;
+	char sypbPath[MAX_PATH];
+	_snprintf(sypbPath, sizeof(sypbPath) - 1, "%s\\addons\\sypb", gameDir);
+	sypbPath[sizeof(sypbPath) - 1] = 0;
+	CreateDirectoryA(addonsPath, null);
+	CreateDirectoryA(sypbPath, null);
+	CreateDirectoryA(navDirectory, null);
 
 	if (g_navMesh.Load(navPath))
 	{
@@ -81,9 +105,6 @@ static void BuildForCurrentMap(void)
 	}
 
 	const int removed = g_navMesh.Validate(HullFits);
-	CreateDirectoryA("addons", null);
-	CreateDirectoryA("addons/sypb", null);
-	CreateDirectoryA("addons/sypb/waypoints", null);
 	if (g_navMesh.Save(navPath))
 		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked", navPath, g_navMesh.PolyCount(), removed);
 	else
