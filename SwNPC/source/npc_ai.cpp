@@ -961,7 +961,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		{
 			away.x /= length;
 			away.y /= length;
-			approachOrigin += away * stopDistance;
+			approachOrigin = approachOrigin + away * stopDistance;
 		}
 	}
 
