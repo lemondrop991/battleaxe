@@ -369,7 +369,7 @@ namespace swnav
 		m_mesh = 0;
 	}
 
-	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
+	bool NavMesh::Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize)
 	{
 		Clear();
 
@@ -457,7 +457,7 @@ namespace swnav
 				continue;
 
 			const int radius = area == AREA_CROUCH ? crouchRadius : standRadius;
-			if (data.compact->dist[i] < radius * 2)
+			if (radius > 0 && data.compact->dist[i] < radius * 2)
 				data.compact->areas[i] = RC_NULL_AREA;
 		}
 
