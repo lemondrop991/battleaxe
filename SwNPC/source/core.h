@@ -466,6 +466,7 @@ extern void KillAction(edict_t *victim, edict_t *killer = null, bool canBlock = 
 
 // Hook Function
 extern void MakeHookFunction(NPC *npc);
+extern void ReleaseHookFunction(NPC *npc);
 extern int __fastcall HookTraceAttack(void *pthis, int i, entvars_t *pevAttacker, float flDamage, Vector vecDir, TraceResult *ptr, int bitsDamageType);
 extern int __fastcall HookTakeDamage(void *pthis, int i, entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamage);
 
