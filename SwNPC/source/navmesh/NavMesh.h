@@ -26,7 +26,7 @@ namespace swnav
 		NavMesh(void);
 		~NavMesh(void);
 
-		bool Build(const unsigned char *bsp, int size, char *error, int errorSize);
+		bool Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize);
 		bool Save(const char *path) const;
 		bool Load(const char *path);
 		void Clear(void);
