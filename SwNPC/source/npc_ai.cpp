@@ -1270,7 +1270,7 @@ void NPC::DebugModeMsg(void)
 	for (int i = 0; i < 4; i++)
 	{
 		panel[i][sizeof(panel[i]) - 1] = 0;
-		SendNPCDebugPanel(i, 0.03f + i * 0.23f, panel[i]);
+		SendNPCDebugPanel(i, 0.02f + i * 0.105f, panel[i]);
 	}
 
 	if (!FNullEnt(m_enemy))
