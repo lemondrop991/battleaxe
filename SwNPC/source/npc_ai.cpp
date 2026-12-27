@@ -99,6 +99,8 @@ void NPC::ResetNPC(void)
 {
 	m_enemy = null;
 	m_enemyUpdateTime = -1.0f;
+	m_lastEnemyOrigin = nullvec;
+	m_lastEnemySeenTime = -1.0f;
 	m_moveTargetEntity = null;
 	m_followEntity = null;
 
@@ -302,10 +304,29 @@ void NPC::TaskBase(void)
 void NPC::TaskEnemy(void)
 {
 	if (FNullEnt(m_enemy) || !IsAlive(m_enemy))
+	{
+		SetEnemy(null);
 		return;
+	}
 
-	NavigateToEntity(m_enemy, (m_attackDistance > 8.0f) ? (m_attackDistance - 8.0f) : 0.0f);
-	AttackAction();
+	if (IsEnemyViewable(m_enemy))
+	{
+		m_lastEnemyOrigin = GetEntityOrigin(m_enemy);
+		m_lastEnemySeenTime = gpGlobals->time;
+		NavigateToEntity(m_enemy, (m_attackDistance > 8.0f) ? (m_attackDistance - 8.0f) : 0.0f);
+		AttackAction();
+		return;
+	}
+
+	// Keep pressure on the last known position instead of instantly forgetting
+	// an enemy when it ducks behind a corner or leaves the NPC's line of sight.
+	if (m_lastEnemySeenTime >= 0.0f && gpGlobals->time - m_lastEnemySeenTime <= 8.0f)
+	{
+		NavigateByMesh(m_lastEnemyOrigin);
+		return;
+	}
+
+	SetEnemy(null);
 }
 
 void NPC::TaskMoveTarget(void)
@@ -358,6 +379,12 @@ void NPC::FindEnemy(void)
 			return;
 		}
 	}
+
+	// Retain the current target briefly after losing sight. TaskEnemy will
+	// navigate to its last seen position while this memory is active.
+	if (!FNullEnt(m_enemy) && IsAlive(m_enemy) && m_lastEnemySeenTime >= 0.0f &&
+		gpGlobals->time - m_lastEnemySeenTime <= 8.0f)
+		return;
 
 	if (!FNullEnt(m_enemy))
 		SetEnemy(null);
@@ -451,6 +478,8 @@ void NPC::SetEnemy(edict_t *entity)
 	}
 	SetMoveTarget(null);
 	m_enemy = entity;
+	m_lastEnemyOrigin = GetEntityOrigin(entity);
+	m_lastEnemySeenTime = gpGlobals->time;
 	m_task |= TASK_ENEMY;
 	m_enemyUpdateTime = gpGlobals->time + 1.5f;
 }
@@ -778,17 +807,22 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		const swnav::Point start = { foot.x, foot.y, foot.z };
 		const swnav::Point goal = { tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z };
 
-		bool partial = false;
-		const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, &partial);
-		if (!partial && count >= 2)
-			m_navPathCount = count;
+		if (tr.flFraction < 1.0f)
+		{
+			bool partial = false;
+			const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, &partial);
+			// A partial corridor is still useful: follow it to the closest reachable
+			// polygon instead of standing still when the goal is disconnected.
+			if (count >= 2)
+				m_navPathCount = count;
+		}
 	}
 
 	if (m_navPathCount == 0)
 		return false;
 
 	while (m_navPathIndex < m_navPathCount - 1 &&
-		GetDistance2D(foot, Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, foot.z)) < 20.0f)
+		GetDistance2D(foot, Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, foot.z)) < 28.0f)
 		m_navPathIndex++;
 
 	const swnav::PathPoint &next = m_navPath[m_navPathIndex];
@@ -804,7 +838,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
 
-	const bool arrived = m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 20.0f;
+	const bool arrived = m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 28.0f;
 	m_destOrigin = arrived ? pev->origin : destination;
 	m_lookAt = arrived ? targetOrigin : destination;
 	m_moveSpeed = arrived ? 0.0f : pev->maxspeed;
