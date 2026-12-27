@@ -285,6 +285,77 @@ namespace swnav
 		Clear();
 	}
 
+	bool NavMesh::Save(const char *path) const
+	{
+		if (!IsLoaded() || !path)
+			return false;
+
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+		if (!tile || !tile->header || !tile->data || tile->dataSize <= 0)
+			return false;
+
+		const unsigned int magic = 0x4D4E5753; // "SWNM"
+		const unsigned int version = 1;
+		FILE *file = fopen(path, "wb");
+		if (!file)
+			return false;
+
+		const bool ok = fwrite(&magic, sizeof(magic), 1, file) == 1 &&
+			fwrite(&version, sizeof(version), 1, file) == 1 &&
+			fwrite(&tile->dataSize, sizeof(tile->dataSize), 1, file) == 1 &&
+			fwrite(tile->data, 1, tile->dataSize, file) == (size_t)tile->dataSize;
+		fclose(file);
+		return ok;
+	}
+
+	bool NavMesh::Load(const char *path)
+	{
+		Clear();
+		if (!path)
+			return false;
+
+		FILE *file = fopen(path, "rb");
+		if (!file)
+			return false;
+
+		unsigned int magic = 0, version = 0;
+		int dataSize = 0;
+		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
+			fread(&version, sizeof(version), 1, file) == 1 &&
+			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
+			magic == 0x4D4E5753 && version == 1 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
+
+		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
+		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
+			ok = false;
+		fclose(file);
+
+		if (!ok)
+		{
+			if (data)
+				dtFree(data);
+			return false;
+		}
+
+		m_mesh = dtAllocNavMesh();
+		if (!m_mesh || dtStatusFailed(m_mesh->init(data, dataSize, DT_TILE_FREE_DATA)))
+		{
+			if (m_mesh)
+				dtFreeNavMesh(m_mesh);
+			m_mesh = 0;
+			dtFree(data);
+			return false;
+		}
+
+		m_query = dtAllocNavMeshQuery();
+		if (!m_query || dtStatusFailed(m_query->init(m_mesh, 8192)))
+		{
+			Clear();
+			return false;
+		}
+		return true;
+	}
+
 	void NavMesh::Clear(void)
 	{
 		dtFreeNavMeshQuery(m_query);
