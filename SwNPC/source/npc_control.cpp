@@ -434,7 +434,7 @@ int NPCControl::SetAttackDelayTime(int npcId, float delayTime)
 	if (delayTime < 1.0f)
 		return -1;
 
-	npc->m_attackDelayTime = delayTime+0.1f;
+	npc->m_attackDelayTime = delayTime;
 	return 1;
 }
 
