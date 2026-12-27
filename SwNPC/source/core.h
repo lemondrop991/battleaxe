@@ -114,6 +114,7 @@ private:
 	PathNode *m_navNode;
 	PathNode *m_navNodeStart;
 	float m_navTime;
+	float m_navRetryTime;
 	float m_directBlockedUntil;
 	bool m_directMove;
 	int m_blockedWaypointFrom;
