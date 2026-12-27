@@ -533,7 +533,7 @@ namespace swnav
 		return tile->header ? tile->header->polyCount : 0;
 	}
 
-	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, bool *partial) const
+	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const
 	{
 		if (partial)
 			*partial = false;
@@ -585,6 +585,30 @@ namespace swnav
 				m_mesh->getPolyArea(refs[i], &area);
 
 			out[i].crouch = area == AREA_CROUCH;
+
+			// Keep the generated mesh permissive, but pull intermediate funnel
+			// corners into the centre of their corridor polygon. This gives the
+			// NPC hull turning room without deleting narrow walkable regions.
+			if (cornerClearance > 0.0f && i > 0 && i < count - 1 && refs[i])
+			{
+				const dtMeshTile *tile = 0;
+				const dtPoly *poly = 0;
+				if (dtStatusSucceed(m_mesh->getTileAndPolyByRef(refs[i], &tile, &poly)))
+				{
+					float centre[3];
+					PolyCentre(tile, poly, centre);
+					const swnav::Point middle = ToGold(centre);
+					const float dx = middle.x - out[i].pos.x;
+					const float dy = middle.y - out[i].pos.y;
+					const float distance = sqrtf(dx * dx + dy * dy);
+					if (distance > 0.01f)
+					{
+						const float inset = cornerClearance < distance * 0.5f ? cornerClearance : distance * 0.5f;
+						out[i].pos.x += dx / distance * inset;
+						out[i].pos.y += dy / distance * inset;
+					}
+				}
+			}
 		}
 
 		return count;
