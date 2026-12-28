@@ -240,7 +240,7 @@ public:
 	void DebugModeMsg(void);
 
 	void Think(void);
-	void StepUp(void);
+	void MoveIgnoringWorld(void);
 
 	void NPCAi(void);
 	void NPCAction(void);
