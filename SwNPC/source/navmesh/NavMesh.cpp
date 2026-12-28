@@ -903,23 +903,64 @@ namespace swnav
 
 	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
 	{
-		if (!IsLoaded() || !visit)
+		if (!IsLoaded() || !visit || radius < 0.0f || maxEdges <= 0)
 			return;
 
 		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
-		int drawn = 0;
+		if (!tile || !tile->header)
+			return;
 
-		for (int i = 0; i < tile->header->polyCount && drawn < maxEdges; i++)
+		struct NearbyPoly
+		{
+			int index;
+			float distanceSquared;
+		};
+
+		// Compare the requested location to the actual polygon surface, not its
+		// centre. A large polygon can cover the player/crosshair while its centre
+		// is hundreds of units away.
+		const float goldCentre[3] = { centre.x, centre.y, centre.z };
+		float query[3];
+		ToRecast(goldCentre, query);
+		const float radiusSquared = radius * radius;
+		const dtPolyRef base = m_mesh->getPolyRefBase(tile);
+		std::vector<NearbyPoly> nearby;
+		nearby.reserve(tile->header->polyCount);
+
+		for (int i = 0; i < tile->header->polyCount; i++)
 		{
 			const dtPoly &poly = tile->polys[i];
-			float middle[3];
-			PolyCentre(tile, &poly, middle);
-
-			const Point p = ToGold(middle);
-			const float dx = p.x - centre.x, dy = p.y - centre.y, dz = p.z - centre.z;
-			if (poly.flags == 0 || dx * dx + dy * dy + dz * dz > radius * radius)
+			if (poly.flags == 0)
 				continue;
 
+			float closest[3];
+			bool overPoly = false;
+			if (dtStatusFailed(m_query->closestPointOnPoly(base | static_cast<dtPolyRef>(i),
+				query, closest, &overPoly)))
+				continue;
+
+			const float dx = closest[0] - query[0];
+			const float dy = closest[1] - query[1];
+			const float dz = closest[2] - query[2];
+			const float distanceSquared = dx * dx + dy * dy + dz * dz;
+			if (distanceSquared <= radiusSquared)
+			{
+				NearbyPoly candidate = { i, distanceSquared };
+				nearby.push_back(candidate);
+			}
+		}
+
+		// The edge budget now favours polygons nearest to the requested point,
+		// instead of whichever polygons happen to be first in mesh storage.
+		std::sort(nearby.begin(), nearby.end(), [](const NearbyPoly &a, const NearbyPoly &b)
+		{
+			return a.distanceSquared < b.distanceSquared;
+		});
+
+		int drawn = 0;
+		for (size_t candidate = 0; candidate < nearby.size() && drawn < maxEdges; candidate++)
+		{
+			const dtPoly &poly = tile->polys[nearby[candidate].index];
 			for (int j = 0; j < poly.vertCount && drawn < maxEdges; j++, drawn++)
 			{
 				visit(ToGold(&tile->verts[poly.verts[j] * 3]),
