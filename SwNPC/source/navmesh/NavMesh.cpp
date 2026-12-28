@@ -235,9 +235,8 @@ namespace
 		}
 	}
 
-	// Close narrow seams between adjacent walkable brush surfaces. The support test
-	// uses the original raster, so synthetic spans cannot recursively grow a bridge
-	// across an arbitrarily large opening.
+	// Close only very narrow seams between adjacent walkable brush surfaces.
+	// Longer gaps are left open rather than inventing unsupported floor.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield, int walkableClimb)
 	{
 		struct GapFill { int x, z; unsigned short floor; };
@@ -252,11 +251,11 @@ namespace
 			for (int x = 0; x < heightfield.width; x++)
 			{
 				int bestDifference = 3;
-				int bestDistance = 9;
+				int bestDistance = 5;
 				int bestFloor = -1;
 				for (int d = 0; d < 8; d++)
 				{
-					for (int a = 1; a <= 7; a++)
+					for (int a = 1; a <= 3; a++)
 					{
 						const int ax = x + directions[d][0] * a;
 						const int az = z + directions[d][1] * a;
@@ -264,7 +263,7 @@ namespace
 							break;
 
 						const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
-						for (int b = 1; b <= 7 && a + b <= 8; b++)
+						for (int b = 1; b <= 3 && a + b <= 4; b++)
 						{
 							const int bx = x - directions[d][0] * b;
 							const int bz = z - directions[d][1] * b;
@@ -322,58 +321,6 @@ namespace
 			rcAddSpan(context, heightfield, fill.x, fill.z, bottom, fill.floor,
 				RC_WALKABLE_AREA, walkableClimb);
 		}
-	}
-
-	// Quantize away small plank-to-plank height noise without flattening genuine
-	// steps. Heights are sampled before any edits to avoid order-dependent drift.
-	void SmoothSmallWalkableRidges(rcHeightfield &heightfield)
-	{
-		struct HeightAdjust { rcSpan *span; unsigned short height; };
-		std::vector<HeightAdjust> adjustments;
-		const int offsets[8][2] = {
-			{ -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 },
-			{ 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 }
-		};
-		std::vector<int> heights;
-
-		for (int z = 0; z < heightfield.height; z++)
-		{
-			for (int x = 0; x < heightfield.width; x++)
-			{
-				for (rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
-				{
-					if (span->area == RC_NULL_AREA) continue;
-					heights.clear();
-					heights.push_back((int)span->smax);
-					for (int d = 0; d < 8; d++)
-					{
-						const int nx = x + offsets[d][0], nz = z + offsets[d][1];
-						if (nx < 0 || nz < 0 || nx >= heightfield.width || nz >= heightfield.height) continue;
-						const rcSpan *neighbor = heightfield.spans[nx + nz * heightfield.width];
-						const rcSpan *best = 0;
-						int bestDelta = 3;
-						for (; neighbor; neighbor = neighbor->next)
-						{
-							if (neighbor->area == RC_NULL_AREA) continue;
-							const int delta = abs((int)neighbor->smax - (int)span->smax);
-						if (delta < bestDelta) best = neighbor, bestDelta = delta;
-						}
-						if (best) heights.push_back((int)best->smax);
-					}
-					if (heights.size() < 5) continue;
-					std::sort(heights.begin(), heights.end());
-					const unsigned short median = static_cast<unsigned short>(heights[heights.size() / 2]);
-					if (abs((int)median - (int)span->smax) <= 2 && median > span->smin && median != span->smax)
-					{
-						HeightAdjust adjust = { span, median };
-						adjustments.push_back(adjust);
-					}
-				}
-			}
-		}
-
-		for (size_t i = 0; i < adjustments.size(); i++)
-			adjustments[i].span->smax = adjustments[i].height;
 	}
 
 	bool Fail(char *error, int errorSize, const char *text)
@@ -577,11 +524,9 @@ namespace swnav
 		rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
 		rcFilterWalkableLowHeightSpans(&context, walkableHeight, *data.solid);
 
-		// Fill after Recast's ledge/clearance filters. Synthetic bridge spans added
-		// earlier were being classified as ledges and removed before connectivity
-		// was built. The original filtered supports still bound each filled seam.
+		// Fill only small seams after Recast's ledge/clearance filters. Keep the
+		// generated contour conservative so it cannot cut across real openings.
 		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
-		SmoothSmallWalkableRidges(*data.solid);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
@@ -609,9 +554,9 @@ namespace swnav
 				data.compact->areas[i] = RC_NULL_AREA;
 		}
 
-		const int maxEdge = static_cast<int>(512.0f / cellSize);
-		if (!rcBuildRegions(&context, *data.compact, 0, 16, 256) ||
-			!rcBuildContours(&context, *data.compact, 2.0f, maxEdge, *data.contours) ||
+		const int maxEdge = static_cast<int>(256.0f / cellSize);
+		if (!rcBuildRegions(&context, *data.compact, 0, 16, 64) ||
+			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
 			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
 			return Fail(error, errorSize, "navmesh generation failed");
