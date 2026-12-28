@@ -933,7 +933,9 @@ void NPC::MoveIgnoringWorld(void)
 			{
 				Vector candidate;
 				bool candidateGrounded = false;
-				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded, candidate, candidateGrounded);
+				bool blockedByWorld = false;
+				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded,
+					candidate, candidateGrounded, blockedByWorld);
 
 				if (!moved)
 				{
@@ -941,10 +943,13 @@ void NPC::MoveIgnoringWorld(void)
 					const Vector yStep(0.0f, step.y, 0.0f);
 					Vector xCandidate, yCandidate;
 					bool xGrounded = false, yGrounded = false;
+					bool xBlockedByWorld = false, yBlockedByWorld = false;
 					const bool xClear = fabsf(step.x) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, xStep, grounded, xCandidate, xGrounded);
+						ResolveNPCMove(m_iEntity, position, xStep, grounded,
+							xCandidate, xGrounded, xBlockedByWorld);
 					const bool yClear = fabsf(step.y) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, yStep, grounded, yCandidate, yGrounded);
+						ResolveNPCMove(m_iEntity, position, yStep, grounded,
+							yCandidate, yGrounded, yBlockedByWorld);
 
 					if (xClear && yClear)
 					{
@@ -958,20 +963,55 @@ void NPC::MoveIgnoringWorld(void)
 							candidate = yCandidate;
 							candidateGrounded = yGrounded;
 						}
+						moved = true;
 					}
 					else if (xClear)
 					{
 						candidate = xCandidate;
 						candidateGrounded = xGrounded;
+						moved = true;
 					}
 					else if (yClear)
 					{
 						candidate = yCandidate;
 						candidateGrounded = yGrounded;
+						moved = true;
 					}
-					else
+
+					if (!moved)
+					{
+						blockedByWorld = blockedByWorld || xBlockedByWorld || yBlockedByWorld;
+						if (blockedByWorld)
+						{
+							if (m_worldBlockedSince < 0.0f)
+								m_worldBlockedSince = gpGlobals->time;
+
+						// Last-resort escape: after 0.8s blocked by worldspawn,
+						// allow one 4-unit step only if a same-height navmesh floor
+						// still supports it. Brush entities are never bypassed.
+						if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
+						{
+							Vector recovered;
+						if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
+							fabsf(recovered.z - position.z) <= 4.0f &&
+							!NPCOverlapsSolidEntity(m_iEntity, recovered))
+						{
+							candidate = recovered;
+							candidateGrounded = true;
+							moved = true;
+							m_worldBlockedSince = -1.0f;
+						}
+						}
+						}
+						else
+							m_worldBlockedSince = -1.0f;
+					}
+
+					if (!moved)
 						break;
 				}
+				else
+					m_worldBlockedSince = -1.0f;
 
 				position = candidate;
 				grounded = candidateGrounded;
