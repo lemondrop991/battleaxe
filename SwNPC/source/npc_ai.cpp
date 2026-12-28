@@ -1,5 +1,6 @@
 
 #include "core.h"
+#include "step_move.h"
 
 NPC::NPC(const char *className, const char *modelName, float maxHealth, float maxSpeed, int team)
 {
@@ -633,23 +634,8 @@ void NPC::MoveAction(void)
 
 	const bool onFloor = IsOnFloor(m_iEntity);
 	const float trueSpeed = GetDistance2D(oldVelocity);
-	if (onFloor && trueSpeed > 0.0f)
-	{
-		Vector stepAngles;
-		VEC_TO_ANGLES(vecMove, stepAngles);
-		stepAngles = Vector(0.0f, stepAngles.y, 0.0f);
-		MakeVectors(stepAngles);
-		TraceResult tr;
-		TraceHull(pev->origin, GetBottomOrigin(m_iEntity) + gpGlobals->v_forward * 32,
-			ignore_monsters, head_hull, m_iEntity, &tr);
-		if (tr.flFraction < 1.0f && !tr.fAllSolid && !tr.fStartSolid && FNullEnt(tr.pHit))
-		{
-			const float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 18;
-			if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) < 16.1f &&
-				!CheckEntityStuck(Vector(pev->origin.x, pev->origin.y, newOriginZ + 1)))
-				pev->origin.z = newOriginZ + 1;
-		}
-	}
+	// MOVETYPE_PUSHSTEP does not climb lips by itself. NPC::StepUp handles
+	// low obstacles every server frame, including brush entities.
 	CheckStuck(oldSpeed);
 	pev->speed = m_moveSpeed;
 	if (onFloor && trueSpeed > 10.0f)
@@ -658,6 +644,60 @@ void NPC::MoveAction(void)
 		if (trueSpeed >= pev->maxspeed / 2)
 			m_setFootStepSoundTime = gpGlobals->time;
 	}
+}
+
+
+// Sweeps the NPC's actual collision hull. Unlike TraceHull's world-only
+// assumptions, TraceMonsterHull also identifies solid BSP entities such as
+// func_button, allowing the NPC to step onto thin brush-based lips.
+struct StepTrace
+{
+	edict_t *entity;
+
+	swstep::Hit operator()(const float *from, const float *to) const
+	{
+		TraceResult tr;
+		tr.pHit = null;
+		g_engfuncs.pfnTraceMonsterHull(entity, from, to, dont_ignore_monsters, entity, &tr);
+
+		swstep::Hit hit;
+		hit.fraction = tr.flFraction;
+		hit.startSolid = tr.fStartSolid != 0 || tr.fAllSolid != 0;
+		hit.brush = tr.pHit != null && tr.pHit->v.solid == SOLID_BSP;
+		hit.normalZ = tr.vecPlaneNormal.z;
+		hit.end[0] = tr.vecEndPos.x;
+		hit.end[1] = tr.vecEndPos.y;
+		hit.end[2] = tr.vecEndPos.z;
+		return hit;
+	}
+};
+
+// Run before physics every frame. Think runs at a lower rate and can miss
+// short brush lips after MOVETYPE_PUSHSTEP has already zeroed horizontal speed.
+void NPC::StepUp(void)
+{
+	if (!m_workNPC || m_moveSpeed <= 0.0f || pev->movetype != MOVETYPE_PUSHSTEP ||
+		pev->velocity.z > 0.1f || !IsAlive(m_iEntity))
+		return;
+
+	Vector forward = m_destOrigin - pev->origin;
+	forward.z = 0.0f;
+	const float length = GetDistance2D(forward);
+	if (length < 1.0f)
+		return;
+
+	forward.x /= length;
+	forward.y /= length;
+
+	StepTrace trace = { m_iEntity };
+	const float origin[3] = { pev->origin.x, pev->origin.y, pev->origin.z };
+	float stepped[3];
+	if (!swstep::StepUp(trace, origin, forward.x, forward.y, stepped))
+		return;
+
+	SET_ORIGIN(m_iEntity, Vector(stepped[0], stepped[1], stepped[2]));
+	pev->flags |= FL_ONGROUND;
+	pev->velocity = Vector(forward.x * m_moveSpeed, forward.y * m_moveSpeed, 0.0f);
 }
 
 // Walks the NPC's hull toward the destination in short steps, the way it would
