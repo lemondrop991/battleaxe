@@ -341,22 +341,98 @@ namespace
 		return true;
 	}
 
-	// Expand floor boundaries into a bounded "origin support" band. GoldSrc
-	// NPCs use an AABB: the origin can be outside the floor polygon while one
-	// or more parts of the bbox still overlap the supporting surface. Recast's
-	// surface-only mesh cannot express those origin positions unless we add
-	// synthetic floor cells around exposed walkable edges.
-	//
-	// Only edge spans from the original heightfield seed the expansion. New
-	// cells are queued until the scan is complete, so the band cannot grow
-	// recursively. Existing solid spans are checked for full body clearance.
+	// Only expand a sustained, narrow strip. A broad platform edge is not a
+	// useful origin-overhang contour, and tiny raster fragments should not be
+	// promoted into walkable ledges.
+	const float MIN_SUPPORT_EDGE_LENGTH = 24.0f;
+	const float MAX_NARROW_SUPPORT_WIDTH = 32.0f;
+
+	bool GetBoundaryTangent(float normalX, float normalZ, int &tangentX, int &tangentZ)
+	{
+		tangentX = static_cast<int>(normalZ > 0.25f ? -1 : (normalZ < -0.25f ? 1 : 0));
+		tangentZ = static_cast<int>(normalX > 0.25f ? 1 : (normalX < -0.25f ? -1 : 0));
+		return tangentX != 0 || tangentZ != 0;
+	}
+
+	// Ignore endpoints and short raster noise. The boundary must continue in
+	// the same direction for at least MIN_SUPPORT_EDGE_LENGTH world units.
+	bool HasLongStraightBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
+		float normalX, float normalZ, float cellSize)
+	{
+		int tangentX = 0, tangentZ = 0;
+		if (!GetBoundaryTangent(normalX, normalZ, tangentX, tangentZ))
+			return false;
+
+		int requiredCells = static_cast<int>(ceilf(MIN_SUPPORT_EDGE_LENGTH / cellSize));
+		if (requiredCells < 2)
+			requiredCells = 2;
+
+		int runCells = 1;
+		for (int direction = -1; direction <= 1; direction += 2)
+		{
+			for (int step = 1; runCells < requiredCells && step < requiredCells; step++)
+			{
+				const int sampleX = x + tangentX * step * direction;
+				const int sampleZ = z + tangentZ * step * direction;
+				float sampleNormalX = 0.0f, sampleNormalZ = 0.0f;
+				if (!GetStraightBoundaryNormal(heightfield, sampleX, sampleZ, floor,
+					sampleNormalX, sampleNormalZ) ||
+					sampleNormalX * normalX + sampleNormalZ * normalZ < 0.75f)
+					break;
+				runCells++;
+			}
+		}
+		return runCells >= requiredCells;
+	}
+
+	// A qualifying ledge is a narrow walkable strip with an opposing, roughly
+	// parallel boundary nearby. Wide floor/platform perimeters have no matching
+	// edge within the NPC's full 32-unit footprint and are left untouched.
+	bool HasOpposingBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
+		float normalX, float normalZ, float cellSize)
+	{
+		int tangentX = 0, tangentZ = 0;
+		if (!GetBoundaryTangent(normalX, normalZ, tangentX, tangentZ))
+			return false;
+
+		const int maxSteps = static_cast<int>(ceilf(MAX_NARROW_SUPPORT_WIDTH / cellSize));
+		for (int step = 1; step <= maxSteps; step++)
+		{
+			const int inwardX = static_cast<int>(roundf(-normalX * step));
+			const int inwardZ = static_cast<int>(roundf(-normalZ * step));
+			for (int lateral = -1; lateral <= 1; lateral++)
+			{
+				const int sampleX = x + inwardX + tangentX * lateral;
+				const int sampleZ = z + inwardZ + tangentZ * lateral;
+				if (sampleX == x && sampleZ == z)
+					continue;
+
+				const int dx = sampleX - x;
+				const int dz = sampleZ - z;
+				const float separation = sqrtf(static_cast<float>(dx * dx + dz * dz)) * cellSize;
+				if (separation > MAX_NARROW_SUPPORT_WIDTH + 0.001f)
+					continue;
+
+				float otherNormalX = 0.0f, otherNormalZ = 0.0f;
+				if (GetStraightBoundaryNormal(heightfield, sampleX, sampleZ, floor,
+					otherNormalX, otherNormalZ) &&
+					otherNormalX * normalX + otherNormalZ * normalZ < -0.70f)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	// Create a one-cell-wide support contour outside qualifying narrow ledges.
+	// This keeps the added navmesh as a thin ribbon rather than dilating every
+	// walkable perimeter into a broad synthetic platform.
 	void ExpandWalkableSupportEdges(rcContext *context, rcHeightfield &heightfield,
 		int walkableClimb, int walkableHeight, float cellSize, float overhang)
 	{
 		if (overhang <= 0.0f)
 			return;
 
-		int radius = static_cast<int>(ceilf(overhang / cellSize));
+		const int radius = static_cast<int>(ceilf(overhang / cellSize));
 		if (radius < 1)
 			return;
 
@@ -372,52 +448,28 @@ namespace
 						continue;
 
 					const int floor = span->smax;
-					bool openDirections[4] = { false, false, false, false };
-					int openDirectionCount = 0;
-					for (int dir = 0; dir < 4; dir++)
-					{
-						const int dirX = rcGetDirOffsetX(dir);
-						const int dirZ = rcGetDirOffsetY(dir);
-						openDirections[dir] = !HasWalkableSpanAtHeight(
-							heightfield, x + dirX, z + dirZ, floor);
-						if (openDirections[dir])
-							openDirectionCount++;
-					}
-
-					if (openDirectionCount == 0)
+					float normalX = 0.0f, normalZ = 0.0f;
+					if (!GetStraightBoundaryNormal(heightfield, x, z, floor, normalX, normalZ) ||
+						!HasLongStraightBoundary(heightfield, x, z, floor, normalX, normalZ, cellSize) ||
+						!HasOpposingBoundary(heightfield, x, z, floor, normalX, normalZ, cellSize))
 						continue;
 
 					for (int dz = -radius; dz <= radius; dz++)
 					{
-						if (fabsf(static_cast<float>(dz) * cellSize) > overhang + 0.001f)
-							continue;
-
 						for (int dx = -radius; dx <= radius; dx++)
 						{
-							if ((dx == 0 && dz == 0) ||
-								fabsf(static_cast<float>(dx) * cellSize) > overhang + 0.001f)
+							if (dx == 0 && dz == 0)
 								continue;
 
-							// Keep dilation on the exposed side of this boundary. If a
-							// one-cell-wide support strip has two opposite exposed sides,
-							// either side may accept an overhanging origin.
-							bool outside = false;
-							for (int dir = 0; dir < 4; dir++)
-							{
-								const int dirX = rcGetDirOffsetX(dir);
-								const int dirZ = rcGetDirOffsetY(dir);
-								if (openDirections[dir] && dx * dirX + dz * dirZ > 0)
-								{
-									outside = true;
-									break;
-								}
-							}
-							if (!outside)
-								continue;
+							const float outwardCells = dx * normalX + dz * normalZ;
+						const float lateralCells = fabsf(dx * normalZ - dz * normalX);
+						if (outwardCells <= 0.0f ||
+							outwardCells * cellSize > overhang + 0.001f ||
+							lateralCells > 0.75f)
+							continue;
 
-							QueueGapFillCell(heightfield, x + dx, z + dz,
-								floor, walkableHeight, fills, &uniqueCells);
-						}
+						QueueGapFillCell(heightfield, x + dx, z + dz,
+							floor, walkableHeight, fills, &uniqueCells);
 					}
 				}
 			}
@@ -878,7 +930,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 8;
+		const unsigned int version = 9;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -911,7 +963,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 8 &&
+			magic == 0x4D4E5753 && version == 9 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
