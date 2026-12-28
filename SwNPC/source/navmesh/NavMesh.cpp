@@ -336,14 +336,16 @@ namespace
 	// Connect nearby, nearly level walkable supports regardless of their angle.
 	// Only original filtered spans may act as endpoints, so newly added floor
 	// cannot recursively grow across an opening. Every connection is clearance-
-	// checked and limited to eight raster cells (64 world units) between supports.
+	// checked and limited to 64 world units between real support surfaces.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
-		int walkableClimb, int walkableHeight)
+		int walkableClimb, int walkableHeight, float cellSize)
 	{
 		std::vector<GapFill> fills;
 		std::vector<GapFill> lineFills;
 		lineFills.reserve(32);
-		const int maxGapDistanceSquared = 64;
+		const float maxGapCells = 64.0f / cellSize;
+		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
+		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
 		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 
 		for (int z = 0; z < heightfield.height; z++)
@@ -372,15 +374,15 @@ namespace
 					// Visit each possible partner only once, using the positive
 					// half-plane. All integer offsets are considered, not a small
 					// hard-coded list of plank angles.
-					for (int dz = 0; dz <= 8; dz++)
+					for (int dz = 0; dz <= maxGapSearchCells; dz++)
 					{
-						for (int dx = -8; dx <= 8; dx++)
+						for (int dx = -maxGapSearchCells; dx <= maxGapSearchCells; dx++)
 						{
 							if (dz == 0 && dx <= 0)
 								continue;
 
 							const int distanceSquared = dx * dx + dz * dz;
-							if (distanceSquared <= 1 || distanceSquared > maxGapDistanceSquared)
+							if (distanceSquared <= 1 || static_cast<float>(distanceSquared) > maxGapDistanceSquared)
 								continue;
 
 							const int nx = x + dx;
@@ -627,7 +629,7 @@ namespace swnav
 
 		// Fill only small seams after Recast's ledge/clearance filters. Keep the
 		// generated contour conservative so it cannot cut across real openings.
-		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight);
+		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight, cellSize);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
