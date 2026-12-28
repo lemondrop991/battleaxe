@@ -328,6 +328,90 @@ namespace
 		return true;
 	}
 
+	// Expand floor boundaries into a bounded "origin support" band. GoldSrc
+	// NPCs use an AABB: the origin can be outside the floor polygon while one
+	// or more parts of the bbox still overlap the supporting surface. Recast's
+	// surface-only mesh cannot express those origin positions unless we add
+	// synthetic floor cells around exposed walkable edges.
+	//
+	// Only edge spans from the original heightfield seed the expansion. New
+	// cells are queued until the scan is complete, so the band cannot grow
+	// recursively. Existing solid spans are checked for full body clearance.
+	void ExpandWalkableSupportEdges(rcContext *context, rcHeightfield &heightfield,
+		int walkableClimb, int walkableHeight, float cellSize, float overhang)
+	{
+		if (overhang <= 0.0f)
+			return;
+
+		int radius = static_cast<int>(ceilf(overhang / cellSize));
+		if (radius < 1)
+			return;
+
+		std::vector<GapFill> fills;
+		for (int z = 0; z < heightfield.height; z++)
+		{
+			for (int x = 0; x < heightfield.width; x++)
+			{
+				for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+				{
+					if (span->area == RC_NULL_AREA)
+						continue;
+
+					const int floor = span->smax;
+					bool exposed = false;
+					for (int dir = 0; dir < 4; dir++)
+					{
+						if (!HasWalkableSpanAtHeight(heightfield,
+							x + rcGetDirOffsetX(dir), z + rcGetDirOffsetY(dir), floor))
+						{
+							exposed = true;
+							break;
+						}
+					}
+
+					if (!exposed)
+						continue;
+
+					for (int dz = -radius; dz <= radius; dz++)
+					{
+						if (fabsf(static_cast<float>(dz) * cellSize) > overhang + 0.001f)
+							continue;
+
+						for (int dx = -radius; dx <= radius; dx++)
+						{
+							if ((dx == 0 && dz == 0) ||
+								fabsf(static_cast<float>(dx) * cellSize) > overhang + 0.001f)
+								continue;
+
+							QueueGapFillCell(heightfield, x + dx, z + dz,
+								floor, walkableHeight, fills);
+						}
+					}
+				}
+			}
+		}
+
+		// Several neighbouring edge spans may request the same extension cell.
+		std::sort(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
+		{
+			if (a.z != b.z) return a.z < b.z;
+			if (a.x != b.x) return a.x < b.x;
+			return a.floor < b.floor;
+		});
+		fills.erase(std::unique(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
+		{
+			return a.x == b.x && a.z == b.z && a.floor == b.floor;
+		}), fills.end());
+
+		for (size_t i = 0; i < fills.size(); i++)
+		{
+			const GapFill &fill = fills[i];
+			const unsigned short bottom = fill.floor > 0 ? fill.floor - 1 : 0;
+			rcAddSpan(context, heightfield, fill.x, fill.z, bottom, fill.floor,
+				RC_WALKABLE_AREA, walkableClimb);
+		}
+	}
+
 	// Build a supercover line between two real walkable supports. Supercover
 	// cells keep the synthetic connection 4-neighbour connected in Recast's
 	// compact heightfield, including when the planks meet at a diagonal.
@@ -669,7 +753,8 @@ namespace
 		unsigned int hash = 2166136261u;
 		const float floats[] = {
 			settings.standClearance, settings.crouchClearance, settings.cellSize,
-			settings.cellHeight, settings.maxSlope, settings.contourMaxError, settings.contourMaxEdgeLength,
+			settings.cellHeight, settings.maxSlope, settings.edgeSupportOverhang,
+			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance
 		};
@@ -893,6 +978,15 @@ namespace swnav
 		rcCalcBounds(verts, numVerts, bmin, bmax);
 		bmax[1] += STAND_HEIGHT;
 
+		// Make room outside the original BSP bounds for valid NPC origins whose
+		// collision box still overlaps a floor near the map's outer edge.
+		const float edgeSupportOverhang = settings.edgeSupportOverhang > 0.0f ?
+			(settings.edgeSupportOverhang < 48.0f ? settings.edgeSupportOverhang : 48.0f) : 0.0f;
+		bmin[0] -= edgeSupportOverhang;
+		bmin[2] -= edgeSupportOverhang;
+		bmax[0] += edgeSupportOverhang;
+		bmax[2] += edgeSupportOverhang;
+
 		// A zero cell size uses the clearance-aware automatic resolution.
 		// Explicit values trade build cost for horizontal precision.
 		float cellSize = settings.cellSize;
@@ -970,6 +1064,10 @@ namespace swnav
 		// generated contour conservative so it cannot cut across real openings.
 		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight, cellSize,
 			settings.gapFillMaxDistance, settings.gapFillMaxSearchCells);
+		// Preserve the physical floor mesh but add a limited band where the
+		// NPC origin may overhang while its collision AABB still overlaps floor.
+		ExpandWalkableSupportEdges(&context, *data.solid, walkableClimb, walkableHeight,
+			cellSize, edgeSupportOverhang);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
