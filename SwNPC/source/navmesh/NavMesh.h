@@ -27,8 +27,8 @@ namespace swnav
 		~NavMesh(void);
 
 		bool Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize);
-		bool Save(const char *path) const;
-		bool Load(const char *path);
+		bool Save(const char *path, float standClearance, float crouchClearance) const;
+		bool Load(const char *path, float standClearance, float crouchClearance);
 		void Clear(void);
 		bool IsLoaded(void) const { return m_query != 0; }
 		int PolyCount(void) const;
