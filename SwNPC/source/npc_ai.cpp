@@ -817,7 +817,6 @@ namespace
 			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP)
 				continue;
 
-			// The NPC hull must be entering or standing on this brush footprint.
 			if (candidateMaxs.x <= other->v.absmin.x || candidateMins.x >= other->v.absmax.x ||
 				candidateMaxs.y <= other->v.absmin.y || candidateMins.y >= other->v.absmax.y)
 				continue;
@@ -825,17 +824,14 @@ namespace
 			const float brushTop = other->v.absmax.z;
 			const float rise = brushTop - previousFoot;
 			const bool alreadyOnTop = fabsf(rise) <= topTolerance &&
-				candidate.x >= other->v.absmin.x && candidate.x <= other->v.absmax.x &&
-				candidate.y >= other->v.absmin.y && candidate.y <= other->v.absmax.y;
+				previous.x >= other->v.absmin.x && previous.x <= other->v.absmax.x &&
+				previous.y >= other->v.absmin.y && previous.y <= other->v.absmax.y;
 			if (!alreadyOnTop && (rise <= 0.1f || rise > maxStep))
 				continue;
 
 			Vector tryOrigin = candidate;
 			tryOrigin.z = brushTop - self->v.mins.z + 0.5f;
 
-			// When approaching from outside the brush, put the NPC's center on
-			// the top surface. Merely touching it with the leading edge leaves
-			// the center off-platform and causes the next support probe to drop it.
 			if (!alreadyOnTop)
 			{
 				const float width = other->v.absmax.x - other->v.absmin.x;
@@ -850,22 +846,45 @@ namespace
 				if (tryOrigin.x > maxX) tryOrigin.x = maxX;
 				if (tryOrigin.y < minY) tryOrigin.y = minY;
 				if (tryOrigin.y > maxY) tryOrigin.y = maxY;
-
-				// Do not teleport a distant NPC onto an unrelated brush.
 				if (GetDistance2D(candidate, tryOrigin) > 24.0f)
 					continue;
 			}
 
-			// Keep the button/brush itself out of the overlap at the new height,
-			// while still respecting ceilings, players and other solid entities.
+			// Verify this is the actual top face of this BSP model, rather than
+			// trusting absmax.z when a world ramp overlaps the brush bounds.
+			TraceResult topTrace;
+			TraceNPCStepHull(self, tryOrigin + Vector(0.0f, 0.0f, 2.0f),
+				tryOrigin - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, topTrace);
+			if (topTrace.fStartSolid || topTrace.fAllSolid || topTrace.flFraction >= 1.0f ||
+				topTrace.pHit != other || topTrace.vecPlaneNormal.z <= 0.5f)
+				continue;
+
 			if (!NPCOverlapsSolidEntity(self, tryOrigin))
 			{
-				stepped = tryOrigin;
+				stepped = topTrace.vecEndPos;
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	bool IsLeavingBrushTop(edict_t *self, edict_t *brush,
+		const Vector &from, const Vector &candidate)
+	{
+		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
+			return false;
+
+		const float previousFoot = from.z + self->v.mins.z;
+		if (fabsf(previousFoot - brush->v.absmax.z) > 3.0f)
+			return false;
+
+		const bool wasOnTop = from.x >= brush->v.absmin.x && from.x <= brush->v.absmax.x &&
+			from.y >= brush->v.absmin.y && from.y <= brush->v.absmax.y;
+		const bool movingOutside = candidate.x < brush->v.absmin.x ||
+			candidate.x > brush->v.absmax.x || candidate.y < brush->v.absmin.y ||
+			candidate.y > brush->v.absmax.y;
+		return wasOnTop && movingOutside;
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
@@ -908,17 +927,19 @@ namespace
 				else if (hitBrush && !isGrounded)
 					return false;
 				else if (hitBrush && isGrounded &&
-					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f)
+					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
+					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate))
 					return false;
 			}
 
 			// Some brush models do not report a useful collision plane when the
 			// hull first touches their side. Use the bounds fallback only when
 			// no physical support was found, never over a valid world ramp.
-			if (!hasPhysicalSupport && !isGrounded)
+			if (!hasPhysicalSupport)
 			{
 				Vector brushStep;
-				if (TryStepOntoBrushEntity(self, from, candidate, brushStep))
+				if (TryStepOntoBrushEntity(self, from, candidate, brushStep) &&
+					(!isGrounded || brushStep.z > result.z + 0.5f))
 				{
 					result = brushStep;
 					isGrounded = true;
