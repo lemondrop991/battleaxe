@@ -824,53 +824,26 @@ namespace
 		return true;
 	}
 
-	// Fallback for very small synthetic bridge seams. Brush tops are handled by
-	// FindWalkableSupport/TryStepUpBrush, not by this nearest-poly snap.
+	// The generated navmesh is already expanded by the configured collision-
+	// box support overhang. Query the NPC origin directly: sampling the bbox
+	// corners here would apply the overhang twice and let the NPC hang too far
+	// beyond a ledge. Brush tops are handled by FindWalkableSupport/
+	// TryStepUpBrush, not by this synthetic-origin support.
 	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported,
 		float verticalRange = 12.0f, float maxRise = 17.5f, float maxDrop = 32.0f)
 	{
-		const float minX = candidate.x + self->v.mins.x + 2.0f;
-		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
-		const float minY = candidate.y + self->v.mins.y + 2.0f;
-		const float maxY = candidate.y + self->v.maxs.y - 2.0f;
-		const float sampleX[5] = {
-			candidate.x, minX, maxX, minX, maxX
-		};
-		const float sampleY[5] = {
-			candidate.y, minY, minY, maxY, maxY
-		};
-
 		const float candidateFootZ = candidate.z + self->v.mins.z;
-		float floorHeights[5];
-		int floorCount = 0;
-		for (int sample = 0; sample < 5; sample++)
-		{
-			const swnav::Point foot = { sampleX[sample], sampleY[sample], candidateFootZ };
-			swnav::Point floor;
-			if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, verticalRange))
-				continue;
-
-			const float rise = floor.z - candidateFootZ;
-			if (rise > maxRise || rise < -maxDrop)
-				continue;
-
-			int insert = floorCount;
-			while (insert > 0 && floorHeights[insert - 1] > floor.z)
-			{
-				floorHeights[insert] = floorHeights[insert - 1];
-				insert--;
-			}
-			floorHeights[insert] = floor.z;
-			floorCount++;
-		}
-
-		if (floorCount <= 0)
+		const swnav::Point foot = { candidate.x, candidate.y, candidateFootZ };
+		swnav::Point floor;
+		if (!g_navMesh.ProjectPoint(foot, floor, 2.0f, verticalRange))
 			return false;
 
-		// Match physical support selection so a single sample on a raised
-		// brush cannot keep the entire NPC suspended above the lower surface.
+		const float rise = floor.z - candidateFootZ;
+		if (rise > maxRise || rise < -maxDrop)
+			return false;
+
 		supported = candidate;
-		supported.z = floorHeights[(floorCount - 1) / 2] - self->v.mins.z;
+		supported.z = floor.z - self->v.mins.z;
 		return true;
 	}
 
