@@ -108,6 +108,7 @@ void NPC::ResetNPC(void)
 	m_destOrigin = nullvec;
 	m_moveSpeed = 0.0f;
 	m_worldClipVerticalVelocity = 0.0f;
+	m_worldBlockedSince = -1.0f;
 	m_jumpAction = false;
 
 	m_deadActionTime = -1.0f;
@@ -683,7 +684,10 @@ namespace
 		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
 			edict_t *other = INDEXENT(i);
-			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX)
+			// BSP brushes are tested by TraceMonsterHull so their real shape,
+			// not their broad-phase AABB, decides whether the NPC can pass.
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
+				other->v.solid == SOLID_BSP)
 				continue;
 
 			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
@@ -831,16 +835,20 @@ namespace
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
-		bool wasGrounded, Vector &result, bool &isGrounded)
+		bool wasGrounded, Vector &result, bool &isGrounded, bool &blockedByWorld)
 	{
 		const Vector candidate = from + offset;
 		result = candidate;
 		isGrounded = false;
+		blockedByWorld = false;
 
 		TraceResult move;
 		TraceNPCMove(self, from, candidate, move);
 		if (move.fStartSolid || move.fAllSolid)
+		{
+			blockedByWorld = FNullEnt(move.pHit);
 			return false;
+		}
 
 		if (move.flFraction < 1.0f)
 		{
@@ -855,7 +863,10 @@ namespace
 
 			Vector slid;
 			if (!TrySlideAlongSurface(self, from, offset, move, slid))
+			{
+				blockedByWorld = FNullEnt(move.pHit);
 				return false;
+			}
 			result = slid;
 		}
 		else
