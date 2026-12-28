@@ -242,10 +242,7 @@ namespace
 	{
 		struct GapFill { int x, z; unsigned short floor; };
 		std::vector<GapFill> fills;
-		const int directions[8][2] = {
-			{ 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 },
-			{ -1, 0 }, { 0, -1 }, { -1, -1 }, { -1, 1 }
-		};
+		const int directions[4][2] = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } };
 
 		for (int z = 0; z < heightfield.height; z++)
 		{
@@ -260,48 +257,57 @@ namespace
 					{
 						const int ax = x + directions[d][0] * a;
 						const int az = z + directions[d][1] * a;
-					if (ax < 0 || az < 0 || ax >= heightfield.width || az >= heightfield.height)
-						break;
-					const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
-					for (int b = 1; b <= 3 && a + b <= 4; b++)
-					{
-						const int bx = x - directions[d][0] * b;
-						const int bz = z - directions[d][1] * b;
-					if (bx < 0 || bz < 0 || bx >= heightfield.width || bz >= heightfield.height)
-						break;
-					const rcSpan *right = heightfield.spans[bx + bz * heightfield.width];
-					for (const rcSpan *ls = left; ls; ls = ls->next)
-					{
-						if (ls->area == RC_NULL_AREA) continue;
-						for (const rcSpan *rs = right; rs; rs = rs->next)
+						if (ax < 0 || az < 0 || ax >= heightfield.width || az >= heightfield.height)
+							break;
+
+						const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
+						for (int b = 1; b <= 3 && a + b <= 4; b++)
 						{
-							if (rs->area == RC_NULL_AREA) continue;
-							const int difference = abs((int)ls->smax - (int)rs->smax);
-						if (difference > 2) continue;
-						if (difference < bestDifference || (difference == bestDifference && a + b < bestDistance))
-							bestDifference = difference, bestDistance = a + b,
-							bestFloor = ((int)ls->smax + (int)rs->smax + 1) / 2;
+							const int bx = x - directions[d][0] * b;
+							const int bz = z - directions[d][1] * b;
+							if (bx < 0 || bz < 0 || bx >= heightfield.width || bz >= heightfield.height)
+								break;
+
+							const rcSpan *right = heightfield.spans[bx + bz * heightfield.width];
+							for (const rcSpan *ls = left; ls; ls = ls->next)
+							{
+								if (ls->area == RC_NULL_AREA) continue;
+								for (const rcSpan *rs = right; rs; rs = rs->next)
+								{
+									if (rs->area == RC_NULL_AREA) continue;
+									const int difference = abs((int)ls->smax - (int)rs->smax);
+									if (difference > 2) continue;
+									if (difference < bestDifference || (difference == bestDifference && a + b < bestDistance))
+									{
+										bestDifference = difference;
+										bestDistance = a + b;
+										bestFloor = ((int)ls->smax + (int)rs->smax + 1) / 2;
+									}
+								}
+							}
 						}
 					}
 				}
-			}
-				if (bestFloor >= 0)
+
+				if (bestFloor < 0)
+					continue;
+
+				// A lower walkable floor may exist below a bridge. Only skip the
+				// fill when this column already has support at the inferred deck height.
+				bool alreadySupported = false;
+				for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
 				{
-					bool alreadySupported = false;
-					for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+					if (span->area != RC_NULL_AREA && abs((int)span->smax - bestFloor) <= 2)
 					{
-						if (span->area != RC_NULL_AREA && abs((int)span->smax - bestFloor) <= 2)
-						{
-							alreadySupported = true;
-							break;
-						}
+						alreadySupported = true;
+						break;
 					}
-					if (!alreadySupported)
-					{
-						const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
-						GapFill fill = { x, z, top };
-						fills.push_back(fill);
-					}
+				}
+				if (!alreadySupported)
+				{
+					const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
+					GapFill fill = { x, z, top };
+					fills.push_back(fill);
 				}
 			}
 		}
