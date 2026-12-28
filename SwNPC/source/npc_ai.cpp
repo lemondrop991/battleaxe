@@ -1041,17 +1041,8 @@ void NPC::CheckStuck(float oldSpeed)
 	if (oldSpeed < 10.0f || pev->speed < 10.0f || moveDistance > 2.0f)
 		return;
 
-	MakeVectors(pev->angles);
-	TraceResult tr;
-	const Vector dest = pev->origin + Vector(0, 0, 36);
-	const Vector src = pev->origin + gpGlobals->v_forward * 36;
-	TraceHull(dest, src, dont_ignore_monsters, head_hull, m_iEntity, &tr);
-	if (tr.flFraction > 0.0f && tr.flFraction != 1.0f && FNullEnt(tr.pHit))
-	{
-		const float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 36;
-		if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) <= 36)
-			m_worldClipVerticalVelocity = (270.0f * pev->gravity) + 36.0f;
-	}
+	// World walls are intentionally non-blocking for NPC movement. Do not
+	// turn a wall hit into an automatic jump; entity obstacles trigger repathing.
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
 	m_navMeshMove = false;
