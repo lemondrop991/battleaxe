@@ -1230,6 +1230,7 @@ namespace
 				MakeDirectLineKey(a, b, forward, dirX, dirZ);
 				const float t0 = a[0] * dirX + a[2] * dirZ;
 				const float t1 = b[0] * dirX + b[2] * dirZ;
+				const float startY = a[1], endY = b[1];
 				std::sort(edgeSplits.begin(), edgeSplits.end(),
 					[forward](const DirectSplitPoint &left, const DirectSplitPoint &right)
 					{ return forward ? left.t < right.t : left.t > right.t; });
@@ -1247,7 +1248,7 @@ namespace
 
 					const int vertex = static_cast<int>(vertices.size() / 3);
 					vertices.push_back(split.x);
-					vertices.push_back(a[1] + (b[1] - a[1]) * fraction);
+					vertices.push_back(startY + (endY - startY) * fraction);
 					vertices.push_back(split.z);
 					boundary.push_back(vertex);
 					previousT = split.t;
