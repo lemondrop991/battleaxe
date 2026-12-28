@@ -2377,9 +2377,8 @@ namespace swnav
 			for (int axis = 0; axis < 3; axis++)
 				sourceEdge[axis] = (sourceVA[axis] + sourceVB[axis]) * 0.5f;
 
-			// Find the reciprocal neighbour edge. Internal links should always
-			// have one; the nearest edge is a safe visualization fallback for
-			// partial/external links.
+			// Internal ground-polygon links must have an exact reciprocal edge.
+			// Do not draw a guessed nearest-edge line for malformed/asymmetric links.
 			unsigned char targetEdgeIndex = 0xff;
 			for (unsigned int reverseIndex = targetPoly->firstLink;
 				reverseIndex != DT_NULL_LINK && reverseIndex < targetTile->header->maxLinkCount;
@@ -2391,26 +2390,7 @@ namespace swnav
 					break;
 				}
 			}
-
 			if (targetEdgeIndex == 0xff || targetEdgeIndex >= targetPoly->vertCount)
-			{
-				float bestDistance = FLT_MAX;
-				for (int edge = 0; edge < targetPoly->vertCount; edge++)
-				{
-					const float *a = &targetTile->verts[targetPoly->verts[edge] * 3];
-					const float *b = &targetTile->verts[targetPoly->verts[(edge + 1) % targetPoly->vertCount] * 3];
-					const float mx = (a[0] + b[0]) * 0.5f - sourceEdge[0];
-					const float my = (a[1] + b[1]) * 0.5f - sourceEdge[1];
-					const float mz = (a[2] + b[2]) * 0.5f - sourceEdge[2];
-					const float distance = mx * mx + my * my + mz * mz;
-					if (distance < bestDistance)
-					{
-						bestDistance = distance;
-						targetEdgeIndex = static_cast<unsigned char>(edge);
-					}
-				}
-			}
-			if (targetEdgeIndex >= targetPoly->vertCount)
 				continue;
 
 			const int targetA = targetPoly->verts[targetEdgeIndex];
