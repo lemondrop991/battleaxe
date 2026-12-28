@@ -286,9 +286,9 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	if (!forceBuild && g_navMesh.Load(navPath, settings))
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (cell %.2f, grid budget %d, stand/crouch clearance %.2f/%.2f)",
+		LogToFile("[NavMesh] Loaded %s: %d polygons (cell %.2f, grid budget %d, origin overhang %.1f, stand/crouch clearance %.2f/%.2f)",
 			navPath, g_navMesh.PolyCount(), settings.cellSize, settings.maxGridCells,
-			settings.standClearance, settings.crouchClearance);
+			settings.edgeSupportOverhang, settings.standClearance, settings.crouchClearance);
 		return;
 	}
 
@@ -316,9 +316,9 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	const int removed = g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath, settings))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (cell %.2f, slope %.1f, stand/crouch clearance %.2f/%.2f)",
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (cell %.2f, slope %.1f, origin overhang %.1f, stand/crouch clearance %.2f/%.2f)",
 			navPath, g_navMesh.PolyCount(), removed, settings.cellSize, settings.maxSlope,
-			settings.standClearance, settings.crouchClearance);
+			settings.edgeSupportOverhang, settings.standClearance, settings.crouchClearance);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
