@@ -1172,6 +1172,8 @@ namespace
 			for (size_t edgeIndex = 0; edgeIndex < group.edges.size(); edgeIndex++)
 			{
 				const DirectLineRef &edge = group.edges[edgeIndex];
+				const float *edgeStart = &vertices[polygons[edge.poly].verts[edge.edge] * 3];
+				const float edgeOffset = -group.dirZ * edgeStart[0] + group.dirX * edgeStart[2];
 				const float low = fminf(edge.t0, edge.t1) + 0.0625f;
 				const float high = fmaxf(edge.t0, edge.t1) - 0.0625f;
 				if (high <= low)
@@ -1183,6 +1185,9 @@ namespace
 				for (; point != group.points.end() && point->t < high; ++point)
 				{
 					if (point->poly == edge.poly || point->forward == edge.forward)
+						continue;
+					const float pointOffset = -group.dirZ * point->x + group.dirX * point->z;
+					if (fabsf(pointOffset - edgeOffset) > 0.0625f)
 						continue;
 
 					const float fraction = (point->t - edge.t0) / (edge.t1 - edge.t0);
