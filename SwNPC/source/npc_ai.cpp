@@ -725,8 +725,8 @@ namespace
 
 		const float startZ = candidate.z + self->v.maxs.z + 2.0f;
 		const float endZ = candidate.z + self->v.mins.z - maxDrop;
-		float bestOriginZ = -1.0e30f;
-		bool foundSupport = false;
+		float floorHeights[5];
+		int supportCount = 0;
 
 		for (int sample = 0; sample < 5; sample++)
 		{
@@ -744,18 +744,24 @@ namespace
 			if (rise > stepHeight + 0.5f || rise < -maxDrop)
 				continue;
 
-			if (!foundSupport || floorOriginZ > bestOriginZ)
+			int insert = supportCount;
+			while (insert > 0 && floorHeights[insert - 1] > floorOriginZ)
 			{
-				bestOriginZ = floorOriginZ;
-				foundSupport = true;
+				floorHeights[insert] = floorHeights[insert - 1];
+				insert--;
 			}
+			floorHeights[insert] = floorOriginZ;
+			supportCount++;
 		}
 
-		if (!foundSupport)
+		if (supportCount <= 0)
 			return false;
 
+		// Use the lower median. When the footprint is transitioning off a
+		// raised brush, one trailing corner can still see its top while most
+		// of the NPC is already supported by the lower plank/ramp.
 		supported = candidate;
-		supported.z = bestOriginZ;
+		supported.z = floorHeights[(supportCount - 1) / 2];
 		return true;
 	}
 
@@ -776,8 +782,8 @@ namespace
 		};
 
 		const float candidateFootZ = candidate.z + self->v.mins.z;
-		float bestFloorZ = -1.0e30f;
-		bool foundFloor = false;
+		float floorHeights[5];
+		int floorCount = 0;
 		for (int sample = 0; sample < 5; sample++)
 		{
 			const swnav::Point foot = { sampleX[sample], sampleY[sample], candidateFootZ };
@@ -789,18 +795,23 @@ namespace
 			if (rise > maxRise || rise < -maxDrop)
 				continue;
 
-			if (!foundFloor || floor.z > bestFloorZ)
+			int insert = floorCount;
+			while (insert > 0 && floorHeights[insert - 1] > floor.z)
 			{
-				bestFloorZ = floor.z;
-				foundFloor = true;
+				floorHeights[insert] = floorHeights[insert - 1];
+				insert--;
 			}
+			floorHeights[insert] = floor.z;
+			floorCount++;
 		}
 
-		if (!foundFloor)
+		if (floorCount <= 0)
 			return false;
 
+		// Match physical support selection so a single sample on a raised
+		// brush cannot keep the entire NPC suspended above the lower surface.
 		supported = candidate;
-		supported.z = bestFloorZ - self->v.mins.z;
+		supported.z = floorHeights[(floorCount - 1) / 2] - self->v.mins.z;
 		return true;
 	}
 
@@ -870,7 +881,6 @@ namespace
 		const Vector &candidate, Vector &stepped)
 	{
 		const float maxStep = 17.0f;
-		const float topTolerance = 2.0f;
 		const float previousFoot = previous.z + self->v.mins.z;
 		const Vector candidateMins = candidate + self->v.mins;
 		const Vector candidateMaxs = candidate + self->v.maxs;
@@ -887,16 +897,14 @@ namespace
 
 			const float brushTop = other->v.absmax.z;
 			const float rise = brushTop - previousFoot;
-			const bool alreadyOnTop = fabsf(rise) <= topTolerance &&
-				candidate.x >= other->v.absmin.x && candidate.x <= other->v.absmax.x &&
-				candidate.y >= other->v.absmin.y && candidate.y <= other->v.absmax.y;
-			if (!alreadyOnTop && (rise <= 0.1f || rise > maxStep))
+			// This helper is for stepping UP from below only. Once the NPC is
+			// on a brush, floor support samples determine when it can descend.
+			if (rise <= 0.1f || rise > maxStep)
 				continue;
 
 			Vector tryOrigin = candidate;
 			tryOrigin.z = brushTop - self->v.mins.z + 0.5f;
 
-			if (!alreadyOnTop)
 			{
 				const float width = other->v.absmax.x - other->v.absmin.x;
 				const float depth = other->v.absmax.y - other->v.absmin.y;
