@@ -711,6 +711,16 @@ namespace
 		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
 	}
 
+	// Same BSP hull sweep, but ignore players/monsters when merely deciding
+	// whether a route is clear. Real movement still collides with them.
+	void TraceNPCWorldHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
+	{
+		const float start[3] = { from.x, from.y, from.z };
+		const float end[3] = { to.x, to.y, to.z };
+		tr.pHit = null;
+		g_engfuncs.pfnTraceMonsterHull(self, start, end, ignore_monsters, self, &tr);
+	}
+
 	bool IsWalkableSurface(const TraceResult &tr)
 	{
 		if (tr.vecPlaneNormal.z <= 0.5f)
@@ -1134,21 +1144,21 @@ bool NPC::IsDirectPathClear(Vector destination)
 	for (int i = 0; i < steps; i++)
 	{
 		Vector next = position + step;
-		TraceNPCMove(m_iEntity, position, next, tr);
+		TraceNPCWorldHull(m_iEntity, position, next, tr);
 
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 		{
 			// Blocked at this height: try again from one step higher.
 			const Vector raised = position + Vector(0.0f, 0.0f, stepHeight);
 			next = raised + step;
-			TraceNPCMove(m_iEntity, raised, next, tr);
+			TraceNPCWorldHull(m_iEntity, raised, next, tr);
 			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 				return false;
 		}
 
 		// Settle onto the floor; nothing within reach means a ledge or a pit.
 		const Vector below = Vector(next.x, next.y, position.z - maxDrop);
-		TraceNPCMove(m_iEntity, next, below, tr);
+		TraceNPCWorldHull(m_iEntity, next, below, tr);
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || !IsWalkableSurface(tr))
 			return false;
 
