@@ -875,16 +875,20 @@ namespace
 		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
 			return false;
 
-		const float previousFoot = from.z + self->v.mins.z;
-		if (fabsf(previousFoot - brush->v.absmax.z) > 3.0f)
+		// Check the actual BSP surface under the NPC instead of absmax.z.
+		// Brush entities may be rotated or sloped, so their broad AABB top is
+		// not necessarily the support surface where the NPC is standing.
+		TraceResult support;
+		TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 2.0f),
+			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
+		if (support.fStartSolid || support.fAllSolid || support.flFraction >= 1.0f ||
+			support.pHit != brush || support.vecPlaneNormal.z <= 0.5f)
 			return false;
 
-		const bool wasOnTop = from.x >= brush->v.absmin.x && from.x <= brush->v.absmax.x &&
-			from.y >= brush->v.absmin.y && from.y <= brush->v.absmax.y;
 		const bool movingOutside = candidate.x < brush->v.absmin.x ||
 			candidate.x > brush->v.absmax.x || candidate.y < brush->v.absmin.y ||
 			candidate.y > brush->v.absmax.y;
-		return wasOnTop && movingOutside;
+		return movingOutside;
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
