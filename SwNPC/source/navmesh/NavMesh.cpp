@@ -219,6 +219,7 @@ namespace
 
 			std::string key, value, className, model;
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
+			int spawnFlags = 0;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
 				if (key == "classname")
@@ -227,10 +228,19 @@ namespace
 					model = value;
 				else if (key == "origin")
 					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+				else if (key == "spawnflags")
+					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
 
-			if (model.size() > 1 && model[0] == '*' &&
-				(className == "func_wall" || className == "func_wall_toggle" || className == "func_button"))
+			// Ordinary breakables can disappear after taking damage, so leave
+			// them out of the static mesh. Trigger-only breakables cannot be
+			// shot or touched apart, and must remain solid navigation geometry.
+			const bool triggerOnlyBreakable =
+				className == "func_breakable" && (spawnFlags & 1) != 0;
+			const bool staticBrush =
+				className == "func_wall" || className == "func_wall_toggle" ||
+				className == "func_button" || triggerOnlyBreakable;
+			if (model.size() > 1 && model[0] == '*' && staticBrush)
 				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out);
 		}
 	}
@@ -468,6 +478,184 @@ namespace
 		}
 	}
 
+	// A null-area span in a neighbouring column is a wall only when its
+	// solid volume rises above this walkable floor. A lower floor below the
+	// ledge does not count, so narrow platforms retain their full overhang.
+	bool HasBlockingWallSpan(const rcHeightfield &solid, int x, int z,
+		int floor, int walkableHeight)
+	{
+		if (x < 0 || z < 0 || x >= solid.width || z >= solid.height)
+			return false;
+
+		for (const rcSpan *span = solid.spans[x + z * solid.width]; span; span = span->next)
+		{
+			if (span->area == RC_NULL_AREA &&
+				static_cast<int>(span->smax) > floor &&
+				static_cast<int>(span->smin) < floor + walkableHeight)
+				return true;
+		}
+
+		return false;
+	}
+
+	// Computes distance only from actual vertical blockers, not from every
+	// boundary of the walkable area. Recast's normal distance field treats a
+	// ledge and a wall identically; that erodes narrow walkways unnecessarily.
+	void BuildWallDistanceField(const rcHeightfield &solid, const rcCompactHeightfield &compact,
+		std::vector<unsigned short> &distance)
+	{
+		const int width = compact.width;
+		const int height = compact.height;
+		distance.assign(compact.spanCount, 0xffff);
+
+		// Seed spans whose side faces a solid wall intersecting the NPC's
+		// vertical footprint. Distance 1 represents half a raster cell.
+		for (int z = 0; z < height; z++)
+		{
+			for (int x = 0; x < width; x++)
+			{
+				const rcCompactCell &cell = compact.cells[x + z * width];
+				for (int i = static_cast<int>(cell.index), last = i + static_cast<int>(cell.count); i < last; i++)
+				{
+					const unsigned char area = compact.areas[i];
+					if (area == RC_NULL_AREA)
+						continue;
+
+					const int floor = compact.spans[i].y;
+					const int bodyHeight = static_cast<int>(ceilf(
+						(area == AREA_CROUCH ? CROUCH_HEIGHT : STAND_HEIGHT) / CELL_HEIGHT));
+					for (int dir = 0; dir < 4; dir++)
+					{
+						const int nx = x + rcGetDirOffsetX(dir);
+						const int nz = z + rcGetDirOffsetY(dir);
+						if (HasBlockingWallSpan(solid, nx, nz, floor, bodyHeight))
+						{
+							distance[i] = 1;
+							break;
+						}
+					}
+			}
+		}
+		}
+
+		// Chamfer distance transform over walkable span connections. Keep
+		// standing and crouching regions separate because their hull heights
+		// differ. Cardinal steps cost 2; diagonals cost 3, matching Recast.
+		for (int z = 0; z < height; z++)
+		{
+			for (int x = 0; x < width; x++)
+			{
+				const rcCompactCell &cell = compact.cells[x + z * width];
+				for (int i = static_cast<int>(cell.index), last = i + static_cast<int>(cell.count); i < last; i++)
+				{
+					const unsigned char area = compact.areas[i];
+					if (area == RC_NULL_AREA)
+						continue;
+					const rcCompactSpan &span = compact.spans[i];
+
+					if (rcGetCon(span, 0) != RC_NOT_CONNECTED)
+					{
+						const int ax = x + rcGetDirOffsetX(0);
+						const int az = z + rcGetDirOffsetY(0);
+						const int ai = static_cast<int>(compact.cells[ax + az * width].index) + rcGetCon(span, 0);
+						if (compact.areas[ai] == area && distance[ai] != 0xffff &&
+							distance[ai] + 2 < distance[i])
+							distance[i] = static_cast<unsigned short>(distance[ai] + 2);
+
+						const rcCompactSpan &adjacent = compact.spans[ai];
+						if (compact.areas[ai] == area && rcGetCon(adjacent, 3) != RC_NOT_CONNECTED)
+						{
+							const int bx = ax + rcGetDirOffsetX(3);
+							const int bz = az + rcGetDirOffsetY(3);
+							const int bi = static_cast<int>(compact.cells[bx + bz * width].index) + rcGetCon(adjacent, 3);
+							if (compact.areas[bi] == area && distance[bi] != 0xffff &&
+								distance[bi] + 3 < distance[i])
+								distance[i] = static_cast<unsigned short>(distance[bi] + 3);
+						}
+					}
+
+					if (rcGetCon(span, 3) != RC_NOT_CONNECTED)
+					{
+						const int ax = x + rcGetDirOffsetX(3);
+						const int az = z + rcGetDirOffsetY(3);
+						const int ai = static_cast<int>(compact.cells[ax + az * width].index) + rcGetCon(span, 3);
+						if (compact.areas[ai] == area && distance[ai] != 0xffff &&
+							distance[ai] + 2 < distance[i])
+							distance[i] = static_cast<unsigned short>(distance[ai] + 2);
+
+						const rcCompactSpan &adjacent = compact.spans[ai];
+						if (compact.areas[ai] == area && rcGetCon(adjacent, 2) != RC_NOT_CONNECTED)
+						{
+							const int bx = ax + rcGetDirOffsetX(2);
+							const int bz = az + rcGetDirOffsetY(2);
+							const int bi = static_cast<int>(compact.cells[bx + bz * width].index) + rcGetCon(adjacent, 2);
+							if (compact.areas[bi] == area && distance[bi] != 0xffff &&
+								distance[bi] + 3 < distance[i])
+								distance[i] = static_cast<unsigned short>(distance[bi] + 3);
+						}
+					}
+				}
+			}
+		}
+
+		for (int z = height - 1; z >= 0; z--)
+		{
+			for (int x = width - 1; x >= 0; x--)
+			{
+				const rcCompactCell &cell = compact.cells[x + z * width];
+				for (int i = static_cast<int>(cell.index), last = i + static_cast<int>(cell.count); i < last; i++)
+				{
+					const unsigned char area = compact.areas[i];
+					if (area == RC_NULL_AREA)
+						continue;
+					const rcCompactSpan &span = compact.spans[i];
+
+					if (rcGetCon(span, 2) != RC_NOT_CONNECTED)
+					{
+						const int ax = x + rcGetDirOffsetX(2);
+						const int az = z + rcGetDirOffsetY(2);
+						const int ai = static_cast<int>(compact.cells[ax + az * width].index) + rcGetCon(span, 2);
+						if (compact.areas[ai] == area && distance[ai] != 0xffff &&
+							distance[ai] + 2 < distance[i])
+							distance[i] = static_cast<unsigned short>(distance[ai] + 2);
+
+						const rcCompactSpan &adjacent = compact.spans[ai];
+						if (compact.areas[ai] == area && rcGetCon(adjacent, 1) != RC_NOT_CONNECTED)
+						{
+							const int bx = ax + rcGetDirOffsetX(1);
+							const int bz = az + rcGetDirOffsetY(1);
+							const int bi = static_cast<int>(compact.cells[bx + bz * width].index) + rcGetCon(adjacent, 1);
+							if (compact.areas[bi] == area && distance[bi] != 0xffff &&
+								distance[bi] + 3 < distance[i])
+								distance[i] = static_cast<unsigned short>(distance[bi] + 3);
+						}
+					}
+
+					if (rcGetCon(span, 1) != RC_NOT_CONNECTED)
+					{
+						const int ax = x + rcGetDirOffsetX(1);
+						const int az = z + rcGetDirOffsetY(1);
+						const int ai = static_cast<int>(compact.cells[ax + az * width].index) + rcGetCon(span, 1);
+						if (compact.areas[ai] == area && distance[ai] != 0xffff &&
+							distance[ai] + 2 < distance[i])
+							distance[i] = static_cast<unsigned short>(distance[ai] + 2);
+
+						const rcCompactSpan &adjacent = compact.spans[ai];
+						if (compact.areas[ai] == area && rcGetCon(adjacent, 0) != RC_NOT_CONNECTED)
+						{
+							const int bx = ax + rcGetDirOffsetX(0);
+							const int bz = az + rcGetDirOffsetY(0);
+							const int bi = static_cast<int>(compact.cells[bx + bz * width].index) + rcGetCon(adjacent, 0);
+							if (compact.areas[bi] == area && distance[bi] != 0xffff &&
+								distance[bi] + 3 < distance[i])
+								distance[i] = static_cast<unsigned short>(distance[bi] + 3);
+						}
+					}
+				}
+			}
+		}
+	}
+
 	bool Fail(char *error, int errorSize, const char *text)
 	{
 		if (error != 0 && errorSize > 0)
@@ -639,13 +827,27 @@ namespace swnav
 		rcCalcBounds(verts, numVerts, bmin, bmax);
 		bmax[1] += STAND_HEIGHT;
 
-		// Coarser cells on very large maps keep memory and build time bounded.
-		float cellSize = 8.0f;
+		// Smaller world-unit clearances need finer raster cells; otherwise a
+		// 1-unit setting rounds up to a whole 8-unit border row. Keep the
+		// heightfield bounded on large maps by falling back progressively.
+		float smallestClearance = 0.0f;
+		if (standClearance > 0.0f && crouchClearance > 0.0f)
+			smallestClearance = standClearance < crouchClearance ? standClearance : crouchClearance;
+		else if (standClearance > 0.0f)
+			smallestClearance = standClearance;
+		else if (crouchClearance > 0.0f)
+			smallestClearance = crouchClearance;
+
+		float cellSize = smallestClearance > 0.0f ?
+			max(1.0f, min(8.0f, smallestClearance * 2.0f)) : 8.0f;
 		int width = 0, height = 0;
 		rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
-		if (static_cast<double>(width) * height > 2000000.0)
+		const float fallbackCells[] = { 2.0f, 4.0f, 6.0f, 8.0f, 12.0f };
+		for (int i = 0; static_cast<double>(width) * height > 2000000.0 && i < 5; i++)
 		{
-			cellSize = 12.0f;
+			if (fallbackCells[i] <= cellSize)
+				continue;
+			cellSize = fallbackCells[i];
 			rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
 		}
 
@@ -683,20 +885,29 @@ namespace swnav
 				data.compact->areas[i] = data.compact->spans[i].h * CELL_HEIGHT < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
 		}
 
-		// Keep the wider standing clearance without eroding away narrow
-		// passages that are valid when crouching.
+		// Keep Recast's ordinary distance field for region partitioning.
+		// Extra clearance is handled by a separate wall-only field below.
 		if (!rcBuildDistanceField(&context, *data.compact))
 			return Fail(error, errorSize, "distance field failed");
 
-		for (int i = 0; i < data.compact->spanCount; i++)
+		if (standClearance > 0.0f || crouchClearance > 0.0f)
 		{
-			const unsigned char area = data.compact->areas[i];
-			if (area == RC_NULL_AREA)
-				continue;
+			std::vector<unsigned short> wallDistance;
+			BuildWallDistanceField(*data.solid, *data.compact, wallDistance);
 
-			const int radius = area == AREA_CROUCH ? crouchRadius : standRadius;
-			if (radius > 0 && data.compact->dist[i] < radius * 2)
-				data.compact->areas[i] = RC_NULL_AREA;
+			for (int i = 0; i < data.compact->spanCount; i++)
+			{
+				const unsigned char area = data.compact->areas[i];
+				if (area == RC_NULL_AREA || wallDistance[i] == 0xffff)
+					continue;
+
+				const float clearance = area == AREA_CROUCH ? crouchClearance : standClearance;
+				// The chamfer value is in half-cell units. The seed is one half
+				// cell from the wall; comparing in world units preserves decimals.
+				const float wallDistanceUnits = wallDistance[i] * 0.5f * cellSize;
+				if (wallDistanceUnits <= clearance + 0.001f)
+					data.compact->areas[i] = RC_NULL_AREA;
+			}
 		}
 
 		const int maxEdge = static_cast<int>(256.0f / cellSize);
