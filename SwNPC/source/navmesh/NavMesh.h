@@ -86,6 +86,11 @@ namespace swnav
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
 
+		// Finds the active polygon under a world-space point and reports its
+		// linked neighbours as short segments crossing each shared edge.
+		typedef void (*PolygonLinkVisitor)(const Point &a, const Point &b);
+		bool VisitPolygonLinks(const Point &position, Point &surfacePoint, PolygonLinkVisitor visit) const;
+
 	private:
 		NavMesh(const NavMesh &);
 		NavMesh &operator=(const NavMesh &);
