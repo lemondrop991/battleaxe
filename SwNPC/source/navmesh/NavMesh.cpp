@@ -265,45 +265,13 @@ namespace
 		return false;
 	}
 
-	// Estimate the outward normal of a straight raster edge. One exposed
-	// neighbour gives a cardinal normal; two adjacent exposed neighbours give
-	// a diagonal normal for rotated edges. The tangent check rejects isolated
-	// corners while retaining continuous, slightly rotated plank edges.
-	bool GetStraightBoundaryNormal(const rcHeightfield &heightfield, int x, int z, int floor,
-		float &normalX, float &normalZ)
+	// A span is on an exposed edge when the adjacent cell has no walkable
+	// floor at this height in the selected cardinal direction.
+	bool IsExposedBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
+		int outwardX, int outwardZ)
 	{
-		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-		int missing = 0;
-		int sumX = 0, sumZ = 0;
-
-		for (int d = 0; d < 4; d++)
-		{
-			if (!HasWalkableSpanAtHeight(heightfield, x + offsets[d][0],
-				z + offsets[d][1], floor))
-			{
-				missing++;
-				sumX += offsets[d][0];
-				sumZ += offsets[d][1];
-			}
-		}
-
-		if (missing < 1 || missing > 2 || (sumX == 0 && sumZ == 0))
-			return false;
-
-		const float length = sqrtf(static_cast<float>(sumX * sumX + sumZ * sumZ));
-		normalX = sumX / length;
-		normalZ = sumZ / length;
-
-		// A real edge continues along its tangent on both sides. This excludes
-		// end-cap and outside-corner cells from generating diagonal shortcuts.
-		const int tangentX = static_cast<int>(normalZ > 0.25f ? -1 : (normalZ < -0.25f ? 1 : 0));
-		const int tangentZ = static_cast<int>(normalX > 0.25f ? 1 : (normalX < -0.25f ? -1 : 0));
-		if ((tangentX == 0 && tangentZ == 0) ||
-			!HasWalkableSpanAtHeight(heightfield, x + tangentX, z + tangentZ, floor) ||
-			!HasWalkableSpanAtHeight(heightfield, x - tangentX, z - tangentZ, floor))
-			return false;
-
-		return true;
+		return HasWalkableSpanAtHeight(heightfield, x, z, floor) &&
+			!HasWalkableSpanAtHeight(heightfield, x + outwardX, z + outwardZ, floor);
 	}
 
 	// Stage a synthetic floor cell only when there is no walkable floor there
@@ -341,28 +309,17 @@ namespace
 		return true;
 	}
 
-	// Only expand a sustained, narrow strip. A broad platform edge is not a
-	// useful origin-overhang contour, and tiny raster fragments should not be
-	// promoted into walkable ledges.
-	const float MIN_SUPPORT_EDGE_LENGTH = 24.0f;
-	const float MAX_NARROW_SUPPORT_WIDTH = 32.0f;
+	// Only support narrow, continuous ledges. Long ordinary platform edges
+	// are excluded by requiring a nearby opposing edge; tiny raster fragments
+	// are excluded by requiring a minimum continuous edge length.
+	const float MIN_SUPPORT_EDGE_LENGTH = 32.0f;
+	const float MAX_NARROW_SUPPORT_WIDTH = 24.0f;
 
-	bool GetBoundaryTangent(float normalX, float normalZ, int &tangentX, int &tangentZ)
+	bool HasLongExposedEdge(const rcHeightfield &heightfield, int x, int z, int floor,
+		int outwardX, int outwardZ, float cellSize)
 	{
-		tangentX = static_cast<int>(normalZ > 0.25f ? -1 : (normalZ < -0.25f ? 1 : 0));
-		tangentZ = static_cast<int>(normalX > 0.25f ? 1 : (normalX < -0.25f ? -1 : 0));
-		return tangentX != 0 || tangentZ != 0;
-	}
-
-	// Ignore endpoints and short raster noise. The boundary must continue in
-	// the same direction for at least MIN_SUPPORT_EDGE_LENGTH world units.
-	bool HasLongStraightBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
-		float normalX, float normalZ, float cellSize)
-	{
-		int tangentX = 0, tangentZ = 0;
-		if (!GetBoundaryTangent(normalX, normalZ, tangentX, tangentZ))
-			return false;
-
+		const int tangentX = -outwardZ;
+		const int tangentZ = outwardX;
 		int requiredCells = static_cast<int>(ceilf(MIN_SUPPORT_EDGE_LENGTH / cellSize));
 		if (requiredCells < 2)
 			requiredCells = 2;
@@ -374,10 +331,7 @@ namespace
 			{
 				const int sampleX = x + tangentX * step * direction;
 				const int sampleZ = z + tangentZ * step * direction;
-				float sampleNormalX = 0.0f, sampleNormalZ = 0.0f;
-				if (!GetStraightBoundaryNormal(heightfield, sampleX, sampleZ, floor,
-					sampleNormalX, sampleNormalZ) ||
-					sampleNormalX * normalX + sampleNormalZ * normalZ < 0.75f)
+				if (!IsExposedBoundary(heightfield, sampleX, sampleZ, floor, outwardX, outwardZ))
 					break;
 				runCells++;
 			}
@@ -385,47 +339,29 @@ namespace
 		return runCells >= requiredCells;
 	}
 
-	// A qualifying ledge is a narrow walkable strip with an opposing, roughly
-	// parallel boundary nearby. Wide floor/platform perimeters have no matching
-	// edge within the NPC's full 32-unit footprint and are left untouched.
-	bool HasOpposingBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
-		float normalX, float normalZ, float cellSize)
+	// Walk inward across contiguous floor cells. The opposite side must also
+	// be an exposed edge at the same floor height, within the narrow-strip
+	// width limit. This rejects broad platforms and unrelated nearby geometry.
+	bool HasOpposingExposedEdge(const rcHeightfield &heightfield, int x, int z, int floor,
+		int outwardX, int outwardZ, float cellSize)
 	{
-		int tangentX = 0, tangentZ = 0;
-		if (!GetBoundaryTangent(normalX, normalZ, tangentX, tangentZ))
-			return false;
-
 		const int maxSteps = static_cast<int>(ceilf(MAX_NARROW_SUPPORT_WIDTH / cellSize));
 		for (int step = 1; step <= maxSteps; step++)
 		{
-			const int inwardX = static_cast<int>(roundf(-normalX * step));
-			const int inwardZ = static_cast<int>(roundf(-normalZ * step));
-			for (int lateral = -1; lateral <= 1; lateral++)
-			{
-				const int sampleX = x + inwardX + tangentX * lateral;
-				const int sampleZ = z + inwardZ + tangentZ * lateral;
-				if (sampleX == x && sampleZ == z)
-					continue;
+			const int sampleX = x - outwardX * step;
+			const int sampleZ = z - outwardZ * step;
+			if (!HasWalkableSpanAtHeight(heightfield, sampleX, sampleZ, floor))
+				return false;
 
-				const int dx = sampleX - x;
-				const int dz = sampleZ - z;
-				const float separation = sqrtf(static_cast<float>(dx * dx + dz * dz)) * cellSize;
-				if (separation > MAX_NARROW_SUPPORT_WIDTH + 0.001f)
-					continue;
-
-				float otherNormalX = 0.0f, otherNormalZ = 0.0f;
-				if (GetStraightBoundaryNormal(heightfield, sampleX, sampleZ, floor,
-					otherNormalX, otherNormalZ) &&
-					otherNormalX * normalX + otherNormalZ * normalZ < -0.70f)
-					return true;
-			}
+			if (IsExposedBoundary(heightfield, sampleX, sampleZ, floor, -outwardX, -outwardZ))
+				return true;
 		}
 		return false;
 	}
 
-	// Create a one-cell-wide support contour outside qualifying narrow ledges.
-	// This keeps the added navmesh as a thin ribbon rather than dilating every
-	// walkable perimeter into a broad synthetic platform.
+	// Add a one-cell-wide ribbon outside only qualifying narrow ledges. The
+	// ribbon follows each exposed side independently; opposite sides of a
+	// narrow strip no longer cancel each other out.
 	void ExpandWalkableSupportEdges(rcContext *context, rcHeightfield &heightfield,
 		int walkableClimb, int walkableHeight, float cellSize, float overhang)
 	{
@@ -436,6 +372,7 @@ namespace
 		if (radius < 1)
 			return;
 
+		const int directions[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 		std::vector<GapFill> fills;
 		std::unordered_set<unsigned long long> uniqueCells;
 		for (int z = 0; z < heightfield.height; z++)
@@ -448,28 +385,23 @@ namespace
 						continue;
 
 					const int floor = span->smax;
-					float normalX = 0.0f, normalZ = 0.0f;
-					if (!GetStraightBoundaryNormal(heightfield, x, z, floor, normalX, normalZ) ||
-						!HasLongStraightBoundary(heightfield, x, z, floor, normalX, normalZ, cellSize) ||
-						!HasOpposingBoundary(heightfield, x, z, floor, normalX, normalZ, cellSize))
-						continue;
-
-					for (int dz = -radius; dz <= radius; dz++)
+					for (int dir = 0; dir < 4; dir++)
 					{
-						for (int dx = -radius; dx <= radius; dx++)
+						const int outwardX = directions[dir][0];
+						const int outwardZ = directions[dir][1];
+						if (!IsExposedBoundary(heightfield, x, z, floor, outwardX, outwardZ) ||
+							!HasLongExposedEdge(heightfield, x, z, floor, outwardX, outwardZ, cellSize) ||
+							!HasOpposingExposedEdge(heightfield, x, z, floor, outwardX, outwardZ, cellSize))
+							continue;
+
+						// Follow the outward normal only. A single raster column is
+						// added per distance step, so this remains a thin contour.
+						for (int step = 1; step <= radius; step++)
 						{
-							if (dx == 0 && dz == 0)
-								continue;
-
-							const float outwardCells = dx * normalX + dz * normalZ;
-							const float lateralCells = fabsf(dx * normalZ - dz * normalX);
-							if (outwardCells <= 0.0f ||
-								outwardCells * cellSize > overhang + 0.001f ||
-								lateralCells > 0.75f)
-								continue;
-
-							QueueGapFillCell(heightfield, x + dx, z + dz,
-								floor, walkableHeight, fills, &uniqueCells);
+							const int fillX = x + outwardX * step;
+							const int fillZ = z + outwardZ * step;
+							QueueGapFillCell(heightfield, fillX, fillZ, floor,
+								walkableHeight, fills, &uniqueCells);
 						}
 					}
 				}
