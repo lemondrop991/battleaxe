@@ -8,8 +8,8 @@
 
 namespace swstep
 {
-	// Match the navmesh's 17-unit climb allowance while staying just below
-	// GoldSrc's usual 18-unit step height.
+	// Keep the archived mover's small margin above GoldSrc's usual 18-unit
+	// step height; bridge and navmesh surfaces may be 20 units apart.
 	const float STEP_HEIGHT = 20.0f;
 	// How far onto the lip one step goes. Small, so that on stairs with short
 	// treads the probe does not reach the riser after next.
