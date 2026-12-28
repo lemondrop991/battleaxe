@@ -701,7 +701,7 @@ namespace swnav
 
 		const int maxEdge = static_cast<int>(256.0f / cellSize);
 		if (!rcBuildRegions(&context, *data.compact, 0, 16, 64) ||
-			!rcBuildContours(&context, *data.compact, 0.5f, maxEdge, *data.contours) ||
+			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
 			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
 			return Fail(error, errorSize, "navmesh generation failed");
@@ -872,6 +872,34 @@ namespace swnav
 			return false;
 
 		out = ToGold(randomPoint);
+		return true;
+	}
+
+	// Projects a floor-space point onto nearby walkable navmesh. Horizontal and
+	// vertical limits prevent snapping through walls or onto another storey.
+	bool NavMesh::ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const
+	{
+		if (!IsLoaded() || horizontalRange <= 0.0f || verticalRange <= 0.0f)
+			return false;
+
+		const float gold[3] = { position.x, position.y, position.z };
+		float recast[3], nearest[3], closest[3];
+		ToRecast(gold, recast);
+		const float extents[3] = { horizontalRange, verticalRange, horizontalRange };
+		const dtQueryFilter filter;
+		dtPolyRef ref = 0;
+		if (dtStatusFailed(m_query->findNearestPoly(recast, extents, &filter, &ref, nearest)) || !ref ||
+			dtStatusFailed(m_query->closestPointOnPoly(ref, recast, closest, 0)))
+			return false;
+
+		const Point projected = ToGold(closest);
+		const float dx = projected.x - position.x;
+		const float dy = projected.y - position.y;
+		if (dx * dx + dy * dy > horizontalRange * horizontalRange ||
+			fabsf(projected.z - position.z) > verticalRange)
+			return false;
+
+		out = projected;
 		return true;
 	}
 
