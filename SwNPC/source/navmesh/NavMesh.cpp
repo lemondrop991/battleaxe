@@ -1571,7 +1571,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 16;
+		const unsigned int version = 17;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -1604,7 +1604,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 16 &&
+			magic == 0x4D4E5753 && version == 17 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -2157,7 +2157,7 @@ namespace swnav
 			// polygon corners do not need six separate expensive engine traces.
 			for (int sampleIndex = 0; sampleIndex < 3; sampleIndex++)
 			{
-				const int vertex = sampleIndex * poly.vertCount / 3;
+				const int vertex = (sampleIndex * poly.vertCount + (poly.vertCount - 1) / 2) / 3;
 				const float *corner = &tile->verts[poly.verts[vertex] * 3];
 				const float sample[3] = {
 					centre[0] * 0.65f + corner[0] * 0.35f,
