@@ -670,6 +670,8 @@ void NPC::MoveAction(void)
 // against the world BSP. Other solid entities are still checked explicitly.
 namespace
 {
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, int traceFlags, TraceResult &tr);
+
 	bool NPCOverlapsSolidEntity(edict_t *self, const Vector &origin)
 	{
 		const Vector mins = origin + self->v.mins;
@@ -678,7 +680,11 @@ namespace
 		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
 			edict_t *other = INDEXENT(i);
-			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX)
+			// BSP brushes are checked with their real collision hull in the
+			// movement resolver. Their world-space AABBs are too coarse here:
+			// treating a brush's entire bounds as solid traps NPCs on its edge.
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
+				other->v.solid == SOLID_BSP)
 				continue;
 
 			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
@@ -692,7 +698,6 @@ namespace
 		return false;
 	}
 
-	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, int traceFlags, TraceResult &tr);
 	bool IsWalkableStepSurface(const TraceResult &tr);
 
 	// A downward monster-hull trace follows world and BSP entity surfaces.
@@ -768,20 +773,20 @@ namespace
 			return false;
 
 		TraceResult up;
-		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), dont_ignore_monsters, up);
+		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), ignore_monsters, up);
 		if (up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f)
 			return false;
 
 		const Vector raised = up.vecEndPos;
 		const Vector forwardEnd = raised + offset;
 		TraceResult forward;
-		TraceNPCStepHull(self, raised, forwardEnd, dont_ignore_monsters, forward);
+		TraceNPCStepHull(self, raised, forwardEnd, ignore_monsters, forward);
 		if (forward.fStartSolid || forward.fAllSolid || forward.flFraction < 1.0f)
 			return false;
 
 		TraceResult down;
 		TraceNPCStepHull(self, forwardEnd + Vector(0.0f, 0.0f, 1.0f),
-			forwardEnd - Vector(0.0f, 0.0f, stepHeight), dont_ignore_monsters, down);
+			forwardEnd - Vector(0.0f, 0.0f, stepHeight), ignore_monsters, down);
 		if (down.fStartSolid || down.fAllSolid || down.flFraction >= 1.0f ||
 			!IsWalkableStepSurface(down))
 			return false;
@@ -872,37 +877,57 @@ namespace
 
 		if (wasGrounded)
 		{
-			// Brush-entity stepping uses the entity's actual BSP bounds and is
-			// attempted before floor snapping can place the hull back below it.
-			Vector brushStep;
-			if (TryStepOntoBrushEntity(self, from, candidate, brushStep))
-			{
-				result = brushStep;
+			// Follow the real surface under the NPC first. This is important
+			// when a worldspawn ramp meets the top of a func_button/func_wall:
+			// the ramp must win over the brush entity's broad AABB height.
+			const bool hasPhysicalSupport = FindWalkableSupport(self, candidate, from, result);
+			isGrounded = hasPhysicalSupport;
+			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 				isGrounded = true;
-				return true;
-			}
 
-			// Also detect worldspawn curbs with the monster hull sweep.
+			// Check the horizontal path against static BSP geometry. Actors are
+			// handled by NPCOverlapsSolidEntity; ignore_monsters keeps them from
+			// masking the actual brush/world surface in this trace.
 			TraceResult obstacle;
-			TraceNPCStepHull(self, from, candidate, dont_ignore_monsters, obstacle);
-			if (!obstacle.fStartSolid && !obstacle.fAllSolid &&
-				obstacle.flFraction < 1.0f)
+			TraceNPCStepHull(self, from, candidate, ignore_monsters, obstacle);
+			if (!obstacle.fStartSolid && !obstacle.fAllSolid && obstacle.flFraction < 1.0f)
 			{
+				const bool hitBrush = !FNullEnt(obstacle.pHit) &&
+					obstacle.pHit != INDEXENT(0) && obstacle.pHit->v.solid == SOLID_BSP;
 				Vector stepped;
 				if (TryStepUpWorldOrBrush(self, from, offset, obstacle, stepped))
 				{
-					result = stepped;
-					isGrounded = true;
-					return true;
+					// Prefer the actual support if it is higher; that follows a
+					// ramp surface instead of snapping back to a nearby brush top.
+					if (!isGrounded || stepped.z > result.z + 0.5f)
+					{
+						result = stepped;
+						isGrounded = true;
+					}
 				}
+				else if (hitBrush && !isGrounded)
+					return false;
+				else if (hitBrush && isGrounded &&
+					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f)
+					return false;
 			}
 
-			isGrounded = FindWalkableSupport(self, candidate, from, result);
-			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
-				isGrounded = true;
+			// Some brush models do not report a useful collision plane when the
+			// hull first touches their side. Use the bounds fallback only when
+			// no physical support was found, never over a valid world ramp.
+			if (!hasPhysicalSupport && !isGrounded)
+			{
+				Vector brushStep;
+				if (TryStepOntoBrushEntity(self, from, candidate, brushStep))
+				{
+					result = brushStep;
+					isGrounded = true;
+				}
+			}
 		}
 
-		// A brush overlap that was not a valid low step remains blocking.
+		// BSP geometry was checked by hull traces; this AABB test is reserved
+		// for players, monsters and other non-BSP solid entities.
 		if (NPCOverlapsSolidEntity(self, result))
 			return false;
 
