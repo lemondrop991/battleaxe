@@ -24,6 +24,7 @@ namespace swnav
 	// the field name explicitly says "Area" or "Cells".
 	struct BuildSettings
 	{
+		int generatorMode; // 1=Recast heightfield, 2=direct BSP floor geometry.
 		float standClearance;
 		float crouchClearance;
 		float cellSize; // 0 selects automatic horizontal resolution.
@@ -42,7 +43,7 @@ namespace swnav
 		int gapFillMaxSearchCells;
 
 		BuildSettings(void) :
-			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
+			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
 			maxGridCells(2000000), regionMinArea(0), regionMergeArea(0),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
@@ -75,6 +76,10 @@ namespace swnav
 		// Disables every polygon whose centre fails the test. Returns how many.
 		typedef bool (*PointTest)(const Point &floor, bool crouch);
 		int Validate(PointTest test);
+
+		// Direct-geometry validation: return 0=blocked, 1=stand, 2=crouch.
+		typedef unsigned char (*PointClassifier)(const Point &floor);
+		int Classify(PointClassifier classifier, int *crouchCount);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
