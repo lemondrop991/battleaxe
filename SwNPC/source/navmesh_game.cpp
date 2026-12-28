@@ -21,12 +21,74 @@ static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
 static char s_cornerClearanceValue[] = "16";
 static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearanceValue };
 
+// Recast generation effort controls. A zero cell size/detail distance means
+// automatic; all other distance values are in GoldSrc world units.
+#define NAVMESH_CVAR(name, value, symbol) \
+	static char symbol##Name[] = name; \
+	static char symbol##Value[] = value; \
+	static cvar_t symbol##Cvar = { symbol##Name, symbol##Value }
+
+NAVMESH_CVAR("npc_navmesh_cell_size", "0", s_cellSize);
+NAVMESH_CVAR("npc_navmesh_max_grid_cells", "2000000", s_maxGridCells);
+NAVMESH_CVAR("npc_navmesh_max_slope", "46", s_maxSlope);
+NAVMESH_CVAR("npc_navmesh_region_min_area", "16", s_regionMinArea);
+NAVMESH_CVAR("npc_navmesh_region_merge_area", "64", s_regionMergeArea);
+NAVMESH_CVAR("npc_navmesh_contour_max_error", "1.3", s_contourMaxError);
+NAVMESH_CVAR("npc_navmesh_contour_max_edge_length", "256", s_contourMaxEdgeLength);
+NAVMESH_CVAR("npc_navmesh_detail_sample_distance", "0", s_detailSampleDistance);
+NAVMESH_CVAR("npc_navmesh_detail_sample_max_error", "4", s_detailSampleMaxError);
+NAVMESH_CVAR("npc_navmesh_gap_fill_max_distance", "56", s_gapFillMaxDistance);
+NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCells);
+
+#undef NAVMESH_CVAR
+
 static char s_generateCommand[] = "npc_navmesh_generate";
+static char s_settingsCommand[] = "npc_navmesh_settings";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
+static void PrintNavMeshSettings(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
+
+static float ClampNavMeshFloat(float value, float minimum, float maximum)
+{
+	if (value < minimum)
+		return minimum;
+	if (value > maximum)
+		return maximum;
+	return value;
+}
+
+static int ClampNavMeshInt(float value, int minimum, int maximum)
+{
+	if (value < static_cast<float>(minimum))
+		return minimum;
+	if (value > static_cast<float>(maximum))
+		return maximum;
+	return static_cast<int>(value + 0.5f);
+}
+
+static swnav::BuildSettings ReadNavMeshBuildSettings(void)
+{
+	swnav::BuildSettings settings;
+	settings.standClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_standClearanceName), 0.0f, 64.0f);
+	settings.crouchClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_crouchClearanceName), 0.0f, 64.0f);
+	settings.cellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellSizeName), 0.0f, 16.0f);
+	settings.maxGridCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_maxGridCellsName), 10000, 10000000);
+	settings.maxSlope = ClampNavMeshFloat(CVAR_GET_FLOAT(s_maxSlopeName), 1.0f, 89.0f);
+	settings.regionMinArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMinAreaName), 0, 100000);
+	settings.regionMergeArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMergeAreaName), 0, 200000);
+	if (settings.regionMergeArea < settings.regionMinArea)
+		settings.regionMergeArea = settings.regionMinArea;
+	settings.contourMaxError = ClampNavMeshFloat(CVAR_GET_FLOAT(s_contourMaxErrorName), 0.1f, 10.0f);
+	settings.contourMaxEdgeLength = ClampNavMeshFloat(CVAR_GET_FLOAT(s_contourMaxEdgeLengthName), 0.0f, 4096.0f);
+	settings.detailSampleDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_detailSampleDistanceName), 0.0f, 512.0f);
+	settings.detailSampleMaxError = ClampNavMeshFloat(CVAR_GET_FLOAT(s_detailSampleMaxErrorName), 0.1f, 32.0f);
+	settings.gapFillMaxDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_gapFillMaxDistanceName), 0.0f, 128.0f);
+	settings.gapFillMaxSearchCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_gapFillMaxSearchCellsName), 1, 128);
+	return settings;
+}
 
 int NavMeshMode(void)
 {
@@ -35,7 +97,22 @@ int NavMeshMode(void)
 
 float NavMeshCornerClearance(void)
 {
-	return max(0.0f, min(48.0f, CVAR_GET_FLOAT(s_cornerClearanceName)));
+	return ClampNavMeshFloat(CVAR_GET_FLOAT(s_cornerClearanceName), 0.0f, 48.0f);
+}
+
+static void PrintNavMeshSettings(void)
+{
+	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
+	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), max_grid_cells %d, max_slope %.1f\n",
+		s.cellSize, s.maxGridCells, s.maxSlope);
+	ALERT(at_console, "[NavMesh] stand_clearance %.2f, crouch_clearance %.2f, corner_clearance %.2f\n",
+		s.standClearance, s.crouchClearance, NavMeshCornerClearance());
+	ALERT(at_console, "[NavMesh] region_min_area %d, region_merge_area %d, contour_error %.2f, contour_edge_length %.1f\n",
+		s.regionMinArea, s.regionMergeArea, s.contourMaxError, s.contourMaxEdgeLength);
+	ALERT(at_console, "[NavMesh] detail_sample_distance %.1f (0=auto), detail_sample_max_error %.2f\n",
+		s.detailSampleDistance, s.detailSampleMaxError);
+	ALERT(at_console, "[NavMesh] gap_fill_max_distance %.1f, gap_fill_max_search_cells %d\n",
+		s.gapFillMaxDistance, s.gapFillMaxSearchCells);
 }
 
 void NavMeshReset(void)
@@ -49,9 +126,22 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
 
+	if (CVAR_GET_POINTER(s_cellSizeName) == null) CVAR_REGISTER(&s_cellSizeCvar);
+	if (CVAR_GET_POINTER(s_maxGridCellsName) == null) CVAR_REGISTER(&s_maxGridCellsCvar);
+	if (CVAR_GET_POINTER(s_maxSlopeName) == null) CVAR_REGISTER(&s_maxSlopeCvar);
+	if (CVAR_GET_POINTER(s_regionMinAreaName) == null) CVAR_REGISTER(&s_regionMinAreaCvar);
+	if (CVAR_GET_POINTER(s_regionMergeAreaName) == null) CVAR_REGISTER(&s_regionMergeAreaCvar);
+	if (CVAR_GET_POINTER(s_contourMaxErrorName) == null) CVAR_REGISTER(&s_contourMaxErrorCvar);
+	if (CVAR_GET_POINTER(s_contourMaxEdgeLengthName) == null) CVAR_REGISTER(&s_contourMaxEdgeLengthCvar);
+	if (CVAR_GET_POINTER(s_detailSampleDistanceName) == null) CVAR_REGISTER(&s_detailSampleDistanceCvar);
+	if (CVAR_GET_POINTER(s_detailSampleMaxErrorName) == null) CVAR_REGISTER(&s_detailSampleMaxErrorCvar);
+	if (CVAR_GET_POINTER(s_gapFillMaxDistanceName) == null) CVAR_REGISTER(&s_gapFillMaxDistanceCvar);
+	if (CVAR_GET_POINTER(s_gapFillMaxSearchCellsName) == null) CVAR_REGISTER(&s_gapFillMaxSearchCellsCvar);
+
 	if (!s_commandsRegistered)
 	{
 		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
+		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
 		s_commandsRegistered = true;
 	}
 
@@ -111,13 +201,13 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	CreateDirectoryA(sypbPath, null);
 	CreateDirectoryA(navDirectory, null);
 
-	const float standClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_standClearanceName)));
-	const float crouchClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_crouchClearanceName)));
+	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
 
-	if (!forceBuild && g_navMesh.Load(navPath, standClearance, crouchClearance))
+	if (!forceBuild && g_navMesh.Load(navPath, settings))
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (stand wall clearance %.2f, crouch wall clearance %.2f)",
-			navPath, g_navMesh.PolyCount(), standClearance, crouchClearance);
+		LogToFile("[NavMesh] Loaded %s: %d polygons (cell %.2f, grid budget %d, stand/crouch clearance %.2f/%.2f)",
+			navPath, g_navMesh.PolyCount(), settings.cellSize, settings.maxGridCells,
+			settings.standClearance, settings.crouchClearance);
 		return;
 	}
 
@@ -134,7 +224,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	}
 
 	char error[128] = "";
-	const bool built = g_navMesh.Build(bsp, size, standClearance, crouchClearance, error, sizeof(error));
+	const bool built = g_navMesh.Build(bsp, size, settings, error, sizeof(error));
 	FREE_FILE(bsp);
 
 	if (!built)
@@ -144,9 +234,10 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	}
 
 	const int removed = g_navMesh.Validate(HullFits);
-	if (g_navMesh.Save(navPath, standClearance, crouchClearance))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand wall clearance %.2f, crouch wall clearance %.2f)",
-			navPath, g_navMesh.PolyCount(), removed, standClearance, crouchClearance);
+	if (g_navMesh.Save(navPath, settings))
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (cell %.2f, slope %.1f, stand/crouch clearance %.2f/%.2f)",
+			navPath, g_navMesh.PolyCount(), removed, settings.cellSize, settings.maxSlope,
+			settings.standClearance, settings.crouchClearance);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
