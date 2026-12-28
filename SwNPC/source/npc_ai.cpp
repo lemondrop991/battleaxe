@@ -1219,7 +1219,16 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		return true;
 	}
 
+	const bool wasDirectMove = m_directMove;
 	m_directMove = false;
+	if (wasDirectMove)
+	{
+		// Compute a fresh corridor on a direct-to-mesh handoff instead of
+		// waiting on the stagger timer from an older path.
+		m_navPathTime = -1.0f;
+		m_navPathCount = 0;
+		m_navPathIndex = 1;
+	}
 	if (NavigateByMesh(targetOrigin))
 		return true;
 
@@ -1287,7 +1296,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		const swnav::Point start = { foot.x, foot.y, foot.z };
 		const swnav::Point goal = { support.x, support.y, support.z };
 
-		if (tr.flFraction < 1.0f)
+		if (foundSupport)
 		{
 			bool partial = false;
 			const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, NavMeshCornerClearance(), &partial);
