@@ -1150,6 +1150,10 @@ bool NPC::IsDirectPathClear(Vector destination)
 	if (tr.flFraction >= 1.0f)
 		return false;
 
+	const int goalContents = POINT_CONTENTS(tr.vecEndPos + Vector(0.0f, 0.0f, 1.0f));
+	if (goalContents == CONTENTS_LAVA || goalContents == CONTENTS_SLIME)
+		return false;
+
 	const float goalHeight = tr.vecEndPos.z + 36.0f;
 
 	const int steps = static_cast<int>(distance / stepLength) + 1;
@@ -1192,6 +1196,9 @@ bool NPC::IsDirectPathClear(Vector destination)
 			return false;
 
 		position = tr.vecEndPos;
+		const int floorContents = POINT_CONTENTS(position - Vector(0.0f, 0.0f, 35.0f));
+		if (floorContents == CONTENTS_LAVA || floorContents == CONTENTS_SLIME)
+			return false;
 	}
 
 	return fabs(position.z - goalHeight) <= 45.0f;
