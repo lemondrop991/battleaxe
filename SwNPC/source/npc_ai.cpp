@@ -732,6 +732,65 @@ namespace
 		return true;
 	}
 
+	// Trace the actual NPC hull so both world curbs and SOLID_BSP entities
+	// can trigger a step. Ordinary movement remains world-noclip; this probe is
+	// only used to recognize a low riser and move onto its top.
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
+	{
+		const float start[3] = { from.x, from.y, from.z };
+		const float end[3] = { to.x, to.y, to.z };
+		tr.pHit = null;
+		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
+	}
+
+	bool IsWorldOrBrushStepSurface(edict_t *entity)
+	{
+		return FNullEnt(entity) || entity == INDEXENT(0) || entity->v.solid == SOLID_BSP;
+	}
+
+	bool IsWalkableStepSurface(const TraceResult &tr)
+	{
+		return tr.vecPlaneNormal.z > 0.5f &&
+			(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || tr.pHit->v.solid == SOLID_BSP);
+	}
+
+	// Classic up/forward/down step. This is deliberately separate from the
+	// normal noclip movement so walls are still passed as before; only a
+	// low world/brush face with a walkable top can cause a vertical step.
+	bool TryStepUpWorldOrBrush(edict_t *self, const Vector &from, const Vector &offset,
+		const TraceResult &obstacle, Vector &stepped)
+	{
+		const float stepHeight = 17.0f;
+		if (!IsWorldOrBrushStepSurface(obstacle.pHit) || obstacle.vecPlaneNormal.z >= 0.7f)
+			return false;
+
+		TraceResult up;
+		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), up);
+		if (up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f)
+			return false;
+
+		const Vector raised = up.vecEndPos;
+		const Vector forwardEnd = raised + offset;
+		TraceResult forward;
+		TraceNPCStepHull(self, raised, forwardEnd, forward);
+		if (forward.fStartSolid || forward.fAllSolid || forward.flFraction < 1.0f)
+			return false;
+
+		TraceResult down;
+		TraceNPCStepHull(self, forwardEnd + Vector(0.0f, 0.0f, 1.0f),
+			forwardEnd - Vector(0.0f, 0.0f, stepHeight), down);
+		if (down.fStartSolid || down.fAllSolid || down.flFraction >= 1.0f ||
+			!IsWalkableStepSurface(down))
+			return false;
+
+		const float rise = down.vecEndPos.z - from.z;
+		if (rise <= 0.1f || rise > stepHeight + 0.5f)
+			return false;
+
+		stepped = down.vecEndPos;
+		return !NPCOverlapsSolidEntity(self, stepped);
+	}
+
 	// Low solid BSP entities (notably thin func_button lips) are valid steps.
 	// Resolve their top face explicitly if the downward trace starts inside
 	// their side due to the hull touching the riser.
@@ -778,6 +837,23 @@ namespace
 
 		if (wasGrounded)
 		{
+			// Detect a curb before the navmesh floor probe snaps to the old
+			// level. The hit may be worldspawn or a brush entity such as
+			// func_button / func_wall.
+			TraceResult obstacle;
+			TraceNPCStepHull(self, from, candidate, obstacle);
+			if (!obstacle.fStartSolid && !obstacle.fAllSolid &&
+				obstacle.flFraction < 1.0f)
+			{
+				Vector stepped;
+				if (TryStepUpWorldOrBrush(self, from, offset, obstacle, stepped))
+				{
+					result = stepped;
+					isGrounded = true;
+					return true;
+				}
+			}
+
 			isGrounded = FindWalkableSupport(self, candidate, from, result);
 			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 				isGrounded = true;
