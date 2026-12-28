@@ -265,6 +265,47 @@ namespace
 		return false;
 	}
 
+	// Estimate the outward normal of a straight raster edge. One exposed
+	// neighbour gives a cardinal normal; two adjacent exposed neighbours give
+	// a diagonal normal for rotated edges. The tangent check rejects isolated
+	// corners while retaining continuous, slightly rotated plank edges.
+	bool GetStraightBoundaryNormal(const rcHeightfield &heightfield, int x, int z, int floor,
+		float &normalX, float &normalZ)
+	{
+		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		int missing = 0;
+		int sumX = 0, sumZ = 0;
+
+		for (int d = 0; d < 4; d++)
+		{
+			if (!HasWalkableSpanAtHeight(heightfield, x + offsets[d][0],
+				z + offsets[d][1], floor))
+			{
+				missing++;
+				sumX += offsets[d][0];
+				sumZ += offsets[d][1];
+			}
+		}
+
+		if (missing < 1 || missing > 2 || (sumX == 0 && sumZ == 0))
+			return false;
+
+		const float length = sqrtf(static_cast<float>(sumX * sumX + sumZ * sumZ));
+		normalX = sumX / length;
+		normalZ = sumZ / length;
+
+		// A real edge continues along its tangent on both sides. This excludes
+		// end-cap and outside-corner cells from generating diagonal shortcuts.
+		const int tangentX = static_cast<int>(normalZ > 0.25f ? -1 : (normalZ < -0.25f ? 1 : 0));
+		const int tangentZ = static_cast<int>(normalX > 0.25f ? 1 : (normalX < -0.25f ? -1 : 0));
+		if ((tangentX == 0 && tangentZ == 0) ||
+			!HasWalkableSpanAtHeight(heightfield, x + tangentX, z + tangentZ, floor) ||
+			!HasWalkableSpanAtHeight(heightfield, x - tangentX, z - tangentZ, floor))
+			return false;
+
+		return true;
+	}
+
 	// A span is on an exposed edge when the adjacent cell has no walkable
 	// floor at this height in the selected cardinal direction.
 	bool IsExposedBoundary(const rcHeightfield &heightfield, int x, int z, int floor,
@@ -863,7 +904,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 9;
+		const unsigned int version = 10;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -896,7 +937,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 9 &&
+			magic == 0x4D4E5753 && version == 10 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
