@@ -1,5 +1,6 @@
 #include "NavMesh.h"
 
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -234,6 +235,141 @@ namespace
 		}
 	}
 
+	// Close only very narrow holes in a walkable surface. The support test is
+	// performed against the original raster, so a filled cell cannot recursively
+	// grow a bridge across an arbitrarily large opening.
+	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield, int walkableClimb)
+	{
+		struct GapFill { int x, z; unsigned short floor; };
+		std::vector<GapFill> fills;
+		const int directions[8][2] = {
+			{ 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 },
+			{ -1, 0 }, { 0, -1 }, { -1, -1 }, { -1, 1 }
+		};
+
+		for (int z = 0; z < heightfield.height; z++)
+		{
+			for (int x = 0; x < heightfield.width; x++)
+			{
+				const rcSpan *column = heightfield.spans[x + z * heightfield.width];
+				bool alreadySupported = false;
+				for (const rcSpan *span = column; span; span = span->next)
+				{
+					if (span->area != RC_NULL_AREA)
+					{
+						alreadySupported = true;
+						break;
+					}
+				}
+				if (alreadySupported)
+					continue;
+
+				int bestDifference = 3;
+				int bestDistance = 5;
+				int bestFloor = -1;
+				for (int d = 0; d < 4; d++)
+				{
+					for (int a = 1; a <= 3; a++)
+					{
+						const int ax = x + directions[d][0] * a;
+						const int az = z + directions[d][1] * a;
+					if (ax < 0 || az < 0 || ax >= heightfield.width || az >= heightfield.height)
+						break;
+					const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
+					for (int b = 1; b <= 3 && a + b <= 4; b++)
+					{
+						const int bx = x - directions[d][0] * b;
+						const int bz = z - directions[d][1] * b;
+					if (bx < 0 || bz < 0 || bx >= heightfield.width || bz >= heightfield.height)
+						break;
+					const rcSpan *right = heightfield.spans[bx + bz * heightfield.width];
+					for (const rcSpan *ls = left; ls; ls = ls->next)
+					{
+						if (ls->area == RC_NULL_AREA) continue;
+						for (const rcSpan *rs = right; rs; rs = rs->next)
+						{
+							if (rs->area == RC_NULL_AREA) continue;
+							const int difference = abs((int)ls->smax - (int)rs->smax);
+						if (difference > 2) continue;
+						if (difference < bestDifference || (difference == bestDifference && a + b < bestDistance))
+							bestDifference = difference, bestDistance = a + b,
+							bestFloor = ((int)ls->smax + (int)rs->smax + 1) / 2;
+						}
+					}
+				}
+			}
+				if (bestFloor >= 0)
+				{
+					const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
+					const unsigned short bottom = static_cast<unsigned short>(top > 0 ? top - 1 : 0);
+					GapFill fill = { x, z, top };
+					fills.push_back(fill);
+					(void)bottom;
+				}
+			}
+		}
+
+		for (size_t i = 0; i < fills.size(); i++)
+		{
+			const GapFill &fill = fills[i];
+			const unsigned short bottom = fill.floor > 0 ? fill.floor - 1 : 0;
+			rcAddSpan(context, heightfield, fill.x, fill.z, bottom, fill.floor,
+				RC_WALKABLE_AREA, walkableClimb);
+		}
+	}
+
+	// Quantize away small plank-to-plank height noise without flattening genuine
+	// steps. Heights are sampled before any edits to avoid order-dependent drift.
+	void SmoothSmallWalkableRidges(rcHeightfield &heightfield)
+	{
+		struct HeightAdjust { rcSpan *span; unsigned short height; };
+		std::vector<HeightAdjust> adjustments;
+		const int offsets[8][2] = {
+			{ -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 },
+			{ 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 }
+		};
+		std::vector<int> heights;
+
+		for (int z = 0; z < heightfield.height; z++)
+		{
+			for (int x = 0; x < heightfield.width; x++)
+			{
+				for (rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+				{
+					if (span->area == RC_NULL_AREA) continue;
+					heights.clear();
+					heights.push_back((int)span->smax);
+					for (int d = 0; d < 8; d++)
+					{
+						const int nx = x + offsets[d][0], nz = z + offsets[d][1];
+						if (nx < 0 || nz < 0 || nx >= heightfield.width || nz >= heightfield.height) continue;
+						const rcSpan *neighbor = heightfield.spans[nx + nz * heightfield.width];
+						const rcSpan *best = 0;
+						int bestDelta = 3;
+						for (; neighbor; neighbor = neighbor->next)
+						{
+							if (neighbor->area == RC_NULL_AREA) continue;
+							const int delta = abs((int)neighbor->smax - (int)span->smax);
+						if (delta < bestDelta) best = neighbor, bestDelta = delta;
+						}
+						if (best) heights.push_back((int)best->smax);
+					}
+					if (heights.size() < 5) continue;
+					std::sort(heights.begin(), heights.end());
+					const unsigned short median = static_cast<unsigned short>(heights[heights.size() / 2]);
+					if (abs((int)median - (int)span->smax) <= 2 && median > span->smin && median != span->smax)
+					{
+						HeightAdjust adjust = { span, median };
+						adjustments.push_back(adjust);
+					}
+				}
+			}
+		}
+
+		for (size_t i = 0; i < adjustments.size(); i++)
+			adjustments[i].span->smax = adjustments[i].height;
+	}
+
 	bool Fail(char *error, int errorSize, const char *text)
 	{
 		if (error != 0 && errorSize > 0)
@@ -431,6 +567,12 @@ namespace swnav
 		if (!rcRasterizeTriangles(&context, verts, numVerts, tris, &areas[0], numTris, *data.solid, walkableClimb))
 			return Fail(error, errorSize, "rasterization failed");
 
+		// NPCs cannot fall through narrow seams between adjacent brush planks.
+		// Bridge only holes with opposing, same-height walkable support within
+		// four cells; larger openings and genuine ledges remain unfilled.
+		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
+		SmoothSmallWalkableRidges(*data.solid);
+
 		rcFilterLowHangingWalkableObstacles(&context, walkableClimb, *data.solid);
 		rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
 		rcFilterWalkableLowHeightSpans(&context, walkableHeight, *data.solid);
@@ -461,9 +603,9 @@ namespace swnav
 				data.compact->areas[i] = RC_NULL_AREA;
 		}
 
-		const int maxEdge = static_cast<int>(256.0f / cellSize);
-		if (!rcBuildRegions(&context, *data.compact, 0, 16, 64) ||
-			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
+		const int maxEdge = static_cast<int>(512.0f / cellSize);
+		if (!rcBuildRegions(&context, *data.compact, 0, 16, 256) ||
+			!rcBuildContours(&context, *data.compact, 2.0f, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
 			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
 			return Fail(error, errorSize, "navmesh generation failed");
