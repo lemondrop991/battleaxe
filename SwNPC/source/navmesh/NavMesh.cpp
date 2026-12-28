@@ -462,14 +462,15 @@ namespace
 								continue;
 
 							const float outwardCells = dx * normalX + dz * normalZ;
-						const float lateralCells = fabsf(dx * normalZ - dz * normalX);
-						if (outwardCells <= 0.0f ||
-							outwardCells * cellSize > overhang + 0.001f ||
-							lateralCells > 0.75f)
-							continue;
+							const float lateralCells = fabsf(dx * normalZ - dz * normalX);
+							if (outwardCells <= 0.0f ||
+								outwardCells * cellSize > overhang + 0.001f ||
+								lateralCells > 0.75f)
+								continue;
 
-						QueueGapFillCell(heightfield, x + dx, z + dz,
-							floor, walkableHeight, fills, &uniqueCells);
+							QueueGapFillCell(heightfield, x + dx, z + dz,
+								floor, walkableHeight, fills, &uniqueCells);
+						}
 					}
 				}
 			}
