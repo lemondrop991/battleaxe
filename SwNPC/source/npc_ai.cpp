@@ -705,8 +705,10 @@ namespace
 	// important here: TraceHull alone only sees world geometry on some engines.
 	void TraceNPCMove(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
 	{
+		const float start[3] = { from.x, from.y, from.z };
+		const float end[3] = { to.x, to.y, to.z };
 		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(self, from, to, dont_ignore_monsters, self, &tr);
+		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
 	}
 
 	bool IsWalkableSurface(const TraceResult &tr)
@@ -996,12 +998,14 @@ void NPC::MoveWithWorldCollision(void)
 						// still supports it. Brush entities are never bypassed.
 						if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
 						{
-							Vector recovered;
+							Vector recovered, recoveredFloor;
 						if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
 							fabsf(recovered.z - position.z) <= 4.0f &&
-							!NPCOverlapsSolidEntity(m_iEntity, recovered))
+							FindWalkableSupport(m_iEntity, recovered, position, recoveredFloor) &&
+							fabsf(recoveredFloor.z - position.z) <= 4.0f &&
+							!NPCOverlapsSolidEntity(m_iEntity, recoveredFloor))
 						{
-							candidate = recovered;
+							candidate = recoveredFloor;
 							candidateGrounded = true;
 							moved = true;
 							m_worldBlockedSince = -1.0f;
