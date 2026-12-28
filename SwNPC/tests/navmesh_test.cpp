@@ -278,6 +278,21 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: T-junction splitting connects one long edge to four stepped neighbours");
 	}
+	{ // partial projected edges must not bridge over-height drops
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -128, 64);
+		m.Floor(0, -128, 512, 0, 65);
+		m.Floor(0, 0, 512, 128, 66);
+		m.Floor(0, 128, 512, 256, 67);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, -64, 0 };
+		const Point high = { 400, -64, 64 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: T-junction splitting does not bridge over-height boundaries");
+	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
