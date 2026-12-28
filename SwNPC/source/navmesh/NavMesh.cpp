@@ -882,10 +882,10 @@ namespace
 		return false;
 	}
 
-	// Direct BSP floor geometry path. Upward-facing BSP triangles are filtered,
-	// lightly subdivided, then merged into convex Detour polygons. Shared
-	// horizontal edges become internal links; GoldSrc-sized steps may connect.
-	// No Recast heightfield or contour stage is used.
+	// Direct BSP floor geometry path. Upward-facing BSP triangles are retained
+	// without refinement, then merged into convex Detour polygons. Shared
+	// edges become internal links; GoldSrc-sized steps may connect. No Recast
+	// heightfield or contour stage is used.
 	struct DirectVertexKey
 	{
 		int x, y, z;
