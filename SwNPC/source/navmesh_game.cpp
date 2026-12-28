@@ -31,6 +31,7 @@ static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearance
 NAVMESH_CVAR("npc_navmesh_cell_size", "0", s_cellSize);
 NAVMESH_CVAR("npc_navmesh_cell_height", "4", s_cellHeight);
 NAVMESH_CVAR("npc_navmesh_max_grid_cells", "2000000", s_maxGridCells);
+NAVMESH_CVAR("npc_navmesh_filter_ledge_edges", "0", s_filterLedgeEdges);
 NAVMESH_CVAR("npc_navmesh_max_slope", "46", s_maxSlope);
 NAVMESH_CVAR("npc_navmesh_region_min_area", "16", s_regionMinArea);
 NAVMESH_CVAR("npc_navmesh_region_merge_area", "64", s_regionMergeArea);
@@ -84,6 +85,7 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.cellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellSizeName), 0.0f, 16.0f);
 	settings.cellHeight = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellHeightName), 0.5f, 8.0f);
 	settings.maxGridCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_maxGridCellsName), 10000, 10000000);
+	settings.filterLedgeEdges = CVAR_GET_FLOAT(s_filterLedgeEdgesName) >= 0.5f ? 1 : 0;
 	settings.maxSlope = ClampNavMeshFloat(CVAR_GET_FLOAT(s_maxSlopeName), 1.0f, 89.0f);
 	settings.regionMinArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMinAreaName), 0, 100000);
 	settings.regionMergeArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMergeAreaName), 0, 200000);
@@ -113,6 +115,8 @@ static void PrintNavMeshSettings(void)
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
 	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
 		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
+	ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
+		s.filterLedgeEdges);
 	ALERT(at_console, "[NavMesh] stand_clearance %.2f, crouch_clearance %.2f, corner_clearance %.2f\n",
 		s.standClearance, s.crouchClearance, NavMeshCornerClearance());
 	ALERT(at_console, "[NavMesh] region_min_area %d, region_merge_area %d, contour_error %.2f, contour_edge_length %.1f\n",
@@ -133,6 +137,7 @@ static void ApplyFastNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellSizeName, 4.0f);
 	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 750000.0f);
+	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 32.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 128.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 2.0f);
@@ -149,6 +154,7 @@ static void ApplyBalancedNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellSizeName, 0.0f);
 	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 2000000.0f);
+	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 16.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 64.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 1.3f);
@@ -165,6 +171,7 @@ static void ApplyHighNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellSizeName, 1.0f);
 	SetNavMeshPresetValue(s_cellHeightName, 2.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 8000000.0f);
+	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 8.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 32.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 0.7f);
@@ -190,6 +197,7 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_cellSizeName) == null) CVAR_REGISTER(&s_cellSizeCvar);
 	if (CVAR_GET_POINTER(s_cellHeightName) == null) CVAR_REGISTER(&s_cellHeightCvar);
 	if (CVAR_GET_POINTER(s_maxGridCellsName) == null) CVAR_REGISTER(&s_maxGridCellsCvar);
+	if (CVAR_GET_POINTER(s_filterLedgeEdgesName) == null) CVAR_REGISTER(&s_filterLedgeEdgesCvar);
 	if (CVAR_GET_POINTER(s_maxSlopeName) == null) CVAR_REGISTER(&s_maxSlopeCvar);
 	if (CVAR_GET_POINTER(s_regionMinAreaName) == null) CVAR_REGISTER(&s_regionMinAreaCvar);
 	if (CVAR_GET_POINTER(s_regionMergeAreaName) == null) CVAR_REGISTER(&s_regionMergeAreaCvar);
