@@ -8,9 +8,9 @@
 
 namespace swstep
 {
-	// Highest lip climbed. A little over the engine's usual 18, because the
-	// navmesh connects surfaces up to 20 units apart.
-	const float STEP_HEIGHT = 20.0f;
+	// Match the navmesh's 17-unit climb allowance while staying just below
+	// GoldSrc's usual 18-unit step height.
+	const float STEP_HEIGHT = 17.0f;
 	// How far onto the lip one step goes. Small, so that on stairs with short
 	// treads the probe does not reach the riser after next.
 	const float STEP_FORWARD = 4.0f;
