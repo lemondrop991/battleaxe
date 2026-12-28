@@ -801,6 +801,7 @@ namespace
 		const Vector &candidate, Vector &stepped)
 	{
 		const float maxStep = 17.0f;
+		const float topTolerance = 2.0f;
 		const float previousFoot = previous.z + self->v.mins.z;
 		const Vector candidateMins = candidate + self->v.mins;
 		const Vector candidateMaxs = candidate + self->v.maxs;
@@ -811,16 +812,47 @@ namespace
 			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP)
 				continue;
 
+			// The NPC hull must be entering or standing on this brush footprint.
 			if (candidateMaxs.x <= other->v.absmin.x || candidateMins.x >= other->v.absmax.x ||
 				candidateMaxs.y <= other->v.absmin.y || candidateMins.y >= other->v.absmax.y)
 				continue;
 
-			const float rise = other->v.absmax.z - previousFoot;
-			if (rise <= 0.1f || rise > maxStep)
+			const float brushTop = other->v.absmax.z;
+			const float rise = brushTop - previousFoot;
+			const bool alreadyOnTop = fabsf(rise) <= topTolerance &&
+				candidate.x >= other->v.absmin.x && candidate.x <= other->v.absmax.x &&
+				candidate.y >= other->v.absmin.y && candidate.y <= other->v.absmax.y;
+			if (!alreadyOnTop && (rise <= 0.1f || rise > maxStep))
 				continue;
 
 			Vector tryOrigin = candidate;
-			tryOrigin.z = other->v.absmax.z - self->v.mins.z;
+			tryOrigin.z = brushTop - self->v.mins.z + 0.5f;
+
+			// When approaching from outside the brush, put the NPC's center on
+			// the top surface. Merely touching it with the leading edge leaves
+			// the center off-platform and causes the next support probe to drop it.
+			if (!alreadyOnTop)
+			{
+				const float width = other->v.absmax.x - other->v.absmin.x;
+				const float depth = other->v.absmax.y - other->v.absmin.y;
+				const float marginX = width > 4.0f ? 2.0f : 0.0f;
+				const float marginY = depth > 4.0f ? 2.0f : 0.0f;
+				const float minX = other->v.absmin.x + marginX;
+				const float maxX = other->v.absmax.x - marginX;
+				const float minY = other->v.absmin.y + marginY;
+				const float maxY = other->v.absmax.y - marginY;
+				if (tryOrigin.x < minX) tryOrigin.x = minX;
+				if (tryOrigin.x > maxX) tryOrigin.x = maxX;
+				if (tryOrigin.y < minY) tryOrigin.y = minY;
+				if (tryOrigin.y > maxY) tryOrigin.y = maxY;
+
+				// Do not teleport a distant NPC onto an unrelated brush.
+				if (GetDistance2D(candidate, tryOrigin) > 24.0f)
+					continue;
+			}
+
+			// Keep the button/brush itself out of the overlap at the new height,
+			// while still respecting ceilings, players and other solid entities.
 			if (!NPCOverlapsSolidEntity(self, tryOrigin))
 			{
 				stepped = tryOrigin;
@@ -840,9 +872,17 @@ namespace
 
 		if (wasGrounded)
 		{
-			// Detect a curb before the navmesh floor probe snaps to the old
-			// level. The hit may be worldspawn or a brush entity such as
-			// func_button / func_wall.
+			// Brush-entity stepping uses the entity's actual BSP bounds and is
+			// attempted before floor snapping can place the hull back below it.
+			Vector brushStep;
+			if (TryStepOntoBrushEntity(self, from, candidate, brushStep))
+			{
+				result = brushStep;
+				isGrounded = true;
+				return true;
+			}
+
+			// Also detect worldspawn curbs with the monster hull sweep.
 			TraceResult obstacle;
 			TraceNPCStepHull(self, from, candidate, dont_ignore_monsters, obstacle);
 			if (!obstacle.fStartSolid && !obstacle.fAllSolid &&
@@ -862,19 +902,9 @@ namespace
 				isGrounded = true;
 		}
 
-		// If the swept support probe hit a button's riser, or the synthetic
-		// navmesh snap left the hull overlapping the brush, step onto its top.
+		// A brush overlap that was not a valid low step remains blocking.
 		if (NPCOverlapsSolidEntity(self, result))
-		{
-			Vector stepped;
-			if (wasGrounded && TryStepOntoBrushEntity(self, from, candidate, stepped))
-			{
-				result = stepped;
-				isGrounded = true;
-			}
-			else
-				return false;
-		}
+			return false;
 
 		return true;
 	}
