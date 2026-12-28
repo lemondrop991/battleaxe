@@ -388,8 +388,8 @@ namespace
 
 	// Connect nearby, nearly level walkable supports regardless of their angle.
 	// Only original filtered spans may act as endpoints, so newly added floor
-	// cannot recursively grow across an opening. Every connection is clearance-
-	// checked and limited to 64 world units between real support surfaces.
+	// cannot recursively grow across an opening. Connections obey the configured
+	// world-distance and search-cell limits.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
 		int walkableClimb, int walkableHeight, float cellSize,
 		float maxGapDistance, int maxGapSearchCells)
@@ -512,7 +512,7 @@ namespace
 	// boundary of the walkable area. Recast's normal distance field treats a
 	// ledge and a wall identically; that erodes narrow walkways unnecessarily.
 	void BuildWallDistanceField(const rcHeightfield &solid, const rcCompactHeightfield &compact,
-		std::vector<unsigned short> &distance)
+		float cellHeight, std::vector<unsigned short> &distance)
 	{
 		const int width = compact.width;
 		const int height = compact.height;
@@ -533,7 +533,7 @@ namespace
 
 					const int floor = compact.spans[i].y;
 					const int bodyHeight = static_cast<int>(ceilf(
-						(area == AREA_CROUCH ? CROUCH_HEIGHT : STAND_HEIGHT) / CELL_HEIGHT));
+						(area == AREA_CROUCH ? CROUCH_HEIGHT : STAND_HEIGHT) / cellHeight));
 					for (int dir = 0; dir < 4; dir++)
 					{
 						const int nx = x + rcGetDirOffsetX(dir);
@@ -671,7 +671,7 @@ namespace
 		unsigned int hash = 2166136261u;
 		const float floats[] = {
 			settings.standClearance, settings.crouchClearance, settings.cellSize,
-			settings.maxSlope, settings.contourMaxError, settings.contourMaxEdgeLength,
+			settings.cellHeight, settings.maxSlope, settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance
 		};
@@ -938,13 +938,18 @@ namespace swnav
 		if (static_cast<double>(width) * height > maxGridCells)
 			return Fail(error, errorSize, "map exceeds navmesh max grid cell budget");
 
-		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
-		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
+		float cellHeight = settings.cellHeight;
+		if (cellHeight < 0.5f)
+			cellHeight = 0.5f;
+		else if (cellHeight > 8.0f)
+			cellHeight = 8.0f;
+		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / cellHeight));
+		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / cellHeight));
 
 		rcContext context(false);
 		BuildData data;
 		if (!data.solid || !data.compact || !data.contours || !data.mesh || !data.detail ||
-			!rcCreateHeightfield(&context, *data.solid, width, height, bmin, bmax, cellSize, CELL_HEIGHT))
+			!rcCreateHeightfield(&context, *data.solid, width, height, bmin, bmax, cellSize, cellHeight))
 			return Fail(error, errorSize, "out of memory");
 
 		std::vector<unsigned char> areas(numTris, 0);
@@ -968,7 +973,7 @@ namespace swnav
 		for (int i = 0; i < data.compact->spanCount; i++)
 		{
 			if (data.compact->areas[i] != RC_NULL_AREA)
-				data.compact->areas[i] = data.compact->spans[i].h * CELL_HEIGHT < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
+				data.compact->areas[i] = data.compact->spans[i].h * cellHeight < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
 		}
 
 		// Keep Recast's ordinary distance field for region partitioning.
@@ -979,7 +984,7 @@ namespace swnav
 		if (settings.standClearance > 0.0f || settings.crouchClearance > 0.0f)
 		{
 			std::vector<unsigned short> wallDistance;
-			BuildWallDistanceField(*data.solid, *data.compact, wallDistance);
+			BuildWallDistanceField(*data.solid, *data.compact, cellHeight, wallDistance);
 
 			for (int i = 0; i < data.compact->spanCount; i++)
 			{
