@@ -761,7 +761,8 @@ namespace
 
 	// Fallback for very small synthetic bridge seams. Brush tops are handled by
 	// FindWalkableSupport/TryStepOntoBrushEntity, not by this nearest-poly snap.
-	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported)
+	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported,
+		float verticalRange = 12.0f, float maxRise = 17.5f, float maxDrop = 32.0f)
 	{
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
 		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
@@ -781,11 +782,11 @@ namespace
 		{
 			const swnav::Point foot = { sampleX[sample], sampleY[sample], candidateFootZ };
 			swnav::Point floor;
-			if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, 12.0f))
+			if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, verticalRange))
 				continue;
 
 			const float rise = floor.z - candidateFootZ;
-			if (rise > 17.5f || rise < -32.0f)
+			if (rise > maxRise || rise < -maxDrop)
 				continue;
 
 			if (!foundFloor || floor.z > bestFloorZ)
@@ -1132,7 +1133,10 @@ void NPC::MoveIgnoringWorld(void)
 				// If the center happens to be over a plank seam, check the whole
 				// foot footprint before allowing gravity to carry the NPC through.
 				Vector supported;
-				if (FindNavMeshSupport(m_iEntity, falling, supported) &&
+				const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
+				const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
+				if (FindNavMeshSupport(m_iEntity, falling, supported,
+					verticalRange, verticalRange, verticalRange) &&
 					supported.z + pev->mins.z <= oldFoot + 0.5f &&
 					supported.z + pev->mins.z >= newFoot - 0.5f)
 				{
