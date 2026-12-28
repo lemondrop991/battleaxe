@@ -362,82 +362,129 @@ namespace
 	// Corner cells are excluded so synthetic spans cannot round off bridge entrances.
 	// Only original filtered spans may act as endpoints; every connection is
 	// clearance-checked and limited to 64 world units between real supports.
+	struct BoundaryEndpoint
+	{
+		int x, z;
+		int floor;
+		int directionX, directionZ;
+		int bestPartner;
+		int bestDistanceSquared;
+	};
+
+	bool EndpointComesBefore(const BoundaryEndpoint &a, const BoundaryEndpoint &b)
+	{
+		if (a.z != b.z) return a.z < b.z;
+		if (a.x != b.x) return a.x < b.x;
+		return a.floor < b.floor;
+	}
+
+	// Connect opposing straight edges with one-to-one nearest-neighbour pairs.
+	// A boundary cell can no longer generate several competing synthetic bridges
+	// across the same seam, which previously made the resulting contour messy.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
 		int walkableClimb, int walkableHeight, float cellSize)
 	{
+		std::vector<BoundaryEndpoint> endpoints;
 		std::vector<GapFill> fills;
 		std::vector<GapFill> lineFills;
 		lineFills.reserve(32);
+
 		const float maxGapCells = 64.0f / cellSize;
 		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
 		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
 
+		// Collect only exposed straight edges. Corners and interior cells are
+		// intentionally excluded so the bridge footprint does not grow diagonally.
 		for (int z = 0; z < heightfield.height; z++)
 		{
 			for (int x = 0; x < heightfield.width; x++)
 			{
-				for (const rcSpan *left = heightfield.spans[x + z * heightfield.width]; left; left = left->next)
+				for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
 				{
-					if (left->area == RC_NULL_AREA)
+					if (span->area == RC_NULL_AREA)
 						continue;
 
-					// Do not start a synthetic connection from a corner or from
-					// an interior cell. A valid endpoint has exactly one missing
-					// cardinal neighbour, which defines the direction of its edge.
-					int leftDirectionX = 0, leftDirectionZ = 0;
-					if (!GetFacingBoundaryDirection(heightfield, x, z, left->smax,
-						leftDirectionX, leftDirectionZ))
+					int directionX = 0, directionZ = 0;
+					if (!GetFacingBoundaryDirection(heightfield, x, z, span->smax, directionX, directionZ))
 						continue;
 
-					// Visit each possible partner only once, using the positive
-					// half-plane. All integer offsets are considered, not a small
-					// hard-coded list of plank angles.
-					for (int dz = 0; dz <= maxGapSearchCells; dz++)
+					BoundaryEndpoint endpoint = {
+						x, z, (int)span->smax, directionX, directionZ, -1,
+						static_cast<int>(maxGapDistanceSquared) + 1
+					};
+					endpoints.push_back(endpoint);
+				}
+			}
+		}
+
+		std::sort(endpoints.begin(), endpoints.end(), EndpointComesBefore);
+
+		// Each endpoint selects its single nearest valid opposing edge. Search
+		// spatially in the sorted endpoint list instead of comparing every pair.
+		for (size_t i = 0; i < endpoints.size(); i++)
+		{
+			BoundaryEndpoint &left = endpoints[i];
+
+			for (int dz = -maxGapSearchCells; dz <= maxGapSearchCells; dz++)
+			{
+				for (int dx = -maxGapSearchCells; dx <= maxGapSearchCells; dx++)
+				{
+					const int distanceSquared = dx * dx + dz * dz;
+					if (distanceSquared <= 1 || static_cast<float>(distanceSquared) > maxGapDistanceSquared)
+						continue;
+
+					const int nx = left.x + dx;
+					const int nz = left.z + dz;
+					if (nx < 0 || nz < 0 || nx >= heightfield.width || nz >= heightfield.height)
+						continue;
+
+					BoundaryEndpoint key = { nx, nz, 0, 0, 0, -1, 0 };
+					std::vector<BoundaryEndpoint>::iterator candidate =
+						std::lower_bound(endpoints.begin(), endpoints.end(), key, EndpointComesBefore);
+
+					for (; candidate != endpoints.end() && candidate->x == nx && candidate->z == nz; ++candidate)
 					{
-						for (int dx = -maxGapSearchCells; dx <= maxGapSearchCells; dx++)
+						const size_t j = static_cast<size_t>(candidate - endpoints.begin());
+						if (j == i || abs(left.floor - candidate->floor) > 2)
+							continue;
+
+						// The straight boundary normals must face toward one another.
+						const float distance = sqrtf(static_cast<float>(distanceSquared));
+						const float alignment = 0.65f * distance;
+						if (left.directionX * dx + left.directionZ * dz < alignment ||
+							candidate->directionX * -dx + candidate->directionZ * -dz < alignment)
+							continue;
+
+						if (distanceSquared < left.bestDistanceSquared ||
+							(distanceSquared == left.bestDistanceSquared && (left.bestPartner < 0 || j < (size_t)left.bestPartner)))
 						{
-							if (dz == 0 && dx <= 0)
-								continue;
-
-							const int distanceSquared = dx * dx + dz * dz;
-							if (distanceSquared <= 1 || static_cast<float>(distanceSquared) > maxGapDistanceSquared)
-								continue;
-
-							const int nx = x + dx;
-							const int nz = z + dz;
-							if (nx < 0 || nz < 0 || nx >= heightfield.width || nz >= heightfield.height)
-								continue;
-
-							for (const rcSpan *right = heightfield.spans[nx + nz * heightfield.width]; right; right = right->next)
-							{
-								if (right->area == RC_NULL_AREA || abs((int)left->smax - (int)right->smax) > 2)
-									continue;
-
-								int rightDirectionX = 0, rightDirectionZ = 0;
-								if (!GetFacingBoundaryDirection(heightfield, nx, nz, right->smax,
-									rightDirectionX, rightDirectionZ))
-									continue;
-
-								// Both straight edges must face across the gap. This rejects
-								// pairs that meet around a bridge corner instead of across
-								// two opposing plank edges.
-								const float distance = sqrtf(static_cast<float>(distanceSquared));
-								const float alignment = 0.65f * distance;
-								if (leftDirectionX * dx + leftDirectionZ * dz < alignment ||
-									rightDirectionX * -dx + rightDirectionZ * -dz < alignment)
-									continue;
-
-								QueueGapConnection(heightfield, x, z, nx, nz, left->smax,
-									right->smax, walkableHeight, fills, lineFills);
-							}
+							left.bestDistanceSquared = distanceSquared;
+							left.bestPartner = static_cast<int>(j);
 						}
 					}
 				}
 			}
 		}
 
-		// Many neighbouring support pairs describe the same seam. De-duplicate
-		// exact cells before passing them to Recast's span merger.
+		// Accept only reciprocal choices. This prevents one edge segment from
+		// fanning out to several partners and creating overlapping synthetic floor.
+		for (size_t i = 0; i < endpoints.size(); i++)
+		{
+			const int partnerIndex = endpoints[i].bestPartner;
+			if (partnerIndex < 0 || static_cast<size_t>(partnerIndex) <= i)
+				continue;
+
+			const BoundaryEndpoint &left = endpoints[i];
+			const BoundaryEndpoint &right = endpoints[partnerIndex];
+			if (right.bestPartner != static_cast<int>(i))
+				continue;
+
+			QueueGapConnection(heightfield, left.x, left.z, right.x, right.z,
+				left.floor, right.floor, walkableHeight, fills, lineFills);
+		}
+
+		// Adjacent reciprocal pairs can still share raster cells. Merge those
+		// duplicates before adding the spans to the heightfield.
 		std::sort(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
 		{
 			if (a.z != b.z) return a.z < b.z;
