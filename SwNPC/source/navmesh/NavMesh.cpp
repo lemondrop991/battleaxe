@@ -933,6 +933,37 @@ namespace
 		float area;
 	};
 
+	struct DirectPolygon
+	{
+		std::vector<int> verts;
+		float normal[3];
+		float planeD;
+		float area;
+	};
+
+	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
+	{
+		if (indices.size() < 3 || indices.size() > 6)
+			return false;
+
+		float sign = 0.0f;
+		for (size_t i = 0; i < indices.size(); i++)
+		{
+			const float *a = &vertices[indices[i] * 3];
+			const float *b = &vertices[indices[(i + 1) % indices.size()] * 3];
+			const float *c = &vertices[indices[(i + 2) % indices.size()] * 3];
+			const float cross = (b[0] - a[0]) * (c[2] - b[2]) -
+				(b[2] - a[2]) * (c[0] - b[0]);
+			if (fabsf(cross) <= 0.001f)
+				continue;
+			if (sign == 0.0f)
+				sign = cross;
+			else if (sign * cross < -0.001f)
+				return false;
+		}
+		return sign != 0.0f;
+	}
+
 	struct DirectEdgeRef
 	{
 		int poly;
@@ -1012,7 +1043,7 @@ namespace
 			for (int corner = 0; corner < 3; corner++)
 			{
 				const float *p = &geometry.verts[source[corner] * 3];
-				DirectVertexKey key = {
+				const DirectVertexKey key = {
 					QuantizeDirect(p[0]), QuantizeDirect(p[1]), QuantizeDirect(p[2])
 				};
 				std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
@@ -1035,10 +1066,10 @@ namespace
 		if (triangles.empty())
 			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
 
-		// Subdivide uniformly so adjacent BSP faces split shared edges at
-		// identical points. Aim for <=48-unit source triangles: hull validation
-		// then samples local regions instead of deciding a huge floor face from
-		// only a few points. Stop before the single-tile polygon budget is used.
+		// Subdivide only enough to keep collision probes local. The previous
+		// 48-unit target exploded Dust into tens of thousands of polygons.
+		// 192-unit source triangles retain the original floor shape while
+		// dramatically reducing build and hull-trace cost.
 		float longestTriangleEdge = 0.0f;
 		for (size_t i = 0; i < triangles.size(); i++)
 		{
@@ -1055,11 +1086,13 @@ namespace
 			}
 		}
 
+		const size_t MAX_DIRECT_INPUT_POLYGONS = 20000;
 		int refinementLevels = 0;
 		float refinedLongestEdge = longestTriangleEdge;
 		size_t refinedPolygonCount = triangles.size();
-		while (refinedLongestEdge > 48.0f && refinementLevels < 8 &&
-			refinedPolygonCount <= 15000 && refinedPolygonCount * 4 <= 60000)
+		while (refinedLongestEdge > 192.0f && refinementLevels < 8 &&
+			refinedPolygonCount <= MAX_DIRECT_INPUT_POLYGONS / 4 &&
+			refinedPolygonCount * 4 <= MAX_DIRECT_INPUT_POLYGONS)
 		{
 			refinedLongestEdge *= 0.5f;
 			refinedPolygonCount *= 4;
@@ -1114,28 +1147,168 @@ namespace
 			}
 			triangles.swap(refined);
 		}
+		if (triangles.size() > MAX_DIRECT_INPUT_POLYGONS)
+			return Fail(error, errorSize, "direct generator: source geometry exceeds the 20000 triangle safety limit");
 
-		// Link edges by their exact horizontal projection. Shared floor edges
-		// connect normally; GoldSrc step transitions may differ vertically by
-		// up to MAX_CLIMB but larger ledges stay disconnected.
-		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
-		edgeMap.reserve(triangles.size() * 2);
-		for (size_t poly = 0; poly < triangles.size(); poly++)
+		// Promote source triangles to planar polygons, then greedily merge
+		// adjacent coplanar polygons while the result remains convex and has
+		// no more than six vertices. This is the main density reduction.
+		std::vector<DirectPolygon> polygons;
+		polygons.reserve(triangles.size());
+		for (size_t i = 0; i < triangles.size(); i++)
 		{
-			for (int edge = 0; edge < 3; edge++)
+			const DirectTriangle &triangle = triangles[i];
+			const float *a = &vertices[triangle.v[0] * 3];
+			const float *b = &vertices[triangle.v[1] * 3];
+			const float *c = &vertices[triangle.v[2] * 3];
+			const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+			const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const float cross[3] = {
+				ab[1] * ac[2] - ab[2] * ac[1],
+				ab[2] * ac[0] - ab[0] * ac[2],
+				ab[0] * ac[1] - ab[1] * ac[0]
+			};
+			const float length = sqrtf(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+			if (length <= 0.001f)
+				continue;
+
+			DirectPolygon polygon;
+			polygon.verts.assign(triangle.v, triangle.v + 3);
+			for (int axis = 0; axis < 3; axis++)
+				polygon.normal[axis] = cross[axis] / length;
+			polygon.planeD = polygon.normal[0] * a[0] +
+				polygon.normal[1] * a[1] + polygon.normal[2] * a[2];
+			polygon.area = triangle.area;
+			polygons.push_back(polygon);
+		}
+
+		for (int pass = 0; pass < 12; pass++)
+		{
+			std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> mergeEdges;
+			mergeEdges.reserve(polygons.size() * 2);
+			for (size_t poly = 0; poly < polygons.size(); poly++)
 			{
-				const int from = triangles[poly].v[edge];
-				const int to = triangles[poly].v[(edge + 1) % 3];
+				for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+				{
+					const int from = polygons[poly].verts[edge];
+					const int to = polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()];
+					const float *a = &vertices[from * 3];
+					const float *b = &vertices[to * 3];
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
+					if (key.ax == key.bx && key.az == key.bz)
+						continue;
+					DirectEdgeRef ref;
+					ref.poly = static_cast<int>(poly);
+					ref.edge = static_cast<int>(edge);
+					ref.forward = forward;
+					ref.lowY = forward ? a[1] : b[1];
+					ref.highY = forward ? b[1] : a[1];
+					mergeEdges[key].push_back(ref);
+				}
+			}
+
+			std::vector<unsigned char> consumed(polygons.size(), 0);
+			std::vector<DirectPolygon> mergedPolygons;
+			mergedPolygons.reserve(polygons.size());
+			int mergedCount = 0;
+
+			for (size_t poly = 0; poly < polygons.size(); poly++)
+			{
+				if (consumed[poly])
+					continue;
+
+				bool merged = false;
+				for (size_t edge = 0; edge < polygons[poly].verts.size() && !merged; edge++)
+				{
+					const int from = polygons[poly].verts[edge];
+					const int to = polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()];
+					const float *a = &vertices[from * 3];
+					const float *b = &vertices[to * 3];
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
+					typename std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::iterator group = mergeEdges.find(key);
+					if (group == mergeEdges.end())
+						continue;
+
+					const std::vector<DirectEdgeRef> &refs = group->second;
+					for (size_t candidate = 0; candidate < refs.size() && !merged; candidate++)
+					{
+						const DirectEdgeRef &otherRef = refs[candidate];
+						if (otherRef.poly <= static_cast<int>(poly) || consumed[otherRef.poly] ||
+							otherRef.forward == forward)
+							continue;
+
+						const DirectPolygon &left = polygons[poly];
+						const DirectPolygon &right = polygons[otherRef.poly];
+						const float normalDot = left.normal[0] * right.normal[0] +
+							left.normal[1] * right.normal[1] + left.normal[2] * right.normal[2];
+						if (normalDot < 0.99999f ||
+							fabsf(left.planeD - right.planeD) > 0.125f ||
+							fabsf(otherRef.lowY - (forward ? a[1] : b[1])) > 0.125f ||
+							fabsf(otherRef.highY - (forward ? b[1] : a[1])) > 0.125f)
+							continue;
+
+						std::vector<int> boundary;
+						boundary.reserve(left.verts.size() + right.verts.size() - 2);
+						// Follow the left polygon after the shared edge, then
+						// continue around the right polygon. The common edge is omitted.
+						for (size_t step = 1; step < left.verts.size(); step++)
+							boundary.push_back(left.verts[(edge + step) % left.verts.size()]);
+						for (size_t step = 1; step + 1 < right.verts.size(); step++)
+							boundary.push_back(right.verts[(otherRef.edge + step + 1) % right.verts.size()]);
+						if (boundary.size() > 6 || !IsConvexDirectPolygon(boundary, vertices))
+							continue;
+
+						DirectPolygon combined;
+						combined.verts.swap(boundary);
+						memcpy(combined.normal, left.normal, sizeof(combined.normal));
+						combined.planeD = left.planeD;
+						combined.area = left.area + right.area;
+						mergedPolygons.push_back(combined);
+						consumed[poly] = 1;
+						consumed[otherRef.poly] = 1;
+						mergedCount++;
+						merged = true;
+					}
+				}
+
+				if (!merged && !consumed[poly])
+				{
+					mergedPolygons.push_back(polygons[poly]);
+					consumed[poly] = 1;
+				}
+			}
+
+			polygons.swap(mergedPolygons);
+			if (mergedCount == 0)
+				break;
+		}
+
+		if (polygons.empty())
+			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
+		if (polygons.size() > 24000)
+			return Fail(error, errorSize, "direct generator: simplified mesh exceeds 24000 polygons; reduce source geometry or adjust map");
+
+		// Connect adjacent polygons. Coplanar shared edges are already merged;
+		// remaining opposite edges may connect across a GoldSrc step <=17 units.
+		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
+		edgeMap.reserve(polygons.size() * 2);
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+			{
+				const int from = polygons[poly].verts[edge];
+				const int to = polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()];
 				const float *a = &vertices[from * 3];
 				const float *b = &vertices[to * 3];
 				bool forward = false;
 				const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
 				if (key.ax == key.bx && key.az == key.bz)
 					continue;
-
 				DirectEdgeRef ref;
 				ref.poly = static_cast<int>(poly);
-				ref.edge = edge;
+				ref.edge = static_cast<int>(edge);
 				ref.forward = forward;
 				ref.lowY = forward ? a[1] : b[1];
 				ref.highY = forward ? b[1] : a[1];
@@ -1143,7 +1316,9 @@ namespace
 			}
 		}
 
-		std::vector<int> neighbours(triangles.size() * 3, -1);
+		std::vector<std::vector<int> > neighbours(polygons.size());
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+			neighbours[poly].assign(polygons[poly].verts.size(), -1);
 		for (std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::iterator
 			group = edgeMap.begin(); group != edgeMap.end(); ++group)
 		{
@@ -1151,18 +1326,15 @@ namespace
 			for (size_t i = 0; i < refs.size(); i++)
 			{
 				const DirectEdgeRef &left = refs[i];
-				if (neighbours[left.poly * 3 + left.edge] >= 0)
+				if (neighbours[left.poly][left.edge] >= 0)
 					continue;
-
 				int best = -1;
 				float bestGap = MAX_CLIMB + 1.0f;
 				for (size_t j = 0; j < refs.size(); j++)
 				{
-					if (i == j || refs[j].poly == left.poly || refs[j].forward == left.forward)
+					if (i == j || refs[j].poly == left.poly || refs[j].forward == left.forward ||
+						neighbours[refs[j].poly][refs[j].edge] >= 0)
 						continue;
-					if (neighbours[refs[j].poly * 3 + refs[j].edge] >= 0)
-						continue;
-
 					const float gap = fmaxf(fabsf(left.lowY - refs[j].lowY),
 						fabsf(left.highY - refs[j].highY));
 					if (gap <= MAX_CLIMB + 0.001f && gap < bestGap)
@@ -1171,28 +1343,24 @@ namespace
 						best = static_cast<int>(j);
 					}
 				}
-
 				if (best >= 0)
 				{
 					const DirectEdgeRef &right = refs[best];
-					neighbours[left.poly * 3 + left.edge] = right.poly;
-					neighbours[right.poly * 3 + right.edge] = left.poly;
+					neighbours[left.poly][left.edge] = right.poly;
+					neighbours[right.poly][right.edge] = left.poly;
 				}
 			}
 		}
 
-		// Remove tiny isolated BSP floor islands. This is geometry-area based,
-		// not a raster-cell rule, so a long narrow strip survives while tiny
-		// decorative faces and pixel-sized fragments do not become destinations.
+		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 64.0f;
-		std::vector<unsigned char> visited(triangles.size(), 0);
-		std::vector<unsigned char> keep(triangles.size(), 0);
+		std::vector<unsigned char> visited(polygons.size(), 0);
+		std::vector<unsigned char> keep(polygons.size(), 0);
 		std::vector<int> stack;
-		for (size_t seed = 0; seed < triangles.size(); seed++)
+		for (size_t seed = 0; seed < polygons.size(); seed++)
 		{
 			if (visited[seed])
 				continue;
-
 			stack.clear();
 			stack.push_back(static_cast<int>(seed));
 			visited[seed] = 1;
@@ -1200,10 +1368,10 @@ namespace
 			for (size_t cursor = 0; cursor < stack.size(); cursor++)
 			{
 				const int poly = stack[cursor];
-				componentArea += triangles[poly].area;
-				for (int edge = 0; edge < 3; edge++)
+				componentArea += polygons[poly].area;
+				for (size_t edge = 0; edge < neighbours[poly].size(); edge++)
 				{
-					const int next = neighbours[poly * 3 + edge];
+					const int next = neighbours[poly][edge];
 					if (next >= 0 && !visited[next])
 					{
 						visited[next] = 1;
@@ -1211,7 +1379,6 @@ namespace
 					}
 				}
 			}
-
 			if (componentArea >= MIN_DIRECT_COMPONENT_AREA)
 			{
 				for (size_t i = 0; i < stack.size(); i++)
@@ -1219,52 +1386,49 @@ namespace
 			}
 		}
 
-		std::vector<int> polyRemap(triangles.size(), -1);
+		std::vector<int> polyRemap(polygons.size(), -1);
 		std::vector<int> vertexRemap(vertices.size() / 3, -1);
 		std::vector<float> keptVertices;
-		std::vector<DirectTriangle> keptTriangles;
-		for (size_t poly = 0; poly < triangles.size(); poly++)
+		std::vector<DirectPolygon> keptPolygons;
+		for (size_t poly = 0; poly < polygons.size(); poly++)
 		{
 			if (!keep[poly])
 				continue;
-
-			DirectTriangle kept = triangles[poly];
-			for (int corner = 0; corner < 3; corner++)
+			DirectPolygon kept = polygons[poly];
+			for (size_t corner = 0; corner < kept.verts.size(); corner++)
 			{
-				const int oldVertex = kept.v[corner];
+				const int oldVertex = kept.verts[corner];
 				if (vertexRemap[oldVertex] < 0)
 				{
 					vertexRemap[oldVertex] = static_cast<int>(keptVertices.size() / 3);
 					const float *p = &vertices[oldVertex * 3];
 					keptVertices.insert(keptVertices.end(), p, p + 3);
 				}
-				kept.v[corner] = vertexRemap[oldVertex];
+				kept.verts[corner] = vertexRemap[oldVertex];
 			}
-			polyRemap[poly] = static_cast<int>(keptTriangles.size());
-			keptTriangles.push_back(kept);
+			polyRemap[poly] = static_cast<int>(keptPolygons.size());
+			keptPolygons.push_back(kept);
 		}
 
-		if (keptTriangles.empty())
+		if (keptPolygons.empty())
 			return Fail(error, errorSize, "direct generator: all floor geometry was below the minimum island area");
-		if (keptTriangles.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
-			return Fail(error, errorSize, "direct generator: map exceeds the single-tile 65535 polygon/vertex limit");
+		if (keptPolygons.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
+			return Fail(error, errorSize, "direct generator: simplified map exceeds Detour's single-tile 65535 polygon/vertex limit");
 
-		const int nvp = 3;
-		const int polyCount = static_cast<int>(keptTriangles.size());
+		const int nvp = 6;
+		const int polyCount = static_cast<int>(keptPolygons.size());
 		const int vertexCount = static_cast<int>(keptVertices.size() / 3);
 		std::vector<unsigned short> polys(polyCount * nvp * 2, 0xffff);
 		std::vector<unsigned char> areas(polyCount, AREA_STAND);
 		std::vector<unsigned short> flags(polyCount, 1);
-
-		for (size_t oldPoly = 0; oldPoly < triangles.size(); oldPoly++)
+		for (size_t oldPoly = 0; oldPoly < polygons.size(); oldPoly++)
 		{
 			const int newPoly = polyRemap[oldPoly];
 			if (newPoly < 0)
 				continue;
-
-			for (int edge = 0; edge < 3; edge++)
+			for (size_t edge = 0; edge < neighbours[oldPoly].size(); edge++)
 			{
-				const int oldNeighbour = neighbours[oldPoly * 3 + edge];
+				const int oldNeighbour = neighbours[oldPoly][edge];
 				const int newNeighbour = oldNeighbour >= 0 ? polyRemap[oldNeighbour] : -1;
 				if (newNeighbour >= 0)
 					polys[newPoly * nvp * 2 + nvp + edge] =
@@ -1273,9 +1437,9 @@ namespace
 		}
 		for (int poly = 0; poly < polyCount; poly++)
 		{
-			for (int corner = 0; corner < 3; corner++)
+			for (size_t corner = 0; corner < keptPolygons[poly].verts.size(); corner++)
 				polys[poly * nvp * 2 + corner] =
-					static_cast<unsigned short>(keptTriangles[poly].v[corner]);
+					static_cast<unsigned short>(keptPolygons[poly].verts[corner]);
 		}
 
 		float bmin[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
@@ -1333,7 +1497,7 @@ namespace
 		params.buildBvTree = true;
 
 		if (!dtCreateNavMeshData(&params, navDataOut, navSizeOut))
-			return Fail(error, errorSize, "direct generator: Detour rejected the BSP triangle mesh");
+			return Fail(error, errorSize, "direct generator: Detour rejected the simplified BSP polygon mesh");
 		return true;
 	}
 
