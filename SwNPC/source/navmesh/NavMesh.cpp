@@ -235,9 +235,9 @@ namespace
 		}
 	}
 
-	// Close only very narrow holes in a walkable surface. The support test is
-	// performed against the original raster, so a filled cell cannot recursively
-	// grow a bridge across an arbitrarily large opening.
+	// Close narrow seams between adjacent walkable brush surfaces. The support test
+	// uses the original raster, so synthetic spans cannot recursively grow a bridge
+	// across an arbitrarily large opening.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield, int walkableClimb)
 	{
 		struct GapFill { int x, z; unsigned short floor; };
@@ -249,11 +249,11 @@ namespace
 			for (int x = 0; x < heightfield.width; x++)
 			{
 				int bestDifference = 3;
-				int bestDistance = 5;
+				int bestDistance = 7;
 				int bestFloor = -1;
 				for (int d = 0; d < 4; d++)
 				{
-					for (int a = 1; a <= 3; a++)
+					for (int a = 1; a <= 5; a++)
 					{
 						const int ax = x + directions[d][0] * a;
 						const int az = z + directions[d][1] * a;
@@ -261,7 +261,7 @@ namespace
 							break;
 
 						const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
-						for (int b = 1; b <= 3 && a + b <= 4; b++)
+						for (int b = 1; b <= 5 && a + b <= 6; b++)
 						{
 							const int bx = x - directions[d][0] * b;
 							const int bz = z - directions[d][1] * b;
@@ -572,7 +572,7 @@ namespace swnav
 
 		// NPCs cannot fall through narrow seams between adjacent brush planks.
 		// Bridge only holes with opposing, same-height walkable support within
-		// four cells; larger openings and genuine ledges remain unfilled.
+		// six cells (48 world units); larger openings and genuine ledges remain unfilled.
 		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
 		SmoothSmallWalkableRidges(*data.solid);
 
