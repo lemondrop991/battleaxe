@@ -29,6 +29,7 @@ namespace swnav
 		float cellSize; // 0 selects automatic horizontal resolution.
 		float cellHeight; // Vertical raster resolution in world units.
 		float maxSlope;
+		int filterLedgeEdges; // 0 keeps floor edges; movement hull support decides if they are usable.
 		int maxGridCells;
 		int regionMinArea;
 		int regionMergeArea;
@@ -40,7 +41,7 @@ namespace swnav
 		int gapFillMaxSearchCells;
 
 		BuildSettings(void) :
-			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f),
+			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0),
 			maxGridCells(2000000), regionMinArea(16), regionMergeArea(64),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
