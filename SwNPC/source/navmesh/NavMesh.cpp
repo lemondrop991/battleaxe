@@ -98,7 +98,8 @@ namespace
 		}
 
 		// Sky, triggers and liquid surfaces are not floors or walls.
-		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 || name[0] == '!';
+		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 ||
+			strcmp(name, "origin") == 0 || name[0] == '!';
 	}
 
 	void RotateGoldVector(const float *input, const float *angles, float *output)
@@ -268,7 +269,12 @@ namespace
 				else if (key == "angles")
 					sscanf_s(value.c_str(), "%f %f %f", &angles[0], &angles[1], &angles[2]);
 				else if (key == "angle")
-					angles[1] = static_cast<float>(atof(value.c_str()));
+				{
+					const float angle = static_cast<float>(atof(value.c_str()));
+					if (angle == -1.0f) angles[0] = -90.0f; // GoldSrc special up direction.
+					else if (angle == -2.0f) angles[0] = 90.0f; // GoldSrc special down direction.
+					else angles[1] = angle;
+				}
 				else if (key == "spawnflags")
 					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
@@ -279,7 +285,7 @@ namespace
 			const bool triggerOnlyBreakable =
 				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
 			const bool staticBrush = directGeometry ?
-				(className == "func_wall" || triggerOnlyBreakable) :
+				(className == "func_wall" || className == "func_conveyor" || triggerOnlyBreakable) :
 				(className == "func_wall" || className == "func_wall_toggle" ||
 					className == "func_button" || triggerOnlyBreakable);
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
