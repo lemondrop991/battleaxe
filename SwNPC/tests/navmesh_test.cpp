@@ -147,15 +147,23 @@ int main()
 		settings.regionMinArea = 0;
 		settings.regionMergeArea = 0;
 		settings.filterLedgeEdges = 0;
+		settings.edgeSupportOverhang = 0.0f;
+		const Point overhangingA = { -400, 10, 0 };
+		const Point overhangingB = { 400, 10, 0 };
 
-		const int n = Path(m, a, b, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"narrow cliffside: keep floor when NPC hull can overhang the ledge");
+		const int unexpanded = Path(m, overhangingA, overhangingB, p, partial, &settings);
+		Check(unexpanded >= 2 && !partial && fabs(p[0].pos.y - 10.0f) > 4.0f,
+			"narrow cliffside: without support expansion origins snap back onto the strip");
+
+		settings.edgeSupportOverhang = 16.0f;
+		const int expanded = Path(m, overhangingA, overhangingB, p, partial, &settings);
+		Check(expanded >= 2 && !partial && fabs(p[0].pos.y - 10.0f) < 4.0f,
+			"narrow cliffside: AABB support expansion preserves overhanging origins");
 
 		settings.filterLedgeEdges = 1;
-		const int conservative = Path(m, a, b, p, partial, &settings);
+		const int conservative = Path(m, overhangingA, overhangingB, p, partial, &settings);
 		Check(conservative == 0 || partial,
-			"narrow cliffside: optional conservative filter removes edge spans");
+			"narrow cliffside: conservative filter still removes source edge spans");
 	}
 	{ // wall with a gap at +y
 		Map m;
