@@ -204,6 +204,21 @@ int main()
 	}
 
 
+
+	{ // dense direct BSP face is simplified into a small set of convex polygons
+		Map m;
+		m.Floor(-512, -512, 512, 512, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() > 0 && mesh.PolyCount() <= 128,
+			"direct BSP: large coplanar floor simplifies to at most 128 polygons");
+	}
+
 	{ // direct BSP geometry: open floor is triangulated without Recast rasterization
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
