@@ -101,7 +101,28 @@ namespace
 		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 || name[0] == '!';
 	}
 
-	void AddModel(const unsigned char *bsp, const Header &header, int modelIndex, const float *offset, Geometry &out)
+	void RotateGoldVector(const float *input, const float *angles, float *output)
+	{
+		const float pitch = angles[0] * 0.01745329251994329577f;
+		const float yaw = angles[1] * 0.01745329251994329577f;
+		const float roll = angles[2] * 0.01745329251994329577f;
+		const float sp = sinf(pitch), cp = cosf(pitch);
+		const float sy = sinf(yaw), cy = cosf(yaw);
+		const float sr = sinf(roll), cr = cosf(roll);
+
+		// GoldSrc AngleVectors basis: forward, -right, up.
+		const float forward[3] = { cp * cy, cp * sy, -sp };
+		const float right[3] = { -sr * sp * cy + cr * sy,
+			-sr * sp * sy - cr * cy, -sr * cp };
+		const float up[3] = { cr * sp * cy + sr * sy,
+			cr * sp * sy - sr * cy, cr * cp };
+		for (int axis = 0; axis < 3; axis++)
+			output[axis] = input[0] * forward[axis] -
+				input[1] * right[axis] + input[2] * up[axis];
+	}
+
+	void AddModel(const unsigned char *bsp, const Header &header, int modelIndex,
+		const float *offset, Geometry &out, const float *angles = 0)
 	{
 		int numModels, numFaces, numPlanes, numVerts, numEdges, numSurfEdges, numTexInfo;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -146,7 +167,14 @@ namespace
 				if (v >= numVerts)
 					break;
 
-				const float gold[3] = { verts[v * 3] + offset[0], verts[v * 3 + 1] + offset[1], verts[v * 3 + 2] + offset[2] };
+				const float local[3] = { verts[v * 3], verts[v * 3 + 1], verts[v * 3 + 2] };
+				float transformed[3];
+				if (angles)
+					RotateGoldVector(local, angles, transformed);
+				else
+					memcpy(transformed, local, sizeof(transformed));
+				const float gold[3] = { transformed[0] + offset[0],
+					transformed[1] + offset[1], transformed[2] + offset[2] };
 				float rc[3];
 				ToRecast(gold, rc);
 				out.verts.insert(out.verts.end(), rc, rc + 3);
@@ -156,8 +184,13 @@ namespace
 			// The face's plane says which way it points; wind triangles to match,
 			// because Recast decides walkability from the winding.
 			const float sign = face.side ? -1.0f : 1.0f;
-			const float goldNormal[3] = { planes[planeIndex].normal[0] * sign,
+			const float localNormal[3] = { planes[planeIndex].normal[0] * sign,
 				planes[planeIndex].normal[1] * sign, planes[planeIndex].normal[2] * sign };
+			float goldNormal[3];
+			if (angles)
+				RotateGoldVector(localNormal, angles, goldNormal);
+			else
+				memcpy(goldNormal, localNormal, sizeof(goldNormal));
 			float normal[3];
 			ToRecast(goldNormal, normal);
 
@@ -205,7 +238,7 @@ namespace
 
 	// Static solid brush entities are included. Ordinary damageable breakables
 	// are omitted; trigger-only breakables remain solid for navigation.
-	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out)
+	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out, bool directGeometry = false)
 	{
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
@@ -222,6 +255,7 @@ namespace
 
 			std::string key, value, className, model;
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
+			float angles[3] = { 0.0f, 0.0f, 0.0f };
 			int spawnFlags = 0;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
@@ -231,6 +265,10 @@ namespace
 					model = value;
 				else if (key == "origin")
 					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+				else if (key == "angles")
+					sscanf_s(value.c_str(), "%f %f %f", &angles[0], &angles[1], &angles[2]);
+				else if (key == "angle")
+					angles[1] = static_cast<float>(atof(value.c_str()));
 				else if (key == "spawnflags")
 					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
@@ -240,11 +278,12 @@ namespace
 			// shot or touched apart, and must remain solid navigation geometry.
 			const bool triggerOnlyBreakable =
 				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
-			const bool staticBrush =
-				className == "func_wall" || className == "func_wall_toggle" ||
-				className == "func_button" || triggerOnlyBreakable;
+			const bool staticBrush = directGeometry ?
+				(className == "func_wall" || triggerOnlyBreakable) :
+				(className == "func_wall" || className == "func_wall_toggle" ||
+					className == "func_button" || triggerOnlyBreakable);
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
-				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out);
+				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
 		}
 	}
 
@@ -1451,7 +1490,7 @@ namespace swnav
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
-		AddSolidEntities(bsp, header, geometry);
+		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
