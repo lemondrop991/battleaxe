@@ -710,7 +710,7 @@ namespace swnav
 		Clear();
 	}
 
-	bool NavMesh::Save(const char *path) const
+	bool NavMesh::Save(const char *path, float standClearance, float crouchClearance) const
 	{
 		if (!IsLoaded() || !path)
 			return false;
@@ -720,7 +720,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 3;
+		const unsigned int version = 4;
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
 		if (!file)
@@ -728,13 +728,15 @@ namespace swnav
 
 		const bool ok = fwrite(&magic, sizeof(magic), 1, file) == 1 &&
 			fwrite(&version, sizeof(version), 1, file) == 1 &&
+			fwrite(&standClearance, sizeof(standClearance), 1, file) == 1 &&
+			fwrite(&crouchClearance, sizeof(crouchClearance), 1, file) == 1 &&
 			fwrite(&tile->dataSize, sizeof(tile->dataSize), 1, file) == 1 &&
 			fwrite(tile->data, 1, tile->dataSize, file) == (size_t)tile->dataSize;
 		fclose(file);
 		return ok;
 	}
 
-	bool NavMesh::Load(const char *path)
+	bool NavMesh::Load(const char *path, float standClearance, float crouchClearance)
 	{
 		Clear();
 		if (!path)
@@ -746,11 +748,17 @@ namespace swnav
 			return false;
 
 		unsigned int magic = 0, version = 0;
+		float savedStandClearance = 0.0f, savedCrouchClearance = 0.0f;
 		int dataSize = 0;
 		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
+			fread(&savedStandClearance, sizeof(savedStandClearance), 1, file) == 1 &&
+			fread(&savedCrouchClearance, sizeof(savedCrouchClearance), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 3 && dataSize > 0 && dataSize <= 64 * 1024 * 1024;
+			magic == 0x4D4E5753 && version == 4 &&
+			fabsf(savedStandClearance - standClearance) <= 0.0001f &&
+			fabsf(savedCrouchClearance - crouchClearance) <= 0.0001f &&
+			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
 		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
 		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
