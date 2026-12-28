@@ -407,6 +407,25 @@ static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, 10, LINE_SIMPLE);
 }
 
+static void DrawAimCross(const Vector &point, bool onNavMesh)
+{
+	const Color color = onNavMesh ? Color(0, 255, 0, 255) : Color(255, 0, 0, 255);
+	const float size = 6.0f;
+	const Vector centre(point.x, point.y, point.z + 2.0f);
+	DrawLine(g_hostEntity, centre - Vector(size, 0.0f, 0.0f),
+		centre + Vector(size, 0.0f, 0.0f), color, 8, 0, 0, 10, LINE_SIMPLE);
+	DrawLine(g_hostEntity, centre - Vector(0.0f, size, 0.0f),
+		centre + Vector(0.0f, size, 0.0f), color, 8, 0, 0, 10, LINE_SIMPLE);
+	DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
+		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, 10, LINE_SIMPLE);
+}
+
+static void DrawPolygonLink(const swnav::Point &a, const swnav::Point &b)
+{
+	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 3.0f), Vector(b.x, b.y, b.z + 3.0f),
+		Color(255, 255, 0, 235), 7, 0, 0, 10, LINE_SIMPLE);
+}
+
 void NavMeshFrame(void)
 {
 	const int mode = NavMeshMode();
@@ -491,8 +510,14 @@ void NavMeshFrame(void)
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
 		TraceResult tr;
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
-		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : aimEnd;
+		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 		g_navMesh.VisitEdgesNear(centre, 300.0f, 120, DrawEdge);
+
+		// Crosshair point is green only when it lands on an active polygon.
+		// Draw the picked polygon's neighbour links last so they remain clear.
+		swnav::Point navSurface;
+		const bool onNavMesh = g_navMesh.VisitPolygonLinks(centre, navSurface, DrawPolygonLink);
+		DrawAimCross(aimPoint, onNavMesh);
 	}
 }
