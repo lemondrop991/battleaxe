@@ -687,6 +687,15 @@ namespace
 				other->v.solid == SOLID_BSP)
 				continue;
 
+			// SwNPCs use their own movement solver and are updated on separate
+			// think ticks. Making them hard blockers for one another creates a
+			// reciprocal deadlock: one NPC can only leave a ledge when another
+			// pushes into it, then the second NPC inherits the same blockage.
+			// Keep collision against players and non-SwNPC entities, but allow
+			// registered SwNPCs to pass through one another.
+			if (g_npcManager != null && g_npcManager->IsSwNPC(other) != null)
+				continue;
+
 			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
 				maxs.y <= other->v.absmin.y || mins.y >= other->v.absmax.y ||
 				maxs.z <= other->v.absmin.z || mins.z >= other->v.absmax.z)
