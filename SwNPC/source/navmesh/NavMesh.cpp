@@ -927,6 +927,291 @@ namespace
 		}
 	};
 
+
+	struct DirectLineKey
+	{
+		int dx, dz, offset;
+		bool operator==(const DirectLineKey &other) const
+		{
+			return dx == other.dx && dz == other.dz && offset == other.offset;
+		}
+	};
+
+	struct DirectLineHash
+	{
+		size_t operator()(const DirectLineKey &key) const
+		{
+			size_t h = static_cast<size_t>(key.dx) * 73856093u;
+			h ^= static_cast<size_t>(key.dz) * 19349663u;
+			h ^= static_cast<size_t>(key.offset) * 83492791u;
+			return h;
+		}
+	};
+
+	struct DirectLineRef
+	{
+		int poly, edge;
+		bool forward;
+		float t0, t1;
+		float y0, y1;
+	};
+
+	struct DirectLinePoint
+	{
+		float t, x, z, y;
+		int poly;
+		bool forward;
+	};
+
+	struct DirectLineGroup
+	{
+		float dirX, dirZ;
+		std::vector<DirectLineRef> edges;
+		std::vector<DirectLinePoint> points;
+		DirectLineGroup() : dirX(0.0f), dirZ(0.0f) {}
+	};
+
+	struct DirectSplitPoint
+	{
+		float t, x, z;
+	};
+
+	// Build a stable key for a projected X/Z line. Quantized direction and
+	// perpendicular offset let differently segmented BSP edges share a group.
+	DirectLineKey MakeDirectLineKey(const float *a, const float *b, bool &forward,
+		float &dirX, float &dirZ)
+	{
+		const float dx = b[0] - a[0], dz = b[2] - a[2];
+		const float length = sqrtf(dx * dx + dz * dz);
+		float ux = length > 0.001f ? dx / length : 0.0f;
+		float uz = length > 0.001f ? dz / length : 0.0f;
+		forward = ux > 0.000001f || (fabsf(ux) <= 0.000001f && uz >= 0.0f);
+		if (!forward)
+		{
+			ux = -ux;
+			uz = -uz;
+		}
+
+		const int qx = static_cast<int>(floorf(ux * 4096.0f + 0.5f));
+		const int qz = static_cast<int>(floorf(uz * 4096.0f + 0.5f));
+		dirX = static_cast<float>(qx) / 4096.0f;
+		dirZ = static_cast<float>(qz) / 4096.0f;
+		const float quantizedLength = sqrtf(dirX * dirX + dirZ * dirZ);
+		if (quantizedLength > 0.001f)
+		{
+			dirX /= quantizedLength;
+			dirZ /= quantizedLength;
+		}
+
+		DirectLineKey key;
+		key.dx = qx;
+		key.dz = qz;
+		key.offset = QuantizeDirect(-dirZ * a[0] + dirX * a[2]);
+		return key;
+	}
+
+	// Split long polygon edges wherever an opposing BSP edge begins or ends.
+	// Detour stores one neighbour per polygon edge, so matching a long edge to
+	// several shorter edges requires conforming both boundaries first. Oversized
+	// results are fanned around an interior point so every boundary segment keeps
+	// its own Detour edge and can connect to the correct neighbour.
+	bool SplitDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
+		std::vector<float> &vertices)
+	{
+		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> lineGroups;
+		lineGroups.reserve(polygons.size() * 2);
+
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+			{
+				const float *a = &vertices[polygons[poly].verts[edge] * 3];
+				const float *b = &vertices[polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()] * 3];
+				bool forward = false;
+				float dirX = 0.0f, dirZ = 0.0f;
+				const DirectLineKey key = MakeDirectLineKey(a, b, forward, dirX, dirZ);
+				if (fabsf((b[0] - a[0]) * dirX + (b[2] - a[2]) * dirZ) <= 0.125f)
+					continue;
+
+				DirectLineGroup &group = lineGroups[key];
+				if (group.edges.empty())
+				{
+					group.dirX = dirX;
+					group.dirZ = dirZ;
+				}
+
+				DirectLineRef ref;
+				ref.poly = static_cast<int>(poly);
+				ref.edge = static_cast<int>(edge);
+				ref.forward = forward;
+				ref.t0 = a[0] * dirX + a[2] * dirZ;
+				ref.t1 = b[0] * dirX + b[2] * dirZ;
+				ref.y0 = a[1];
+				ref.y1 = b[1];
+				group.edges.push_back(ref);
+
+				DirectLinePoint first;
+				first.t = ref.t0; first.x = a[0]; first.z = a[2]; first.y = a[1];
+				first.poly = static_cast<int>(poly); first.forward = forward;
+				group.points.push_back(first);
+				DirectLinePoint second;
+				second.t = ref.t1; second.x = b[0]; second.z = b[2]; second.y = b[1];
+				second.poly = static_cast<int>(poly); second.forward = forward;
+				group.points.push_back(second);
+			}
+		}
+
+		std::vector<std::vector<std::vector<DirectSplitPoint> > > splits(polygons.size());
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+			splits[poly].resize(polygons[poly].verts.size());
+
+		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::iterator
+			groupIt = lineGroups.begin(); groupIt != lineGroups.end(); ++groupIt)
+		{
+			DirectLineGroup &group = groupIt->second;
+			std::sort(group.points.begin(), group.points.end(),
+				[](const DirectLinePoint &a, const DirectLinePoint &b) { return a.t < b.t; });
+
+			for (size_t edgeIndex = 0; edgeIndex < group.edges.size(); edgeIndex++)
+			{
+				const DirectLineRef &edge = group.edges[edgeIndex];
+				const float low = fminf(edge.t0, edge.t1) + 0.0625f;
+				const float high = fmaxf(edge.t0, edge.t1) - 0.0625f;
+				if (high <= low)
+					continue;
+
+				std::vector<DirectLinePoint>::const_iterator point =
+					std::lower_bound(group.points.begin(), group.points.end(), low,
+						[](const DirectLinePoint &candidate, float value) { return candidate.t < value; });
+				for (; point != group.points.end() && point->t < high; ++point)
+				{
+					if (point->poly == edge.poly || point->forward == edge.forward)
+						continue;
+
+					const float fraction = (point->t - edge.t0) / (edge.t1 - edge.t0);
+					if (fraction <= 0.0f || fraction >= 1.0f)
+						continue;
+					const float edgeY = edge.y0 + (edge.y1 - edge.y0) * fraction;
+					if (fabsf(edgeY - point->y) > MAX_CLIMB + 0.001f)
+						continue;
+
+					DirectSplitPoint split;
+					split.t = point->t;
+					split.x = point->x;
+					split.z = point->z;
+					splits[edge.poly][edge.edge].push_back(split);
+				}
+			}
+		}
+
+		std::vector<DirectPolygon> splitPolygons;
+		splitPolygons.reserve(polygons.size());
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			const DirectPolygon &source = polygons[poly];
+			std::vector<int> boundary;
+			boundary.reserve(source.verts.size() + 4);
+			for (size_t edge = 0; edge < source.verts.size(); edge++)
+			{
+				const int from = source.verts[edge];
+				const int to = source.verts[(edge + 1) % source.verts.size()];
+				boundary.push_back(from);
+
+				std::vector<DirectSplitPoint> &edgeSplits = splits[poly][edge];
+				if (edgeSplits.empty())
+					continue;
+
+				const float *a = &vertices[from * 3];
+				const float *b = &vertices[to * 3];
+				bool forward = false;
+				float dirX = 0.0f, dirZ = 0.0f;
+				MakeDirectLineKey(a, b, forward, dirX, dirZ);
+				const float t0 = a[0] * dirX + a[2] * dirZ;
+				const float t1 = b[0] * dirX + b[2] * dirZ;
+				std::sort(edgeSplits.begin(), edgeSplits.end(),
+					[forward](const DirectSplitPoint &left, const DirectSplitPoint &right)
+					{ return forward ? left.t < right.t : left.t > right.t; });
+
+				float previousT = forward ? -FLT_MAX : FLT_MAX;
+				for (size_t splitIndex = 0; splitIndex < edgeSplits.size(); splitIndex++)
+				{
+					const DirectSplitPoint &split = edgeSplits[splitIndex];
+					if (fabsf(split.t - previousT) <= 0.0625f ||
+						fabsf(split.t - t0) <= 0.0625f || fabsf(split.t - t1) <= 0.0625f)
+						continue;
+					const float fraction = (split.t - t0) / (t1 - t0);
+					if (fraction <= 0.0f || fraction >= 1.0f)
+						continue;
+
+					const int vertex = static_cast<int>(vertices.size() / 3);
+					vertices.push_back(split.x);
+					vertices.push_back(a[1] + (b[1] - a[1]) * fraction);
+					vertices.push_back(split.z);
+					boundary.push_back(vertex);
+					previousT = split.t;
+				}
+			}
+
+			if (boundary.size() <= 6)
+			{
+				DirectPolygon kept = source;
+				kept.verts.swap(boundary);
+				splitPolygons.push_back(kept);
+			}
+			else
+			{
+				float centre[3] = { 0.0f, 0.0f, 0.0f };
+				for (size_t corner = 0; corner < boundary.size(); corner++)
+				{
+					const float *p = &vertices[boundary[corner] * 3];
+					centre[0] += p[0];
+					centre[1] += p[1];
+					centre[2] += p[2];
+				}
+				const float inverseCount = 1.0f / static_cast<float>(boundary.size());
+				centre[0] *= inverseCount;
+				centre[1] *= inverseCount;
+				centre[2] *= inverseCount;
+				const int centreIndex = static_cast<int>(vertices.size() / 3);
+				vertices.insert(vertices.end(), centre, centre + 3);
+
+				for (size_t edge = 0; edge < boundary.size(); edge++)
+				{
+					const float *c = &vertices[centreIndex * 3];
+					const float *a = &vertices[boundary[edge] * 3];
+					const float *b = &vertices[boundary[(edge + 1) % boundary.size()] * 3];
+					const float ab[3] = { a[0] - c[0], a[1] - c[1], a[2] - c[2] };
+					const float ac[3] = { b[0] - c[0], b[1] - c[1], b[2] - c[2] };
+					const float cross[3] = {
+						ab[1] * ac[2] - ab[2] * ac[1],
+						ab[2] * ac[0] - ab[0] * ac[2],
+						ab[0] * ac[1] - ab[1] * ac[0]
+					};
+					const float area = 0.5f * sqrtf(cross[0] * cross[0] +
+						cross[1] * cross[1] + cross[2] * cross[2]);
+					if (area <= 0.001f)
+						continue;
+
+					DirectPolygon triangle;
+					triangle.verts.push_back(centreIndex);
+					triangle.verts.push_back(boundary[edge]);
+					triangle.verts.push_back(boundary[(edge + 1) % boundary.size()]);
+					memcpy(triangle.normal, source.normal, sizeof(triangle.normal));
+					triangle.planeD = source.planeD;
+					triangle.area = area;
+					splitPolygons.push_back(triangle);
+					if (splitPolygons.size() >= 65534)
+						return false;
+				}
+			}
+			if (splitPolygons.size() >= 65534)
+				return false;
+		}
+
+		polygons.swap(splitPolygons);
+		return !polygons.empty();
+	}
+
 	struct DirectTriangle
 	{
 		int v[3];
@@ -1239,13 +1524,18 @@ namespace
 				break;
 		}
 
+		// Conform T-junctions and partial shared edges before Detour adjacency is encoded.
+		if (!SplitDirectPolygonEdges(polygons, vertices))
+			return Fail(error, errorSize, "direct generator: edge splitting exceeds the single-tile polygon limit");
+
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
 		if (polygons.size() > 24000)
 			return Fail(error, errorSize, "direct generator: simplified mesh exceeds 24000 polygons; reduce source geometry or adjust map");
 
-		// Connect adjacent polygons. Coplanar shared edges are already merged;
-		// remaining opposite edges may connect across a GoldSrc step <=17 units.
+		// Connect only conforming, oppositely oriented edge segments. The split
+		// pass above makes partial BSP edge overlaps explicit before this lookup;
+		// height differences are then constrained to GoldSrc's step limit.
 		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
 		edgeMap.reserve(polygons.size() * 2);
 		for (size_t poly = 0; poly < polygons.size(); poly++)
@@ -1525,7 +1815,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 19;
+		const unsigned int version = 20;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -1558,7 +1848,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 19 &&
+			magic == 0x4D4E5753 && version == 20 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -2132,8 +2422,8 @@ namespace swnav
 			// on both sides of the shared boundary.
 			for (int axis = 0; axis < 3; axis++)
 			{
-				from[axis] = sourceCentre[axis] * 0.55f + sourceEdge[axis] * 0.45f;
-				to[axis] = targetCentre[axis] * 0.55f + targetEdge[axis] * 0.45f;
+				from[axis] = sourceCentre[axis] * 0.15f + sourceEdge[axis] * 0.85f;
+				to[axis] = targetCentre[axis] * 0.15f + targetEdge[axis] * 0.85f;
 			}
 			visit(ToGold(from), ToGold(to));
 		}
