@@ -64,6 +64,14 @@ static void ApplyHighNavMeshPreset(void);
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 static int s_activeNavMeshMode = -1;
+static bool s_directClassificationPending = false;
+static int s_directClassificationCursor = 0;
+static int s_directClassificationTotal = 0;
+static int s_directClassificationRemoved = 0;
+static int s_directClassificationCrouch = 0;
+static int s_directClassificationLastLog = 0;
+static char s_directPendingNavPath[MAX_PATH] = "";
+static swnav::BuildSettings s_directPendingSettings;
 
 static float ClampNavMeshFloat(float value, float minimum, float maximum)
 {
@@ -243,6 +251,9 @@ void NavMeshReset(void)
 	s_buildTried = false;
 	s_nextDrawTime = 0.0f;
 	s_activeNavMeshMode = -1;
+	s_directClassificationPending = false;
+	s_directClassificationCursor = 0;
+	s_directClassificationTotal = 0;
 }
 
 // The mesh is built from visible faces, which do not include clip brushes, so
@@ -351,13 +362,28 @@ static void BuildForCurrentMap(bool forceBuild = false)
 		return;
 	}
 
-	int crouchPolygons = 0;
-	const int removed = settings.generatorMode == 2 ?
-		g_navMesh.Classify(ClassifyHullArea, &crouchPolygons) : g_navMesh.Validate(HullFits);
+	if (settings.generatorMode == 2)
+	{
+		// GoldSrc hull traces are engine calls and must not run in one giant
+		// server-command burst. Schedule direct-mesh classification in bounded
+		// frame batches; save only after every polygon has been classified.
+		s_directPendingSettings = settings;
+		strncpy_s(s_directPendingNavPath, sizeof(s_directPendingNavPath), navPath, _TRUNCATE);
+		s_directClassificationPending = true;
+		s_directClassificationCursor = 0;
+		s_directClassificationTotal = g_navMesh.PolyCount();
+		s_directClassificationRemoved = 0;
+		s_directClassificationCrouch = 0;
+		s_directClassificationLastLog = 0;
+		LogToFile("[NavMesh] Direct BSP geometry built: %d polygons; starting incremental GoldSrc hull validation",
+			s_directClassificationTotal);
+		return;
+	}
+
+	const int removed = g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath, settings))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked, %d crouch (%s, slope %.1f)",
-			navPath, g_navMesh.PolyCount(), removed, crouchPolygons,
-			settings.generatorMode == 2 ? "direct BSP" : "Recast", settings.maxSlope);
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (Recast, slope %.1f)",
+			navPath, g_navMesh.PolyCount(), removed, settings.maxSlope);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
@@ -366,6 +392,9 @@ static void BuildForCurrentMap(bool forceBuild = false)
 static void ForceNavMeshGeneration(void)
 {
 	g_navMesh.Clear();
+	s_directClassificationPending = false;
+	s_directClassificationCursor = 0;
+	s_directClassificationTotal = 0;
 	s_buildTried = true;
 	LogToFile("[NavMesh] Forced regeneration requested for %s", STRING(gpGlobals->mapname));
 	BuildForCurrentMap(true);
@@ -387,6 +416,9 @@ void NavMeshFrame(void)
 			g_navMesh.Clear();
 			s_buildTried = false;
 			s_activeNavMeshMode = 0;
+			s_directClassificationPending = false;
+			s_directClassificationCursor = 0;
+			s_directClassificationTotal = 0;
 		}
 		return;
 	}
@@ -397,6 +429,9 @@ void NavMeshFrame(void)
 		g_navMesh.Clear();
 		s_buildTried = false;
 		s_activeNavMeshMode = mode;
+		s_directClassificationPending = false;
+		s_directClassificationCursor = 0;
+		s_directClassificationTotal = 0;
 	}
 
 	if (!s_buildTried)
@@ -405,7 +440,45 @@ void NavMeshFrame(void)
 		BuildForCurrentMap();
 	}
 
-	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f &&
+	if (s_directClassificationPending)
+	{
+		int removed = 0;
+		int crouch = 0;
+		const int next = g_navMesh.ClassifyBatch(ClassifyHullArea,
+			s_directClassificationCursor, 96, &removed, &crouch);
+		if (next <= s_directClassificationCursor)
+		{
+			s_directClassificationPending = false;
+			LogToFile("[NavMesh] Direct BSP hull classification stopped: navmesh is no longer available");
+		}
+		else
+		{
+			s_directClassificationCursor = next;
+			s_directClassificationRemoved += removed;
+			s_directClassificationCrouch += crouch;
+
+			if (s_directClassificationCursor - s_directClassificationLastLog >= 1024)
+			{
+				s_directClassificationLastLog = s_directClassificationCursor;
+				LogToFile("[NavMesh] Direct BSP hull validation: %d/%d polygons",
+					s_directClassificationCursor, s_directClassificationTotal);
+			}
+
+			if (s_directClassificationCursor >= s_directClassificationTotal)
+			{
+				s_directClassificationPending = false;
+				if (g_navMesh.Save(s_directPendingNavPath, s_directPendingSettings))
+					LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked, %d crouch (direct BSP)",
+						s_directPendingNavPath, g_navMesh.PolyCount(),
+						s_directClassificationRemoved, s_directClassificationCrouch);
+				else
+					LogToFile("[NavMesh] Direct BSP mesh classified but could not save %s",
+						s_directPendingNavPath);
+			}
+		}
+	}
+
+	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f && !s_directClassificationPending &&
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + 1.0f;
