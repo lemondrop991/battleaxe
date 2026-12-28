@@ -108,7 +108,6 @@ void NPC::ResetNPC(void)
 	m_destOrigin = nullvec;
 	m_moveSpeed = 0.0f;
 	m_worldClipVerticalVelocity = 0.0f;
-	m_worldBlockedSince = -1.0f;
 	m_jumpAction = false;
 
 	m_deadActionTime = -1.0f;
@@ -234,8 +233,8 @@ void NPC::Spawn(Vector origin)
 		// A spawn can be valid even when its floor was filtered out of the
 		// navmesh. Use a vertical hull trace as a spawn-only floor fallback.
 		TraceResult floorTrace;
-		g_engfuncs.pfnTraceMonsterHull(m_iEntity, pev->origin,
-			pev->origin - Vector(0.0f, 0.0f, 4096.0f), ignore_monsters, m_iEntity, &floorTrace);
+		TraceHull(pev->origin, pev->origin - Vector(0.0f, 0.0f, 4096.0f),
+			ignore_monsters, human_hull, m_iEntity, &floorTrace);
 		if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
 		{
 			SET_ORIGIN(m_iEntity, floorTrace.vecEndPos);
@@ -671,11 +670,6 @@ void NPC::MoveAction(void)
 // against the world BSP. Other solid entities are still checked explicitly.
 namespace
 {
-	float NPCVectorDot(const Vector &a, const Vector &b)
-	{
-		return a.x * b.x + a.y * b.y + a.z * b.z;
-	}
-
 	bool NPCOverlapsSolidEntity(edict_t *self, const Vector &origin)
 	{
 		const Vector mins = origin + self->v.mins;
@@ -684,10 +678,7 @@ namespace
 		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
 			edict_t *other = INDEXENT(i);
-			// BSP brushes are tested by TraceMonsterHull so their real shape,
-			// not their broad-phase AABB, decides whether the NPC can pass.
-			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
-				other->v.solid == SOLID_BSP)
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX)
 				continue;
 
 			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
@@ -701,46 +692,20 @@ namespace
 		return false;
 	}
 
-	// The monster hull traces against world BSP and solid entities. This is
-	// important here: TraceHull alone only sees world geometry on some engines.
-	void TraceNPCMove(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
-	{
-		const float start[3] = { from.x, from.y, from.z };
-		const float end[3] = { to.x, to.y, to.z };
-		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
-	}
-
-	// Same BSP hull sweep, but ignore players/monsters when merely deciding
-	// whether a route is clear. Real movement still collides with them.
-	void TraceNPCWorldHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
-	{
-		const float start[3] = { from.x, from.y, from.z };
-		const float end[3] = { to.x, to.y, to.z };
-		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(self, start, end, ignore_monsters, self, &tr);
-	}
-
-	bool IsWalkableSurface(const TraceResult &tr)
-	{
-		if (tr.vecPlaneNormal.z <= 0.5f)
-			return false;
-
-		return FNullEnt(tr.pHit) || tr.pHit->v.solid == SOLID_BSP;
-	}
-
-	// Follow the actual floor under each movement micro-step, including ramps,
-	// func_wall tops and func_button lips.
+	// A downward hull trace follows the actual world/brush surface. Starting
+	// one step height above the candidate lets the NPC climb a normal GoldSrc
+	// step while tracking ramps continuously.
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
 		Vector &supported)
 	{
 		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
 		TraceResult tr;
-		TraceNPCMove(self, candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop), tr);
+		TraceHull(candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop),
+			ignore_monsters, human_hull, self, &tr);
 
-		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f && IsWalkableSurface(tr))
+		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.5f)
 		{
 			const float rise = tr.vecEndPos.z - previous.z;
 			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
@@ -753,13 +718,13 @@ namespace
 		return false;
 	}
 
-	// Only a tight fallback for the synthetic bridge seams which have no
-	// physical surface. Never use a distant polygon to pull the NPC across a wall.
+	// Fallback for very small synthetic bridge seams. Brush tops are handled by
+	// FindWalkableSupport/TryStepOntoBrushEntity, not by this nearest-poly snap.
 	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported)
 	{
 		const swnav::Point foot = { candidate.x, candidate.y, candidate.z + self->v.mins.z };
 		swnav::Point floor;
-		if (!g_navMesh.ProjectPoint(foot, floor, 6.0f, 8.0f))
+		if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, 12.0f))
 			return false;
 
 		supported = candidate;
@@ -767,158 +732,83 @@ namespace
 		return true;
 	}
 
-	bool IsWorldEntity(edict_t *entity)
+	// Low solid BSP entities (notably thin func_button lips) are valid steps.
+	// Resolve their top face explicitly if the downward trace starts inside
+	// their side due to the hull touching the riser.
+	bool TryStepOntoBrushEntity(edict_t *self, const Vector &previous,
+		const Vector &candidate, Vector &stepped)
 	{
-		return FNullEnt(entity) || entity == INDEXENT(0);
-	}
+		const float maxStep = 17.0f;
+		const float previousFoot = previous.z + self->v.mins.z;
+		const Vector candidateMins = candidate + self->v.mins;
+		const Vector candidateMaxs = candidate + self->v.maxs;
 
-	bool IsWorldOrBrushEntity(edict_t *entity)
-	{
-		return IsWorldEntity(entity) || entity->v.solid == SOLID_BSP;
-	}
-
-	// Step over low world/brush lips with the actual NPC hull. Dynamic entities
-	// are not step surfaces, so players and other NPCs still block movement.
-	bool TryStepUp(edict_t *self, const Vector &from, const Vector &offset, Vector &stepped)
-	{
-		const float stepHeight = 17.0f;
-		TraceResult up;
-		TraceNPCMove(self, from, from + Vector(0.0f, 0.0f, stepHeight), up);
-		if (up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f)
-			return false;
-
-		const Vector raised = up.vecEndPos;
-		const Vector forwardEnd = raised + offset;
-		TraceResult forward;
-		TraceNPCMove(self, raised, forwardEnd, forward);
-		if (forward.fStartSolid || forward.fAllSolid || forward.flFraction < 1.0f)
-			return false;
-
-		TraceResult down;
-		TraceNPCMove(self, forwardEnd + Vector(0.0f, 0.0f, 1.0f),
-			forwardEnd - Vector(0.0f, 0.0f, stepHeight), down);
-		if (down.fStartSolid || down.fAllSolid || down.flFraction >= 1.0f ||
-			!IsWalkableSurface(down))
-			return false;
-
-		const float rise = down.vecEndPos.z - from.z;
-		if (rise <= 0.1f || rise > stepHeight + 0.5f)
-			return false;
-
-		stepped = down.vecEndPos;
-		return !NPCOverlapsSolidEntity(self, stepped);
-	}
-
-	// Slide across the blocking plane rather than cutting through it. A second
-	// plane pass handles inside corners while retaining small per-frame steps.
-	bool TrySlideAlongSurface(edict_t *self, const Vector &from, const Vector &offset,
-		const TraceResult &firstHit, Vector &slid)
-	{
-		Vector current = firstHit.vecEndPos;
-		Vector remaining = offset * (1.0f - firstHit.flFraction);
-		float into = NPCVectorDot(remaining, firstHit.vecPlaneNormal);
-		if (into < 0.0f)
-			remaining = remaining - firstHit.vecPlaneNormal * into;
-
-		for (int attempt = 0; attempt < 2; attempt++)
+		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
-			if (GetDistance(remaining) < 0.05f)
-				break;
+			edict_t *other = INDEXENT(i);
+			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP)
+				continue;
 
-			TraceResult tr;
-			TraceNPCMove(self, current, current + remaining, tr);
-			if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f)
+			if (candidateMaxs.x <= other->v.absmin.x || candidateMins.x >= other->v.absmax.x ||
+				candidateMaxs.y <= other->v.absmin.y || candidateMins.y >= other->v.absmax.y)
+				continue;
+
+			const float rise = other->v.absmax.z - previousFoot;
+			if (rise <= 0.1f || rise > maxStep)
+				continue;
+
+			Vector tryOrigin = candidate;
+			tryOrigin.z = other->v.absmax.z - self->v.mins.z;
+			if (!NPCOverlapsSolidEntity(self, tryOrigin))
 			{
-				current = current + remaining;
-				remaining = Vector(0.0f, 0.0f, 0.0f);
-				break;
+				stepped = tryOrigin;
+				return true;
 			}
-
-			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction <= 0.0f)
-				break;
-
-			current = tr.vecEndPos;
-			remaining = remaining * (1.0f - tr.flFraction);
-			into = NPCVectorDot(remaining, tr.vecPlaneNormal);
-			if (into < 0.0f)
-				remaining = remaining - tr.vecPlaneNormal * into;
 		}
 
-		if (GetDistance(current, from) < 0.05f || NPCOverlapsSolidEntity(self, current))
-			return false;
-
-		slid = current;
-		return true;
+		return false;
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
-		bool wasGrounded, Vector &result, bool &isGrounded, bool &blockedByWorld)
+		bool wasGrounded, Vector &result, bool &isGrounded)
 	{
 		const Vector candidate = from + offset;
 		result = candidate;
 		isGrounded = false;
-		blockedByWorld = false;
-
-		TraceResult move;
-		TraceNPCMove(self, from, candidate, move);
-		if (move.fStartSolid || move.fAllSolid)
-		{
-			blockedByWorld = IsWorldEntity(move.pHit);
-			return false;
-		}
-
-		if (move.flFraction < 1.0f)
-		{
-			Vector stepped;
-			if (wasGrounded && IsWorldOrBrushEntity(move.pHit) &&
-				move.vecPlaneNormal.z < 0.7f && TryStepUp(self, from, offset, stepped))
-			{
-				result = stepped;
-				isGrounded = true;
-				return true;
-			}
-
-			Vector slid;
-			if (!TrySlideAlongSurface(self, from, offset, move, slid))
-			{
-				blockedByWorld = IsWorldEntity(move.pHit);
-				return false;
-			}
-			result = slid;
-		}
-		else
-			result = move.vecEndPos;
 
 		if (wasGrounded)
 		{
-			Vector supported;
-			if (FindWalkableSupport(self, result, from, supported))
-			{
-				result = supported;
+			isGrounded = FindWalkableSupport(self, candidate, from, result);
+			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 				isGrounded = true;
-			}
-			else if (FindNavMeshSupport(self, result, supported))
-			{
-				result = supported;
-				isGrounded = true;
-			}
 		}
 
-		return !NPCOverlapsSolidEntity(self, result);
+		// If the swept support probe hit a button's riser, or the synthetic
+		// navmesh snap left the hull overlapping the brush, step onto its top.
+		if (NPCOverlapsSolidEntity(self, result))
+		{
+			Vector stepped;
+			if (wasGrounded && TryStepOntoBrushEntity(self, from, candidate, stepped))
+			{
+				result = stepped;
+				isGrounded = true;
+			}
+			else
+				return false;
+		}
+
+		return true;
 	}
 	}
 
 
 
-// Move with manual world/brush collision, plane sliding and step support.
-// Noclip disables engine movement; the custom hull sweeps decide what blocks.
-void NPC::MoveWithWorldCollision(void)
+// Move horizontally through world BSP while staying on navmesh floors. Solid
+// players, NPCs and brush entities remain obstacles to the moving NPC.
+void NPC::MoveIgnoringWorld(void)
 {
 	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
 		return;
-
-	if (m_moveSpeed <= 0.0f || m_waitLadderTime > gpGlobals->time)
-		m_worldBlockedSince = -1.0f;
 
 	pev->movetype = MOVETYPE_NOCLIP;
 	pev->velocity.x = 0.0f;
@@ -953,9 +843,7 @@ void NPC::MoveWithWorldCollision(void)
 			{
 				Vector candidate;
 				bool candidateGrounded = false;
-				bool blockedByWorld = false;
-				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded,
-					candidate, candidateGrounded, blockedByWorld);
+				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded, candidate, candidateGrounded);
 
 				if (!moved)
 				{
@@ -963,13 +851,10 @@ void NPC::MoveWithWorldCollision(void)
 					const Vector yStep(0.0f, step.y, 0.0f);
 					Vector xCandidate, yCandidate;
 					bool xGrounded = false, yGrounded = false;
-					bool xBlockedByWorld = false, yBlockedByWorld = false;
 					const bool xClear = fabsf(step.x) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, xStep, grounded,
-							xCandidate, xGrounded, xBlockedByWorld);
+						ResolveNPCMove(m_iEntity, position, xStep, grounded, xCandidate, xGrounded);
 					const bool yClear = fabsf(step.y) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, yStep, grounded,
-							yCandidate, yGrounded, yBlockedByWorld);
+						ResolveNPCMove(m_iEntity, position, yStep, grounded, yCandidate, yGrounded);
 
 					if (xClear && yClear)
 					{
@@ -983,58 +868,20 @@ void NPC::MoveWithWorldCollision(void)
 							candidate = yCandidate;
 							candidateGrounded = yGrounded;
 						}
-						moved = true;
 					}
 					else if (xClear)
 					{
 						candidate = xCandidate;
 						candidateGrounded = xGrounded;
-						moved = true;
 					}
 					else if (yClear)
 					{
 						candidate = yCandidate;
 						candidateGrounded = yGrounded;
-						moved = true;
 					}
-
-					if (!moved)
-					{
-						blockedByWorld = blockedByWorld || xBlockedByWorld || yBlockedByWorld;
-						if (blockedByWorld)
-						{
-							if (m_worldBlockedSince < 0.0f)
-								m_worldBlockedSince = gpGlobals->time;
-
-							// Last-resort escape: after 0.8s blocked by worldspawn,
-							// allow one 4-unit step only if a same-height navmesh floor
-							// and a real supporting surface are both found. Brush
-							// entities and other movers are never bypassed.
-							if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
-							{
-								Vector recovered, recoveredFloor;
-								if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
-									fabsf(recovered.z - position.z) <= 4.0f &&
-									FindWalkableSupport(m_iEntity, recovered, position, recoveredFloor) &&
-									fabsf(recoveredFloor.z - position.z) <= 4.0f &&
-									!NPCOverlapsSolidEntity(m_iEntity, recoveredFloor))
-								{
-									candidate = recoveredFloor;
-									candidateGrounded = true;
-									moved = true;
-									m_worldBlockedSince = -1.0f;
-								}
-							}
-						}
-						else
-							m_worldBlockedSince = -1.0f;
-					}
-
-					if (!moved)
+					else
 						break;
 				}
-				else
-					m_worldBlockedSince = -1.0f;
 
 				position = candidate;
 				grounded = candidateGrounded;
@@ -1057,10 +904,11 @@ void NPC::MoveWithWorldCollision(void)
 			// to ramp planes and thin brush tops instead of snapping to a nearby
 			// navmesh polygon at the wrong height.
 			TraceResult floorTrace;
-			TraceNPCMove(m_iEntity, position + Vector(0.0f, 0.0f, 1.0f),
-				falling - Vector(0.0f, 0.0f, 1.0f), floorTrace);
+			TraceHull(position + Vector(0.0f, 0.0f, 1.0f),
+				falling - Vector(0.0f, 0.0f, 1.0f),
+				ignore_monsters, human_hull, m_iEntity, &floorTrace);
 			if (!floorTrace.fStartSolid && !floorTrace.fAllSolid &&
-				floorTrace.flFraction < 1.0f && IsWalkableSurface(floorTrace))
+				floorTrace.flFraction < 1.0f && floorTrace.vecPlaneNormal.z > 0.5f)
 			{
 				falling = floorTrace.vecEndPos;
 				m_worldClipVerticalVelocity = 0.0f;
@@ -1144,22 +992,22 @@ bool NPC::IsDirectPathClear(Vector destination)
 	for (int i = 0; i < steps; i++)
 	{
 		Vector next = position + step;
-		TraceNPCWorldHull(m_iEntity, position, next, tr);
+		TraceHull(position, next, ignore_monsters, human_hull, m_iEntity, &tr);
 
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 		{
 			// Blocked at this height: try again from one step higher.
 			const Vector raised = position + Vector(0.0f, 0.0f, stepHeight);
 			next = raised + step;
-			TraceNPCWorldHull(m_iEntity, raised, next, tr);
+			TraceHull(raised, next, ignore_monsters, human_hull, m_iEntity, &tr);
 			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 				return false;
 		}
 
 		// Settle onto the floor; nothing within reach means a ledge or a pit.
 		const Vector below = Vector(next.x, next.y, position.z - maxDrop);
-		TraceNPCWorldHull(m_iEntity, next, below, tr);
-		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || !IsWalkableSurface(tr))
+		TraceHull(next, below, ignore_monsters, human_hull, m_iEntity, &tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
 		position = tr.vecEndPos;
