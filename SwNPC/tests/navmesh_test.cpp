@@ -96,6 +96,13 @@ struct Map
 	}
 };
 
+static unsigned char AllowTestFloor(const Point &floor, float supportLift)
+{
+	(void)floor;
+	(void)supportLift;
+	return 1; // stand
+}
+
 static int failures = 0;
 
 static void Check(bool ok, const char *what)
@@ -119,6 +126,9 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 		printf("      build error: %s\n", error);
 		return 0;
 	}
+
+	if (settings && settings->generatorMode == 2)
+		mesh.Classify(AllowTestFloor, 0); // Offline tests have no GoldSrc collision engine.
 
 	return mesh.FindPath(a, b, points, 32, 0.0f, &partial);
 }
