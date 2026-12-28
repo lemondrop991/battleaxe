@@ -230,7 +230,7 @@ namespace
 			}
 
 			if (model.size() > 1 && model[0] == '*' &&
-				(className == "func_wall" || className == "func_wall_toggle" || className == "func_breakable"))
+				(className == "func_wall" || className == "func_wall_toggle"))
 				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out);
 		}
 	}
@@ -242,18 +242,21 @@ namespace
 	{
 		struct GapFill { int x, z; unsigned short floor; };
 		std::vector<GapFill> fills;
-		const int directions[4][2] = { { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 } };
+		const int directions[8][2] = {
+			{ 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 },
+			{ 2, 1 }, { 1, 2 }, { 2, -1 }, { 1, -2 }
+		};
 
 		for (int z = 0; z < heightfield.height; z++)
 		{
 			for (int x = 0; x < heightfield.width; x++)
 			{
 				int bestDifference = 3;
-				int bestDistance = 7;
+				int bestDistance = 9;
 				int bestFloor = -1;
-				for (int d = 0; d < 4; d++)
+				for (int d = 0; d < 8; d++)
 				{
-					for (int a = 1; a <= 5; a++)
+					for (int a = 1; a <= 7; a++)
 					{
 						const int ax = x + directions[d][0] * a;
 						const int az = z + directions[d][1] * a;
@@ -261,7 +264,7 @@ namespace
 							break;
 
 						const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
-						for (int b = 1; b <= 5 && a + b <= 6; b++)
+						for (int b = 1; b <= 7 && a + b <= 8; b++)
 						{
 							const int bx = x - directions[d][0] * b;
 							const int bz = z - directions[d][1] * b;
