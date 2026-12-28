@@ -777,10 +777,12 @@ namespace
 			}
 		}
 
-		// Two footprint samples on the lower floor are enough to begin stepping
-		// down. Do this before the full-hull fallback: that trace can still hit
-		// the raised brush while the NPC's trailing edge overlaps it.
-		if (lowerSupportCount >= 2)
+		// Begin descending when the leading part of the footprint has found
+		// lower ground and no more than two samples still support the old level.
+		// The full-hull fallback sees any trailing overlap with the raised brush
+		// and can otherwise pin the NPC at its old height.
+		const int nonLowerSupportCount = supportCount - lowerSupportCount;
+		if (lowerSupportCount >= 1 && nonLowerSupportCount <= 2)
 		{
 			supported = candidate;
 			supported.z = lowerFloorHeights[(lowerSupportCount - 1) / 2];
@@ -1219,9 +1221,8 @@ void NPC::MoveIgnoringWorld(void)
 			// to ramp planes and thin brush tops instead of snapping to a nearby
 			// navmesh polygon at the wrong height.
 			TraceResult floorTrace;
-			TraceHull(position + Vector(0.0f, 0.0f, 1.0f),
-				falling - Vector(0.0f, 0.0f, 1.0f),
-				ignore_monsters, human_hull, m_iEntity, &floorTrace);
+			TraceNPCStepHull(m_iEntity, position + Vector(0.0f, 0.0f, 1.0f),
+				falling - Vector(0.0f, 0.0f, 1.0f), ignore_monsters, floorTrace);
 			if (!floorTrace.fStartSolid && !floorTrace.fAllSolid &&
 				floorTrace.flFraction < 1.0f && floorTrace.vecPlaneNormal.z > 0.5f)
 			{
