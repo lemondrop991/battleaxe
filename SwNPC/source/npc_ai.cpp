@@ -828,7 +828,7 @@ namespace
 				break;
 
 			current = tr.vecEndPos;
-			remaining *= (1.0f - tr.flFraction);
+			remaining = remaining * (1.0f - tr.flFraction);
 			into = NPCVectorDot(remaining, tr.vecPlaneNormal);
 			if (into < 0.0f)
 				remaining -= tr.vecPlaneNormal * into;
@@ -906,6 +906,9 @@ void NPC::MoveWithWorldCollision(void)
 {
 	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
 		return;
+
+	if (m_moveSpeed <= 0.0f || m_waitLadderTime > gpGlobals->time)
+		m_worldBlockedSince = -1.0f;
 
 	pev->movetype = MOVETYPE_NOCLIP;
 	pev->velocity.x = 0.0f;
@@ -993,24 +996,25 @@ void NPC::MoveWithWorldCollision(void)
 							if (m_worldBlockedSince < 0.0f)
 								m_worldBlockedSince = gpGlobals->time;
 
-						// Last-resort escape: after 0.8s blocked by worldspawn,
-						// allow one 4-unit step only if a same-height navmesh floor
-						// still supports it. Brush entities are never bypassed.
-						if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
-						{
-							Vector recovered, recoveredFloor;
-						if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
-							fabsf(recovered.z - position.z) <= 4.0f &&
-							FindWalkableSupport(m_iEntity, recovered, position, recoveredFloor) &&
-							fabsf(recoveredFloor.z - position.z) <= 4.0f &&
-							!NPCOverlapsSolidEntity(m_iEntity, recoveredFloor))
-						{
-							candidate = recoveredFloor;
-							candidateGrounded = true;
-							moved = true;
-							m_worldBlockedSince = -1.0f;
-						}
-						}
+							// Last-resort escape: after 0.8s blocked by worldspawn,
+							// allow one 4-unit step only if a same-height navmesh floor
+							// and a real supporting surface are both found. Brush
+							// entities and other movers are never bypassed.
+							if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
+							{
+								Vector recovered, recoveredFloor;
+								if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
+									fabsf(recovered.z - position.z) <= 4.0f &&
+									FindWalkableSupport(m_iEntity, recovered, position, recoveredFloor) &&
+									fabsf(recoveredFloor.z - position.z) <= 4.0f &&
+									!NPCOverlapsSolidEntity(m_iEntity, recoveredFloor))
+								{
+									candidate = recoveredFloor;
+									candidateGrounded = true;
+									moved = true;
+									m_worldBlockedSince = -1.0f;
+								}
+							}
 						}
 						else
 							m_worldBlockedSince = -1.0f;
