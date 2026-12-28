@@ -687,14 +687,6 @@ namespace
 				other->v.solid == SOLID_BSP)
 				continue;
 
-			// SwNPCs use their own movement solver and are updated on separate
-			// think ticks. Making them hard blockers for one another creates a
-			// reciprocal deadlock: one NPC can only leave a ledge when another
-			// pushes into it, then the second NPC inherits the same blockage.
-			// Keep collision against players and non-SwNPC entities, but allow
-			// registered SwNPCs to pass through one another.
-			if (g_npcManager != null && g_npcManager->IsSwNPC(other) != null)
-				continue;
 
 			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
 				maxs.y <= other->v.absmin.y || mins.y >= other->v.absmax.y ||
@@ -722,25 +714,6 @@ namespace
 		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
 
-		// First sweep the complete standing hull down onto the highest surface
-		// that can physically support it. Point rays can all land in narrow
-		// plank seams even when the NPC's full footprint overlaps the planks or
-		// a support beam. The hull trace naturally keeps the NPC on a thin
-		// brush until its entire footprint has cleared that brush.
-		TraceResult hullSupport;
-		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop), ignore_monsters, hullSupport);
-		if (!hullSupport.fStartSolid && !hullSupport.fAllSolid &&
-			hullSupport.flFraction < 1.0f && IsWalkableStepSurface(hullSupport))
-		{
-			const float rise = hullSupport.vecEndPos.z - previous.z;
-			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
-				{
-				supported = hullSupport.vecEndPos;
-				return true;
-			}
-		}
-
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
 		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
 		const float minY = candidate.y + self->v.mins.y + 2.0f;
@@ -757,6 +730,10 @@ namespace
 		float floorHeights[5];
 		int supportCount = 0;
 
+		// Prefer the footprint's majority floor when the NPC is leaving a
+		// raised brush. A full-hull downward trace reports the highest surface
+		// touched by any part of the hull, so a small overlap with a func_button
+		// can otherwise keep the whole NPC at button height indefinitely.
 		for (int sample = 0; sample < 5; sample++)
 		{
 			TraceResult tr;
@@ -783,12 +760,36 @@ namespace
 			supportCount++;
 		}
 
+		// Three of the five samples establish a majority. Use their lower
+		// median so one or two samples still touching the upper button/plank
+		// cannot pin the NPC above the lower floor.
+		if (supportCount >= 3)
+		{
+			supported = candidate;
+			supported.z = floorHeights[(supportCount - 1) / 2];
+			return true;
+		}
+
+		// Sparse point samples can all miss narrow bridge planks or seams.
+		// Keep the full-hull trace as a fallback for those cases, not as the
+		// first choice when most of the footprint already sees a lower floor.
+		TraceResult hullSupport;
+		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop), ignore_monsters, hullSupport);
+		if (!hullSupport.fStartSolid && !hullSupport.fAllSolid &&
+			hullSupport.flFraction < 1.0f && IsWalkableStepSurface(hullSupport))
+		{
+			const float rise = hullSupport.vecEndPos.z - previous.z;
+			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
+			{
+				supported = hullSupport.vecEndPos;
+				return true;
+			}
+		}
+
 		if (supportCount <= 0)
 			return false;
 
-		// Use the lower median. When the footprint is transitioning off a
-		// raised brush, one trailing corner can still see its top while most
-		// of the NPC is already supported by the lower plank/ramp.
 		supported = candidate;
 		supported.z = floorHeights[(supportCount - 1) / 2];
 		return true;
