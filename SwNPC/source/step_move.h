@@ -28,9 +28,13 @@ namespace swstep
 	// (dirX, dirY) is the unit direction the mover wants to go. On success out
 	// is the origin standing on top of the obstacle.
 	template <class Trace>
-	bool StepUp(Trace &trace, const float *origin, float dirX, float dirY, float *out)
+	bool StepUp(Trace &trace, const float *origin, float dirX, float dirY, float *out,
+		float forwardDistance = STEP_FORWARD)
 	{
-		const float ahead[3] = { origin[0] + dirX * STEP_FORWARD, origin[1] + dirY * STEP_FORWARD, origin[2] };
+		if (forwardDistance <= 0.0f)
+			return false;
+
+		const float ahead[3] = { origin[0] + dirX * forwardDistance, origin[1] + dirY * forwardDistance, origin[2] };
 
 		// Only when something solid and too steep to slide up is in the way.
 		const Hit flat = trace(origin, ahead);
