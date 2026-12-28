@@ -217,6 +217,16 @@ void NPC::Spawn(Vector origin)
 
 	DROP_TO_FLOOR(m_iEntity);
 
+	const swnav::Point spawnFoot = { pev->origin.x, pev->origin.y, pev->origin.z + pev->mins.z };
+	swnav::Point spawnFloor;
+	if (g_navMesh.ProjectPoint(spawnFoot, spawnFloor, 16.0f, 48.0f))
+	{
+		pev->origin.z = spawnFloor.z - pev->mins.z;
+		SET_ORIGIN(m_iEntity, pev->origin);
+		pev->flags |= FL_ONGROUND;
+		pev->groundentity = INDEXENT(0);
+	}
+
 	CheckEntityStuck(pev->origin, true);
 
 	pev->animtime = gpGlobals->time;
