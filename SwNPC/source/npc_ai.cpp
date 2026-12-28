@@ -755,9 +755,14 @@ namespace
 		return true;
 	}
 
+	bool IsWorldEntity(edict_t *entity)
+	{
+		return FNullEnt(entity) || entity == INDEXENT(0);
+	}
+
 	bool IsWorldOrBrushEntity(edict_t *entity)
 	{
-		return FNullEnt(entity) || entity->v.solid == SOLID_BSP;
+		return IsWorldEntity(entity) || entity->v.solid == SOLID_BSP;
 	}
 
 	// Step over low world/brush lips with the actual NPC hull. Dynamic entities
@@ -846,7 +851,7 @@ namespace
 		TraceNPCMove(self, from, candidate, move);
 		if (move.fStartSolid || move.fAllSolid)
 		{
-			blockedByWorld = FNullEnt(move.pHit);
+			blockedByWorld = IsWorldEntity(move.pHit);
 			return false;
 		}
 
@@ -864,7 +869,7 @@ namespace
 			Vector slid;
 			if (!TrySlideAlongSurface(self, from, offset, move, slid))
 			{
-				blockedByWorld = FNullEnt(move.pHit);
+				blockedByWorld = IsWorldEntity(move.pHit);
 				return false;
 			}
 			result = slid;
