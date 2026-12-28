@@ -1420,7 +1420,7 @@ namespace
 		const int vertexCount = static_cast<int>(keptVertices.size() / 3);
 		std::vector<unsigned short> polys(polyCount * nvp * 2, 0xffff);
 		std::vector<unsigned char> areas(polyCount, AREA_STAND);
-		std::vector<unsigned short> flags(polyCount, 1);
+		std::vector<unsigned short> flags(polyCount, 0);
 		for (size_t oldPoly = 0; oldPoly < polygons.size(); oldPoly++)
 		{
 			const int newPoly = polyRemap[oldPoly];
@@ -2182,6 +2182,7 @@ namespace swnav
 			else
 			{
 				m_mesh->setPolyArea(base | i, area);
+				m_mesh->setPolyFlags(base | i, 1);
 				if (area == AREA_CROUCH && crouchCount)
 					(*crouchCount)++;
 			}
