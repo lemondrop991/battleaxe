@@ -712,7 +712,7 @@ namespace
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
 		Vector &supported)
 	{
-		const float stepHeight = 17.0f;
+		const float stepHeight = swstep::STEP_HEIGHT;
 		const float maxDrop = 32.0f;
 
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
