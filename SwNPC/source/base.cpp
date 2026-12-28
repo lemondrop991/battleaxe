@@ -8,7 +8,12 @@ bool IsAlive(edict_t *entity)
 	if (FNullEnt(entity))
 		return false;
 
-	return (entity->v.deadflag == DEAD_NO && entity->v.health > 0 && entity->v.movetype != MOVETYPE_NOCLIP);
+	// SwNPC uses MOVETYPE_NOCLIP for world-only clipping, but remains a
+	// live, damageable monster. Preserve the old noclip exclusion for every
+	// other entity type.
+	const bool isSwNPC = g_npcManager != null && g_npcManager->IsSwNPC(entity) != null;
+	return (entity->v.deadflag == DEAD_NO && entity->v.health > 0 &&
+		(entity->v.movetype != MOVETYPE_NOCLIP || isSwNPC));
 }
 
 bool IsValidPlayer(edict_t *entity)
