@@ -203,6 +203,50 @@ int main()
 			"support contour: tiny pixel ledges are ignored");
 	}
 
+
+	{ // direct BSP geometry: open floor is triangulated without Recast rasterization
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.edgeSupportOverhang = 0.0f;
+		const int n = Path(m, a, b, p, partial, &settings);
+		Check(n == 2 && !partial && fabs(p[1].pos.x - 400) < 2.0f &&
+			fabs(p[1].pos.z) < 2.0f, "direct BSP: original floor geometry builds a path");
+	}
+	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(0, -256, 512, 256, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, a, high, p, partial, &settings);
+		Check(n >= 2 && !partial, "direct BSP: 16-unit GoldSrc step connects");
+	}
+	{ // direct BSP geometry does not link a 64-unit drop
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 64, -1);
+		m.Floor(0, -256, 512, 256, 64);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point high = { 400, 0, 64 };
+		const int n = Path(m, a, high, p, partial, &settings);
+		Check(n == 0 || partial, "direct BSP: 64-unit ledge remains disconnected");
+	}
+	{ // direct BSP geometry rejects tiny isolated floor components
+		Map m;
+		m.Floor(-2, -2, 2, 2, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point tinyA = { -1, 0, 0 };
+		const Point tinyB = { 1, 0, 0 };
+		const int n = Path(m, tinyA, tinyB, p, partial, &settings);
+		Check(n == 0, "direct BSP: tiny isolated floor island is filtered");
+	}
+
 	{ // wall with a gap at +y
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
