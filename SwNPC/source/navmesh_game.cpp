@@ -281,7 +281,7 @@ static bool DirectHullFits(const swnav::Point &floor, bool crouch)
 		return false;
 
 	const char *className = STRING(VARS(tr.pHit)->classname);
-	if (strcmp(className, "func_wall") == 0)
+	if (strcmp(className, "func_wall") == 0 || strcmp(className, "func_conveyor") == 0)
 		return false;
 	if (strcmp(className, "func_breakable") == 0 &&
 		(VARS(tr.pHit)->spawnflags & 1) != 0)
