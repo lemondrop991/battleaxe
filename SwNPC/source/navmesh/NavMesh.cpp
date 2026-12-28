@@ -1035,13 +1035,36 @@ namespace
 		if (triangles.empty())
 			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
 
-		// Subdivide the source triangles uniformly while retaining their exact
-		// plane and outer boundaries. Applying the same levels to every triangle
-		// keeps shared BSP edges identically split on both sides. Smaller maps
-		// get finer hull-validation samples; large maps retain the native faces
-		// to stay within Detour's single-tile index limits.
-		const int refinementLevels = triangles.size() <= 2000 ? 2 :
-			(triangles.size() <= 8000 ? 1 : 0);
+		// Subdivide uniformly so adjacent BSP faces split shared edges at
+		// identical points. Aim for <=48-unit source triangles: hull validation
+		// then samples local regions instead of deciding a huge floor face from
+		// only a few points. Stop before the single-tile polygon budget is used.
+		float longestTriangleEdge = 0.0f;
+		for (size_t i = 0; i < triangles.size(); i++)
+		{
+			for (int edge = 0; edge < 3; edge++)
+			{
+				const float *a = &vertices[triangles[i].v[edge] * 3];
+				const float *b = &vertices[triangles[i].v[(edge + 1) % 3] * 3];
+				const float dx = b[0] - a[0];
+				const float dy = b[1] - a[1];
+				const float dz = b[2] - a[2];
+				const float length = sqrtf(dx * dx + dy * dy + dz * dz);
+				if (length > longestTriangleEdge)
+					longestTriangleEdge = length;
+			}
+		}
+
+		int refinementLevels = 0;
+		float refinedLongestEdge = longestTriangleEdge;
+		size_t refinedPolygonCount = triangles.size();
+		while (refinedLongestEdge > 48.0f && refinementLevels < 8 &&
+			refinedPolygonCount <= 15000 && refinedPolygonCount * 4 <= 60000)
+		{
+			refinedLongestEdge *= 0.5f;
+			refinedPolygonCount *= 4;
+			refinementLevels++;
+		}
 		for (int level = 0; level < refinementLevels; level++)
 		{
 			std::vector<DirectTriangle> refined;
