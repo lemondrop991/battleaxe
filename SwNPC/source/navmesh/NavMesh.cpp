@@ -319,7 +319,10 @@ namespace
 		for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
 		{
 			// Do not bridge through a solid span or place floor inside a ceiling.
-			if ((int)span->smin < floor + walkableHeight && (int)span->smax > floor)
+			// A vertical cliff face that terminates on the support plane can
+			// rasterize one voxel above it. Treat that one-voxel contact as the
+			// ledge boundary, not as a wall occupying the overhang cell.
+			if ((int)span->smin < floor + walkableHeight && (int)span->smax > floor + 1)
 				return false;
 		}
 
