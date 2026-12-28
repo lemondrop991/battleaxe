@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -812,7 +813,7 @@ namespace
 			settings.gapFillMaxDistance
 		};
 		const int integers[] = {
-			settings.filterLedgeEdges, settings.maxGridCells,
+			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
 			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells
 		};
 		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
@@ -832,6 +833,381 @@ namespace
 		}
 
 		return false;
+	}
+
+	// Direct BSP floor geometry path. Each upward-facing BSP triangle becomes
+	// a Detour triangle. Vertices are welded and shared horizontal edges become
+	// internal Detour links; a height difference is accepted only within the
+	// GoldSrc step-climb limit. No Recast heightfield or contour stage is used.
+	struct DirectVertexKey
+	{
+		int x, y, z;
+		bool operator==(const DirectVertexKey &other) const
+		{
+			return x == other.x && y == other.y && z == other.z;
+		}
+	};
+
+	struct DirectVertexHash
+	{
+		size_t operator()(const DirectVertexKey &key) const
+		{
+			size_t h = static_cast<size_t>(key.x) * 73856093u;
+			h ^= static_cast<size_t>(key.y) * 19349663u;
+			h ^= static_cast<size_t>(key.z) * 83492791u;
+			return h;
+		}
+	};
+
+	struct DirectEdgeKey
+	{
+		int ax, az, bx, bz;
+		bool operator==(const DirectEdgeKey &other) const
+		{
+			return ax == other.ax && az == other.az && bx == other.bx && bz == other.bz;
+		}
+	};
+
+	struct DirectEdgeHash
+	{
+		size_t operator()(const DirectEdgeKey &key) const
+		{
+			size_t h = static_cast<size_t>(key.ax) * 73856093u;
+			h ^= static_cast<size_t>(key.az) * 19349663u;
+			h ^= static_cast<size_t>(key.bx) * 83492791u;
+			h ^= static_cast<size_t>(key.bz) * 2654435761u;
+			return h;
+		}
+	};
+
+	struct DirectTriangle
+	{
+		int v[3];
+		float area;
+	};
+
+	struct DirectEdgeRef
+	{
+		int poly;
+		int edge;
+		bool forward;
+		float lowY, highY;
+	};
+
+	int QuantizeDirect(float value)
+	{
+		return static_cast<int>(floorf(value * 16.0f + 0.5f));
+	}
+
+	DirectEdgeKey MakeDirectEdgeKey(const float *a, const float *b, bool &forward)
+	{
+		const int ax = QuantizeDirect(a[0]), az = QuantizeDirect(a[2]);
+		const int bx = QuantizeDirect(b[0]), bz = QuantizeDirect(b[2]);
+		forward = ax < bx || (ax == bx && az < bz);
+		DirectEdgeKey key;
+		if (forward)
+		{
+			key.ax = ax; key.az = az; key.bx = bx; key.bz = bz;
+		}
+		else
+		{
+			key.ax = bx; key.az = bz; key.bx = ax; key.bz = az;
+		}
+		return key;
+	}
+
+	bool BuildDirectNavData(const Geometry &geometry, float maxSlope,
+		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
+	{
+		if (navDataOut) *navDataOut = 0;
+		if (navSizeOut) *navSizeOut = 0;
+		if (!navDataOut || !navSizeOut || geometry.verts.empty() || geometry.tris.empty())
+			return Fail(error, errorSize, "direct generator: no BSP geometry");
+
+		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		std::vector<float> vertices;
+		std::vector<DirectTriangle> triangles;
+		std::unordered_map<DirectVertexKey, int, DirectVertexHash> vertexLookup;
+		vertexLookup.reserve(geometry.tris.size());
+
+		for (size_t tri = 0; tri + 2 < geometry.tris.size(); tri += 3)
+		{
+			const int source[3] = {
+				geometry.tris[tri], geometry.tris[tri + 1], geometry.tris[tri + 2]
+			};
+			if (source[0] < 0 || source[1] < 0 || source[2] < 0 ||
+				static_cast<size_t>(source[0] * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(source[1] * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(source[2] * 3 + 2) >= geometry.verts.size())
+				continue;
+
+			const float *a = &geometry.verts[source[0] * 3];
+			const float *b = &geometry.verts[source[1] * 3];
+			const float *c = &geometry.verts[source[2] * 3];
+			const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+			const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const float normal[3] = {
+				ab[1] * ac[2] - ab[2] * ac[1],
+				ab[2] * ac[0] - ab[0] * ac[2],
+				ab[0] * ac[1] - ab[1] * ac[0]
+			};
+			const float normalLength = sqrtf(normal[0] * normal[0] +
+				normal[1] * normal[1] + normal[2] * normal[2]);
+			if (normalLength <= 0.001f || normal[1] / normalLength < slopeCosine)
+				continue;
+
+			const float area = normalLength * 0.5f;
+			if (area < 0.05f)
+				continue;
+
+			DirectTriangle output;
+			output.area = area;
+			for (int corner = 0; corner < 3; corner++)
+			{
+				const float *p = &geometry.verts[source[corner] * 3];
+				DirectVertexKey key = {
+					QuantizeDirect(p[0]), QuantizeDirect(p[1]), QuantizeDirect(p[2])
+				};
+				std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
+					vertexLookup.find(key);
+				if (found != vertexLookup.end())
+					output.v[corner] = found->second;
+				else
+				{
+					const int index = static_cast<int>(vertices.size() / 3);
+					vertexLookup.insert(std::make_pair(key, index));
+					vertices.insert(vertices.end(), p, p + 3);
+					output.v[corner] = index;
+				}
+			}
+			if (output.v[0] == output.v[1] || output.v[1] == output.v[2] || output.v[2] == output.v[0])
+				continue;
+			triangles.push_back(output);
+		}
+
+		if (triangles.empty())
+			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
+
+		// Link edges by their exact horizontal projection. Shared floor edges
+		// connect normally; GoldSrc step transitions may differ vertically by
+		// up to MAX_CLIMB but larger ledges stay disconnected.
+		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
+		edgeMap.reserve(triangles.size() * 2);
+		for (size_t poly = 0; poly < triangles.size(); poly++)
+		{
+			for (int edge = 0; edge < 3; edge++)
+			{
+				const int from = triangles[poly].v[edge];
+				const int to = triangles[poly].v[(edge + 1) % 3];
+				const float *a = &vertices[from * 3];
+				const float *b = &vertices[to * 3];
+				bool forward = false;
+				const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
+				if (key.ax == key.bx && key.az == key.bz)
+					continue;
+
+				DirectEdgeRef ref;
+				ref.poly = static_cast<int>(poly);
+				ref.edge = edge;
+				ref.forward = forward;
+				ref.lowY = forward ? a[1] : b[1];
+				ref.highY = forward ? b[1] : a[1];
+				edgeMap[key].push_back(ref);
+			}
+		}
+
+		std::vector<int> neighbours(triangles.size() * 3, -1);
+		for (std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::iterator
+			group = edgeMap.begin(); group != edgeMap.end(); ++group)
+		{
+			const std::vector<DirectEdgeRef> &refs = group->second;
+			for (size_t i = 0; i < refs.size(); i++)
+			{
+				const DirectEdgeRef &left = refs[i];
+				if (neighbours[left.poly * 3 + left.edge] >= 0)
+					continue;
+
+				int best = -1;
+				float bestGap = MAX_CLIMB + 1.0f;
+				for (size_t j = 0; j < refs.size(); j++)
+				{
+					if (i == j || refs[j].poly == left.poly || refs[j].forward == left.forward)
+						continue;
+					if (neighbours[refs[j].poly * 3 + refs[j].edge] >= 0)
+						continue;
+
+					const float gap = fmaxf(fabsf(left.lowY - refs[j].lowY),
+						fabsf(left.highY - refs[j].highY));
+					if (gap <= MAX_CLIMB + 0.001f && gap < bestGap)
+					{
+						bestGap = gap;
+						best = static_cast<int>(j);
+					}
+				}
+
+				if (best >= 0)
+				{
+					const DirectEdgeRef &right = refs[best];
+					neighbours[left.poly * 3 + left.edge] = right.poly;
+					neighbours[right.poly * 3 + right.edge] = left.poly;
+				}
+			}
+		}
+
+		// Remove tiny isolated BSP floor islands. This is geometry-area based,
+		// not a raster-cell rule, so a long narrow strip survives while tiny
+		// decorative faces and pixel-sized fragments do not become destinations.
+		const float MIN_DIRECT_COMPONENT_AREA = 64.0f;
+		std::vector<unsigned char> visited(triangles.size(), 0);
+		std::vector<unsigned char> keep(triangles.size(), 0);
+		std::vector<int> stack;
+		for (size_t seed = 0; seed < triangles.size(); seed++)
+		{
+			if (visited[seed])
+				continue;
+
+			stack.clear();
+			stack.push_back(static_cast<int>(seed));
+			visited[seed] = 1;
+			float componentArea = 0.0f;
+			for (size_t cursor = 0; cursor < stack.size(); cursor++)
+			{
+				const int poly = stack[cursor];
+				componentArea += triangles[poly].area;
+				for (int edge = 0; edge < 3; edge++)
+				{
+					const int next = neighbours[poly * 3 + edge];
+					if (next >= 0 && !visited[next])
+					{
+						visited[next] = 1;
+						stack.push_back(next);
+					}
+				}
+			}
+
+			if (componentArea >= MIN_DIRECT_COMPONENT_AREA)
+			{
+				for (size_t i = 0; i < stack.size(); i++)
+					keep[stack[i]] = 1;
+			}
+		}
+
+		std::vector<int> polyRemap(triangles.size(), -1);
+		std::vector<int> vertexRemap(vertices.size() / 3, -1);
+		std::vector<float> keptVertices;
+		std::vector<DirectTriangle> keptTriangles;
+		for (size_t poly = 0; poly < triangles.size(); poly++)
+		{
+			if (!keep[poly])
+				continue;
+
+			DirectTriangle kept = triangles[poly];
+			for (int corner = 0; corner < 3; corner++)
+			{
+				const int oldVertex = kept.v[corner];
+				if (vertexRemap[oldVertex] < 0)
+				{
+					vertexRemap[oldVertex] = static_cast<int>(keptVertices.size() / 3);
+					const float *p = &vertices[oldVertex * 3];
+					keptVertices.insert(keptVertices.end(), p, p + 3);
+				}
+				kept.v[corner] = vertexRemap[oldVertex];
+			}
+			polyRemap[poly] = static_cast<int>(keptTriangles.size());
+			keptTriangles.push_back(kept);
+		}
+
+		if (keptTriangles.empty())
+			return Fail(error, errorSize, "direct generator: all floor geometry was below the minimum island area");
+		if (keptTriangles.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
+			return Fail(error, errorSize, "direct generator: map exceeds the single-tile 65535 polygon/vertex limit");
+
+		const int nvp = 3;
+		const int polyCount = static_cast<int>(keptTriangles.size());
+		const int vertexCount = static_cast<int>(keptVertices.size() / 3);
+		std::vector<unsigned short> polys(polyCount * nvp * 2, 0xffff);
+		std::vector<unsigned char> areas(polyCount, AREA_STAND);
+		std::vector<unsigned short> flags(polyCount, 1);
+
+		for (size_t oldPoly = 0; oldPoly < triangles.size(); oldPoly++)
+		{
+			const int newPoly = polyRemap[oldPoly];
+			if (newPoly < 0)
+				continue;
+
+			for (int edge = 0; edge < 3; edge++)
+			{
+				const int oldNeighbour = neighbours[oldPoly * 3 + edge];
+				const int newNeighbour = oldNeighbour >= 0 ? polyRemap[oldNeighbour] : -1;
+				if (newNeighbour >= 0)
+					polys[newPoly * nvp * 2 + nvp + edge] =
+						static_cast<unsigned short>(newNeighbour + 1);
+			}
+		}
+		for (int poly = 0; poly < polyCount; poly++)
+		{
+			for (int corner = 0; corner < 3; corner++)
+				polys[poly * nvp * 2 + corner] =
+					static_cast<unsigned short>(keptTriangles[poly].v[corner]);
+		}
+
+		float bmin[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+		float bmax[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for (size_t i = 0; i < keptVertices.size(); i += 3)
+		{
+			for (int axis = 0; axis < 3; axis++)
+			{
+				if (keptVertices[i + axis] < bmin[axis]) bmin[axis] = keptVertices[i + axis];
+				if (keptVertices[i + axis] > bmax[axis]) bmax[axis] = keptVertices[i + axis];
+			}
+		}
+
+		const float horizontalExtent = fmaxf(bmax[0] - bmin[0], bmax[2] - bmin[2]);
+		const float verticalExtent = bmax[1] - bmin[1];
+		const float cs = fmaxf(0.125f, horizontalExtent / 60000.0f);
+		const float ch = fmaxf(0.125f, verticalExtent / 60000.0f);
+		bmin[0] = floorf(bmin[0] / cs) * cs;
+		bmin[1] = floorf(bmin[1] / ch) * ch;
+		bmin[2] = floorf(bmin[2] / cs) * cs;
+		bmax[0] = ceilf(bmax[0] / cs) * cs;
+		bmax[1] = ceilf(bmax[1] / ch) * ch;
+		bmax[2] = ceilf(bmax[2] / cs) * cs;
+
+		std::vector<unsigned short> detourVerts(vertexCount * 3);
+		for (int vertex = 0; vertex < vertexCount; vertex++)
+		{
+			const float *p = &keptVertices[vertex * 3];
+			const int x = static_cast<int>(floorf((p[0] - bmin[0]) / cs + 0.5f));
+			const int y = static_cast<int>(floorf((p[1] - bmin[1]) / ch + 0.5f));
+			const int z = static_cast<int>(floorf((p[2] - bmin[2]) / cs + 0.5f));
+			if (x < 0 || x > 0xffff || y < 0 || y > 0xffff || z < 0 || z > 0xffff)
+				return Fail(error, errorSize, "direct generator: coordinate quantization overflow");
+			detourVerts[vertex * 3] = static_cast<unsigned short>(x);
+			detourVerts[vertex * 3 + 1] = static_cast<unsigned short>(y);
+			detourVerts[vertex * 3 + 2] = static_cast<unsigned short>(z);
+		}
+
+		dtNavMeshCreateParams params;
+		memset(&params, 0, sizeof(params));
+		params.verts = &detourVerts[0];
+		params.vertCount = vertexCount;
+		params.polys = &polys[0];
+		params.polyAreas = &areas[0];
+		params.polyFlags = &flags[0];
+		params.polyCount = polyCount;
+		params.nvp = nvp;
+		params.walkableHeight = CROUCH_HEIGHT;
+		params.walkableRadius = 0.0f;
+		params.walkableClimb = MAX_CLIMB;
+		rcVcopy(params.bmin, bmin);
+		rcVcopy(params.bmax, bmax);
+		params.cs = cs;
+		params.ch = ch;
+		params.buildBvTree = true;
+
+		if (!dtCreateNavMeshData(&params, navDataOut, navSizeOut))
+			return Fail(error, errorSize, "direct generator: Detour rejected the BSP triangle mesh");
+		return true;
 	}
 
 	// Owns the Recast working data so that every exit path frees it.
@@ -904,7 +1280,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 10;
+		const unsigned int version = 11;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -937,7 +1313,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 10 &&
+			magic == 0x4D4E5753 && version == 11 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
