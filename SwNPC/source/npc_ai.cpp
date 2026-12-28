@@ -711,7 +711,7 @@ namespace
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
 		Vector &supported)
 	{
-		const float stepHeight = swstep::STEP_HEIGHT;
+		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
 
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
@@ -1134,7 +1134,7 @@ bool NPC::IsDirectPathClear(Vector destination)
 		return false;
 
 	const float stepLength = 16.0f;
-	const float stepHeight = 17.0f;
+	const float stepHeight = swstep::STEP_HEIGHT;
 	const float maxDrop = 32.0f;
 
 	Vector position = GetBaseSizeOrigin() + Vector(0.0f, 0.0f, 1.0f);
