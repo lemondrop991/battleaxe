@@ -2091,17 +2091,23 @@ namespace swnav
 		return removed;
 	}
 
-	int NavMesh::Classify(PointClassifier classifier, int *crouchCount)
+	int NavMesh::ClassifyBatch(PointClassifier classifier, int startPoly, int maxPolys,
+		int *removedCount, int *crouchCount)
 	{
-		if (crouchCount)
-			*crouchCount = 0;
-		if (!IsLoaded() || !classifier)
-			return 0;
+		if (removedCount) *removedCount = 0;
+		if (crouchCount) *crouchCount = 0;
+		if (!IsLoaded() || !classifier || maxPolys <= 0)
+			return startPoly;
 
 		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
 		const dtPolyRef base = m_mesh->getPolyRefBase(tile);
 		int removed = 0;
-		for (int i = 0; i < tile->header->polyCount; i++)
+		const int totalPolys = tile->header->polyCount;
+		if (startPoly < 0) startPoly = 0;
+		if (startPoly > totalPolys) startPoly = totalPolys;
+		int endPoly = startPoly + maxPolys;
+		if (endPoly > totalPolys) endPoly = totalPolys;
+		for (int i = startPoly; i < endPoly; i++)
 		{
 			float centre[3], onSurface[3];
 			PolyCentre(tile, &tile->polys[i], centre);
@@ -2129,7 +2135,7 @@ namespace swnav
 			const float supportLift = normalY > 0.001f ?
 				16.0f * (fabsf(normalX) + fabsf(normalZ)) / normalY : 0.0f;
 
-			// Triangles are intentionally small in direct mode. Test the centre
+			// Direct polygons are kept relatively small. Test the centre
 			// and three interior points as well, so a clip brush crossing one
 			// part of a source face cannot leave the whole face walkable.
 			unsigned char area = classifier(ToGold(centre), supportLift);
@@ -2173,7 +2179,32 @@ namespace swnav
 					(*crouchCount)++;
 			}
 		}
-		return removed;
+		if (removedCount) *removedCount = removed;
+		return endPoly;
+	}
+
+	int NavMesh::Classify(PointClassifier classifier, int *crouchCount)
+	{
+		if (crouchCount)
+			*crouchCount = 0;
+		int cursor = 0;
+		int totalRemoved = 0;
+		int totalCrouch = 0;
+		const int totalPolys = PolyCount();
+		while (cursor < totalPolys)
+		{
+			int removed = 0;
+			int crouch = 0;
+			const int next = ClassifyBatch(classifier, cursor, 512, &removed, &crouch);
+			if (next <= cursor)
+				break;
+			cursor = next;
+			totalRemoved += removed;
+			totalCrouch += crouch;
+		}
+		if (crouchCount)
+			*crouchCount = totalCrouch;
+		return totalRemoved;
 	}
 
 
