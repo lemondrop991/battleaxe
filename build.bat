@@ -14,6 +14,8 @@ if errorlevel 1 (
 rem Fetch the newest remote commits and fast-forward the checked-out branch.
 rem This deliberately refuses to overwrite local changes or merge divergent history.
 echo Updating source from origin...
+set "CURRENT_BRANCH="
+set "UPSTREAM="
 git rev-parse --is-inside-work-tree >nul 2>&1
 if errorlevel 1 (
     echo ERROR: This folder is not a Git repository.
@@ -165,18 +167,6 @@ for %%F in ("%ROOT%AMXX\*.sma") do (
     if exist "%%~fF" (
         copy /y "%%~fF" "%AMXX_SCRIPTING_DIR%\%%~nxF" >nul
         if errorlevel 1 goto :deploy_failed
-    )
-)
-
-rem Keep the optional CSBTE firmware bundle in its own add-on folder.
-if exist "%ROOT%AMXX\SyPB Extras - CSBTE Firmware" (
-    if not exist "%GAME_ADDONS%\sypb\extras\CSBTE Firmware" mkdir "%GAME_ADDONS%\sypb\extras\CSBTE Firmware"
-    if errorlevel 1 goto :deploy_failed
-    for %%F in ("%ROOT%AMXX\SyPB Extras - CSBTE Firmware\*") do (
-        if exist "%%~fF" (
-            copy /y "%%~fF" "%GAME_ADDONS%\sypb\extras\CSBTE Firmware\%%~nxF" >nul
-            if errorlevel 1 goto :deploy_failed
-        )
     )
 )
 
