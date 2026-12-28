@@ -928,6 +928,103 @@ namespace
 	};
 
 
+	struct DirectTriangle
+	{
+		int v[3];
+		float area;
+	};
+
+	struct DirectPolygon
+	{
+		std::vector<int> verts;
+		float normal[3];
+		float planeD;
+		float area;
+	};
+
+	// Remove only redundant collinear boundary vertices. This preserves the
+	// exact BSP outline while allowing long flat faces to fit Detour's six-vertex
+	// polygon limit instead of fragmenting at every triangulation point.
+	void RemoveCollinearDirectVertices(std::vector<int> &indices, const std::vector<float> &vertices)
+	{
+		bool changed = true;
+		while (changed && indices.size() > 3)
+		{
+			changed = false;
+			for (size_t i = 0; i < indices.size(); i++)
+			{
+				const float *a = &vertices[indices[(i + indices.size() - 1) % indices.size()] * 3];
+				const float *b = &vertices[indices[i] * 3];
+				const float *d = &vertices[indices[(i + 1) % indices.size()] * 3];
+				const float abx = b[0] - a[0], abz = b[2] - a[2];
+				const float bdx = d[0] - b[0], bdz = d[2] - b[2];
+				const float cross = abx * bdz - abz * bdx;
+				const float dot = abx * bdx + abz * bdz;
+				const float scale = sqrtf((abx * abx + abz * abz) * (bdx * bdx + bdz * bdz));
+				if (fabsf(cross) <= 0.001f * (scale + 1.0f) && dot >= -0.001f &&
+					fabsf(a[1] - b[1]) <= 0.125f && fabsf(b[1] - d[1]) <= 0.125f)
+				{
+					indices.erase(indices.begin() + i);
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+
+	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
+	{
+		if (indices.size() < 3 || indices.size() > 6)
+			return false;
+
+		float sign = 0.0f;
+		for (size_t i = 0; i < indices.size(); i++)
+		{
+			const float *a = &vertices[indices[i] * 3];
+			const float *b = &vertices[indices[(i + 1) % indices.size()] * 3];
+			const float *c = &vertices[indices[(i + 2) % indices.size()] * 3];
+			const float cross = (b[0] - a[0]) * (c[2] - b[2]) -
+				(b[2] - a[2]) * (c[0] - b[0]);
+			if (fabsf(cross) <= 0.001f)
+				continue;
+			if (sign == 0.0f)
+				sign = cross;
+			else if (sign * cross < -0.001f)
+				return false;
+		}
+		return sign != 0.0f;
+	}
+
+	struct DirectEdgeRef
+	{
+		int poly;
+		int edge;
+		bool forward;
+		float lowY, highY;
+	};
+
+	int QuantizeDirect(float value)
+	{
+		return static_cast<int>(floorf(value * 16.0f + 0.5f));
+	}
+
+	DirectEdgeKey MakeDirectEdgeKey(const float *a, const float *b, bool &forward)
+	{
+		const int ax = QuantizeDirect(a[0]), az = QuantizeDirect(a[2]);
+		const int bx = QuantizeDirect(b[0]), bz = QuantizeDirect(b[2]);
+		forward = ax < bx || (ax == bx && az < bz);
+		DirectEdgeKey key;
+		if (forward)
+		{
+			key.ax = ax; key.az = az; key.bx = bx; key.bz = bz;
+		}
+		else
+		{
+			key.ax = bx; key.az = bz; key.bx = ax; key.bz = az;
+		}
+		return key;
+	}
+
 	struct DirectLineKey
 	{
 		int dx, dz, offset;
@@ -1210,103 +1307,6 @@ namespace
 
 		polygons.swap(splitPolygons);
 		return !polygons.empty();
-	}
-
-	struct DirectTriangle
-	{
-		int v[3];
-		float area;
-	};
-
-	struct DirectPolygon
-	{
-		std::vector<int> verts;
-		float normal[3];
-		float planeD;
-		float area;
-	};
-
-	// Remove only redundant collinear boundary vertices. This preserves the
-	// exact BSP outline while allowing long flat faces to fit Detour's six-vertex
-	// polygon limit instead of fragmenting at every triangulation point.
-	void RemoveCollinearDirectVertices(std::vector<int> &indices, const std::vector<float> &vertices)
-	{
-		bool changed = true;
-		while (changed && indices.size() > 3)
-		{
-			changed = false;
-			for (size_t i = 0; i < indices.size(); i++)
-			{
-				const float *a = &vertices[indices[(i + indices.size() - 1) % indices.size()] * 3];
-				const float *b = &vertices[indices[i] * 3];
-				const float *d = &vertices[indices[(i + 1) % indices.size()] * 3];
-				const float abx = b[0] - a[0], abz = b[2] - a[2];
-				const float bdx = d[0] - b[0], bdz = d[2] - b[2];
-				const float cross = abx * bdz - abz * bdx;
-				const float dot = abx * bdx + abz * bdz;
-				const float scale = sqrtf((abx * abx + abz * abz) * (bdx * bdx + bdz * bdz));
-				if (fabsf(cross) <= 0.001f * (scale + 1.0f) && dot >= -0.001f &&
-					fabsf(a[1] - b[1]) <= 0.125f && fabsf(b[1] - d[1]) <= 0.125f)
-				{
-					indices.erase(indices.begin() + i);
-					changed = true;
-					break;
-				}
-			}
-		}
-	}
-
-	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
-	{
-		if (indices.size() < 3 || indices.size() > 6)
-			return false;
-
-		float sign = 0.0f;
-		for (size_t i = 0; i < indices.size(); i++)
-		{
-			const float *a = &vertices[indices[i] * 3];
-			const float *b = &vertices[indices[(i + 1) % indices.size()] * 3];
-			const float *c = &vertices[indices[(i + 2) % indices.size()] * 3];
-			const float cross = (b[0] - a[0]) * (c[2] - b[2]) -
-				(b[2] - a[2]) * (c[0] - b[0]);
-			if (fabsf(cross) <= 0.001f)
-				continue;
-			if (sign == 0.0f)
-				sign = cross;
-			else if (sign * cross < -0.001f)
-				return false;
-		}
-		return sign != 0.0f;
-	}
-
-	struct DirectEdgeRef
-	{
-		int poly;
-		int edge;
-		bool forward;
-		float lowY, highY;
-	};
-
-	int QuantizeDirect(float value)
-	{
-		return static_cast<int>(floorf(value * 16.0f + 0.5f));
-	}
-
-	DirectEdgeKey MakeDirectEdgeKey(const float *a, const float *b, bool &forward)
-	{
-		const int ax = QuantizeDirect(a[0]), az = QuantizeDirect(a[2]);
-		const int bx = QuantizeDirect(b[0]), bz = QuantizeDirect(b[2]);
-		forward = ax < bx || (ax == bx && az < bz);
-		DirectEdgeKey key;
-		if (forward)
-		{
-			key.ax = ax; key.az = az; key.bx = bx; key.bz = bz;
-		}
-		else
-		{
-			key.ax = bx; key.az = bz; key.bx = ax; key.bz = az;
-		}
-		return key;
 	}
 
 	bool BuildDirectNavData(const Geometry &geometry, float maxSlope,
