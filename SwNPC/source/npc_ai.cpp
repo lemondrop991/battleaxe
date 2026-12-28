@@ -1,5 +1,6 @@
 
 #include "core.h"
+#include "step_move.h"
 
 NPC::NPC(const char *className, const char *modelName, float maxHealth, float maxSpeed, int team)
 {
@@ -896,187 +897,45 @@ namespace
 			(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || tr.pHit->v.solid == SOLID_BSP);
 	}
 
-	// Tests whether any part of the NPC's horizontal hull still overlaps a
-	// brush's world-space bounds. Use the full footprint rather than the
-	// origin: a 32-unit NPC can still overlap a thin button after its center
-	// has crossed the button's edge.
-	bool NPCOverlapsBrushFootprint(edict_t *self, edict_t *brush, const Vector &origin)
+	// Adapt the archived branch's tested StepUp probe to the noclip mover.
+	// Terrain-only traces deliberately ignore monsters; actor collision remains
+	// a separate explicit check after the step has been resolved.
+	struct NPCStepTrace
 	{
-		const Vector mins = origin + self->v.mins;
-		const Vector maxs = origin + self->v.maxs;
-		return maxs.x > brush->v.absmin.x && mins.x < brush->v.absmax.x &&
-			maxs.y > brush->v.absmin.y && mins.y < brush->v.absmax.y;
-	}
+		edict_t *entity;
 
-	// Determine whether the NPC is standing on any walkable floor at its
-	// current height. The floor need not be the same BSP entity that a
-	// horizontal sweep happens to hit (bridge planks, beams and func_buttons
-	// can overlap or sit immediately beside one another).
-	bool HasWalkableSupportAt(edict_t *self, const Vector &origin)
+		swstep::Hit operator()(const float *from, const float *to) const
+		{
+			TraceResult tr;
+			tr.pHit = null;
+			g_engfuncs.pfnTraceMonsterHull(entity, from, to, ignore_monsters, entity, &tr);
+
+			swstep::Hit hit;
+			hit.fraction = tr.flFraction;
+			hit.startSolid = tr.fStartSolid != 0 || tr.fAllSolid != 0;
+			hit.brush = tr.pHit != null && tr.pHit->v.solid == SOLID_BSP;
+			hit.normalZ = tr.vecPlaneNormal.z;
+			hit.end[0] = tr.vecEndPos.x;
+			hit.end[1] = tr.vecEndPos.y;
+			hit.end[2] = tr.vecEndPos.z;
+			return hit;
+		}
+	};
+
+	bool TryStepUpBrush(edict_t *self, const Vector &from, const Vector &offset, Vector &stepped)
 	{
-		TraceResult support;
-		TraceNPCStepHull(self, origin + Vector(0.0f, 0.0f, 2.0f),
-			origin - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
-		if (!support.fStartSolid && !support.fAllSolid && support.flFraction < 1.0f &&
-			IsWalkableStepSurface(support) && fabsf(support.vecEndPos.z - origin.z) <= 3.0f)
-			return true;
-
-		// Bridge gap filling can create walkable navmesh support where a
-		// physical point/hull trace briefly finds only an air seam.
-		Vector navSupport;
-		return FindNavMeshSupport(self, origin, navSupport, 4.0f, 3.0f, 3.0f) &&
-			fabsf(navSupport.z - origin.z) <= 3.0f;
-	}
-
-	// Classic up/forward/down step. This is deliberately separate from the
-	// normal noclip movement so walls are still passed as before; only a
-	// low world/brush face with a walkable top can cause a vertical step.
-	bool TryStepUpWorldOrBrush(edict_t *self, const Vector &from, const Vector &offset,
-		const TraceResult &obstacle, Vector &stepped)
-	{
-		const float stepHeight = 17.0f;
-		if (!IsWorldOrBrushStepSurface(obstacle.pHit) || obstacle.vecPlaneNormal.z >= 0.7f)
+		const float distance = GetDistance2D(offset);
+		if (distance <= 0.01f)
 			return false;
 
-		TraceResult up;
-		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), ignore_monsters, up);
-		if (up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f)
+		const float origin[3] = { from.x, from.y, from.z };
+		float out[3];
+		NPCStepTrace trace = { self };
+		if (!swstep::StepUp(trace, origin, offset.x / distance, offset.y / distance, out, distance))
 			return false;
 
-		const Vector raised = up.vecEndPos;
-		const Vector forwardEnd = raised + offset;
-		TraceResult forward;
-		TraceNPCStepHull(self, raised, forwardEnd, ignore_monsters, forward);
-		if (forward.fStartSolid || forward.fAllSolid || forward.flFraction < 1.0f)
-			return false;
-
-		TraceResult down;
-		TraceNPCStepHull(self, forwardEnd + Vector(0.0f, 0.0f, 1.0f),
-			forwardEnd - Vector(0.0f, 0.0f, stepHeight), ignore_monsters, down);
-		if (down.fStartSolid || down.fAllSolid || down.flFraction >= 1.0f ||
-			!IsWalkableStepSurface(down))
-			return false;
-
-		const float rise = down.vecEndPos.z - from.z;
-		if (rise <= 0.1f || rise > stepHeight + 0.5f)
-			return false;
-
-		stepped = down.vecEndPos;
+		stepped = Vector(out[0], out[1], out[2]);
 		return !NPCOverlapsSolidEntity(self, stepped);
-	}
-
-	// Low solid BSP entities (notably thin func_button lips) are valid steps.
-	// Resolve their top face explicitly if the downward trace starts inside
-	// their side due to the hull touching the riser.
-	bool TryStepOntoBrushEntity(edict_t *self, const Vector &previous,
-		const Vector &candidate, Vector &stepped)
-	{
-		const float maxStep = 17.0f;
-		const float previousFoot = previous.z + self->v.mins.z;
-		const Vector candidateMins = candidate + self->v.mins;
-		const Vector candidateMaxs = candidate + self->v.maxs;
-
-		for (int i = 1; i < gpGlobals->maxEntities; i++)
-		{
-			edict_t *other = INDEXENT(i);
-			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP)
-				continue;
-
-			if (candidateMaxs.x <= other->v.absmin.x || candidateMins.x >= other->v.absmax.x ||
-				candidateMaxs.y <= other->v.absmin.y || candidateMins.y >= other->v.absmax.y)
-				continue;
-
-			const float brushTop = other->v.absmax.z;
-			const float rise = brushTop - previousFoot;
-			// This helper is for stepping UP from below only. Once the NPC is
-			// on a brush, floor support samples determine when it can descend.
-			if (rise <= 0.1f || rise > maxStep)
-				continue;
-
-			Vector tryOrigin = candidate;
-			tryOrigin.z = brushTop - self->v.mins.z + 0.5f;
-
-			const float width = other->v.absmax.x - other->v.absmin.x;
-			const float depth = other->v.absmax.y - other->v.absmin.y;
-			const float marginX = width > 4.0f ? 2.0f : 0.0f;
-			const float marginY = depth > 4.0f ? 2.0f : 0.0f;
-			const float minX = other->v.absmin.x + marginX;
-			const float maxX = other->v.absmax.x - marginX;
-			const float minY = other->v.absmin.y + marginY;
-			const float maxY = other->v.absmax.y - marginY;
-			if (tryOrigin.x < minX) tryOrigin.x = minX;
-			if (tryOrigin.x > maxX) tryOrigin.x = maxX;
-			if (tryOrigin.y < minY) tryOrigin.y = minY;
-			if (tryOrigin.y > maxY) tryOrigin.y = maxY;
-			if (GetDistance2D(candidate, tryOrigin) > 24.0f)
-				continue;
-
-			// Keep the original bounds-based placement fallback. Some GoldSrc
-			// brush models do not report their own top through TraceMonsterHull;
-			// physical support is preferred above, so this runs only as fallback.
-			if (!NPCOverlapsSolidEntity(self, tryOrigin))
-			{
-				stepped = tryOrigin;
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	bool IsLeavingBrushTop(edict_t *self, edict_t *brush,
-		const Vector &from, const Vector &candidate, const Vector &supported)
-	{
-		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
-			return false;
-
-		// Validate the actual floor under the NPC, not necessarily the brush
-		// whose side was hit by the horizontal trace.
-		if (!HasWalkableSupportAt(self, from))
-			return false;
-
-		// Do not step down just because the NPC's origin crossed the edge.
-		// Keep the upper surface until the complete footprint is clear.
-		if (!NPCOverlapsBrushFootprint(self, brush, candidate))
-			return true;
-
-		// The brush AABB can extend well beyond its actual collision shape.
-		// If the foot samples found a lower plank/ramp under this move, allow
-		// the NPC to descend before its center exits that broad bounding box.
-		if (supported.z < from.z - 1.0f)
-		{
-			TraceResult clearance;
-			TraceNPCStepHull(self, supported, supported, ignore_monsters, clearance);
-			if (!clearance.fStartSolid && !clearance.fAllSolid)
-				return true;
-		}
-
-		return false;
-	}
-
-	// A horizontal trace can hit a BSP side unrelated to the floor carrying
-	// the NPC. Validate support independently, then verify a short raised
-	// sweep past the obstruction. Keep the current height for this microstep;
-	// the next support sample will lower the NPC when the lower floor fits.
-	bool CanTraverseBrushTop(edict_t *self, edict_t *brush,
-		const Vector &from, const Vector &candidate)
-	{
-		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
-			return false;
-
-		// Do not require the supporting floor and the blocking brush to be
-		// the same entity. The trace can hit a nearby bridge beam while the
-		// NPC is supported by a func_button or plank immediately beside it.
-		if (!HasWalkableSupportAt(self, from))
-			return false;
-
-		// Raise only the collision probe by four units. The NPC's actual origin
-		// remains on its current floor for this microstep.
-		const Vector lift(0.0f, 0.0f, 4.0f);
-		TraceResult clearance;
-		TraceNPCStepHull(self, from + lift, candidate + lift, ignore_monsters, clearance);
-		return !clearance.fStartSolid && !clearance.fAllSolid &&
-			clearance.flFraction >= 1.0f;
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
@@ -1088,25 +947,23 @@ namespace
 
 		if (wasGrounded)
 		{
-			// Follow the actual floor first. A worldspawn ramp adjoining a
-			// brush floor must be allowed to raise the NPC independently of
-			// the brush entity's broad AABB height.
-			const bool hasPhysicalSupport = FindWalkableSupport(self, candidate, from, result);
-			isGrounded = hasPhysicalSupport;
-			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
-				isGrounded = true;
-
-			// Try all SOLID_BSP tops before treating a brush side as blocking.
-			// This also runs when the navmesh supplied the only available floor.
-			Vector brushStep;
-			if (TryStepOntoBrushEntity(self, from, candidate, brushStep) &&
-				(!isGrounded || brushStep.z > result.z + 0.5f))
+			// First use the same up/forward/down hull step probe as the archived
+			// PUSHSTEP mover. It follows the real brush collision shape instead
+			// of guessing a top from the brush's world-space AABB.
+			Vector stepped;
+			if (TryStepUpBrush(self, from, offset, stepped))
 			{
-				result = brushStep;
+				result = stepped;
 				isGrounded = true;
 			}
-
-
+			else
+			{
+				// Ordinary noclip travel follows physical floor samples and uses
+				// the navmesh only for small synthetic bridge seams.
+				isGrounded = FindWalkableSupport(self, candidate, from, result);
+				if (!isGrounded && FindNavMeshSupport(self, candidate, result))
+					isGrounded = true;
+			}
 		}
 
 		// This mover is intentionally noclip against world/BSP geometry. Only
@@ -1308,21 +1165,33 @@ bool NPC::IsDirectPathClear(Vector destination)
 	for (int i = 0; i < steps; i++)
 	{
 		Vector next = position + step;
-		TraceHull(position, next, ignore_monsters, human_hull, m_iEntity, &tr);
+		TraceNPCStepHull(m_iEntity, position, next, ignore_monsters, tr);
 
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 		{
-			// Blocked at this height: try again from one step higher.
-			const Vector raised = position + Vector(0.0f, 0.0f, stepHeight);
-			next = raised + step;
-			TraceHull(raised, next, ignore_monsters, human_hull, m_iEntity, &tr);
-			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
+			// Match the archived path check: try incremental lift heights.
+			// A single full-height retry can fail under low ceilings or on
+			// irregular bridge lips even when a smaller step is traversable.
+			bool stepped = false;
+			for (float lift = 4.0f; lift <= stepHeight; lift += 2.0f)
+			{
+				const Vector raised = position + Vector(0.0f, 0.0f, lift);
+				const Vector raisedNext = raised + step;
+				TraceNPCStepHull(m_iEntity, raised, raisedNext, ignore_monsters, tr);
+				if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f)
+				{
+					next = raisedNext;
+					stepped = true;
+					break;
+				}
+			}
+			if (!stepped)
 				return false;
 		}
 
-		// Settle onto the floor; nothing within reach means a ledge or a pit.
+		// Settle onto the floor using the same hull as the live noclip mover.
 		const Vector below = Vector(next.x, next.y, position.z - maxDrop);
-		TraceHull(next, below, ignore_monsters, human_hull, m_iEntity, &tr);
+		TraceNPCStepHull(m_iEntity, next, below, ignore_monsters, tr);
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
