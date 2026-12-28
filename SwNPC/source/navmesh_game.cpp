@@ -395,6 +395,7 @@ static void ForceNavMeshGeneration(void)
 	s_directClassificationPending = false;
 	s_directClassificationCursor = 0;
 	s_directClassificationTotal = 0;
+	s_activeNavMeshMode = NavMeshMode();
 	s_buildTried = true;
 	LogToFile("[NavMesh] Forced regeneration requested for %s", STRING(gpGlobals->mapname));
 	BuildForCurrentMap(true);
