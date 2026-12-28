@@ -251,19 +251,6 @@ namespace
 		{
 			for (int x = 0; x < heightfield.width; x++)
 			{
-				const rcSpan *column = heightfield.spans[x + z * heightfield.width];
-				bool alreadySupported = false;
-				for (const rcSpan *span = column; span; span = span->next)
-				{
-					if (span->area != RC_NULL_AREA)
-					{
-						alreadySupported = true;
-						break;
-					}
-				}
-				if (alreadySupported)
-					continue;
-
 				int bestDifference = 3;
 				int bestDistance = 5;
 				int bestFloor = -1;
@@ -300,11 +287,21 @@ namespace
 			}
 				if (bestFloor >= 0)
 				{
-					const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
-					const unsigned short bottom = static_cast<unsigned short>(top > 0 ? top - 1 : 0);
-					GapFill fill = { x, z, top };
-					fills.push_back(fill);
-					(void)bottom;
+					bool alreadySupported = false;
+					for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+					{
+						if (span->area != RC_NULL_AREA && abs((int)span->smax - bestFloor) <= 2)
+						{
+							alreadySupported = true;
+							break;
+						}
+					}
+					if (!alreadySupported)
+					{
+						const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
+						GapFill fill = { x, z, top };
+						fills.push_back(fill);
+					}
 				}
 			}
 		}
