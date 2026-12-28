@@ -692,20 +692,23 @@ namespace
 		return false;
 	}
 
-	// A downward hull trace follows the actual world/brush surface. Starting
-	// one step height above the candidate lets the NPC climb a normal GoldSrc
-	// step while tracking ramps continuously.
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr);
+	bool IsWalkableStepSurface(const TraceResult &tr);
+
+	// A downward monster-hull trace follows world and BSP entity surfaces.
+	// Starting one step height above the candidate lets the NPC climb a curb
+	// and remain supported while walking across func_button / func_wall tops.
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
 		Vector &supported)
 	{
 		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
 		TraceResult tr;
-		TraceHull(candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop),
-			ignore_monsters, human_hull, self, &tr);
+		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop), tr);
 
-		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.5f)
+		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f &&
+			IsWalkableStepSurface(tr))
 		{
 			const float rise = tr.vecEndPos.z - previous.z;
 			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
@@ -735,13 +738,6 @@ namespace
 	// Trace the actual NPC hull so both world curbs and SOLID_BSP entities
 	// can trigger a step. Ordinary movement remains world-noclip; this probe is
 	// only used to recognize a low riser and move onto its top.
-	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
-	{
-		const float start[3] = { from.x, from.y, from.z };
-		const float end[3] = { to.x, to.y, to.z };
-		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
-	}
 
 	bool IsWorldOrBrushStepSurface(edict_t *entity)
 	{
