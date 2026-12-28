@@ -489,8 +489,11 @@ namespace
 
 		for (const rcSpan *span = solid.spans[x + z * solid.width]; span; span = span->next)
 		{
+			// Ignore a span that only reaches the floor plane. That is
+			// typically the vertical side below an open ledge, not an obstacle
+			// protruding into the hull's horizontal footprint.
 			if (span->area == RC_NULL_AREA &&
-				static_cast<int>(span->smax) > floor &&
+				static_cast<int>(span->smax) > floor + 1 &&
 				static_cast<int>(span->smin) < floor + walkableHeight)
 				return true;
 		}
@@ -861,8 +864,6 @@ namespace swnav
 
 		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
 		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
-		const int standRadius = static_cast<int>(ceilf(standClearance / cellSize));
-		const int crouchRadius = static_cast<int>(ceilf(crouchClearance / cellSize));
 
 		rcContext context(false);
 		BuildData data;
