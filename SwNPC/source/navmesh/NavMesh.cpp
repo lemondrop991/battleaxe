@@ -26,7 +26,6 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float MAX_CLIMB = 17.0f;
-	const float MAX_SLOPE = 46.0f;
 	const int SF_BREAK_TRIGGER_ONLY = 1;
 
 	const unsigned char AREA_STAND = 1;
