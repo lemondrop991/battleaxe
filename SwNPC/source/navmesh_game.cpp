@@ -122,7 +122,7 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=Recast, 2=direct BSP floors), debug %d\\n",
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=Recast, 2=direct BSP floors), debug %d\n",
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
 		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
