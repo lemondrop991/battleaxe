@@ -202,7 +202,9 @@ void NPC::Think(void)
 void NPC::Spawn(Vector origin)
 {
 	pev->solid = SOLID_SLIDEBOX;
-	pev->movetype = MOVETYPE_NOCLIP;
+	// Keep normal floor collision during spawn placement. Switch to noclip
+	// only after DROP_TO_FLOOR and navmesh/world-floor snapping are complete.
+	pev->movetype = MOVETYPE_PUSHSTEP;
 	m_worldClipVerticalVelocity = 0.0f;
 	pev->takedamage = DAMAGE_AIM;
 	pev->deadflag = DEAD_NO;
@@ -240,6 +242,9 @@ void NPC::Spawn(Vector origin)
 			pev->groundentity = FNullEnt(floorTrace.pHit) ? INDEXENT(0) : floorTrace.pHit;
 		}
 	}
+
+	pev->movetype = MOVETYPE_NOCLIP;
+	pev->velocity = nullvec;
 
 	CheckEntityStuck(pev->origin, true);
 
