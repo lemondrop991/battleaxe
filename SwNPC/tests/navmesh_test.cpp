@@ -205,6 +205,21 @@ int main()
 
 
 
+
+	{ // two coplanar BSP triangles from one quad merge into one convex polygon
+		Map m;
+		m.Floor(-64, -64, 64, 64, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() == 1,
+			"direct BSP: coplanar source triangles merge into one convex polygon");
+	}
+
 	{ // dense direct BSP face is simplified into a small set of convex polygons
 		Map m;
 		m.Floor(-512, -512, 512, 512, 0);
