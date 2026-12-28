@@ -120,7 +120,7 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 		return 0;
 	}
 
-	return mesh.FindPath(a, b, points, 32, &partial);
+	return mesh.FindPath(a, b, points, 32, 0.0f, &partial);
 }
 
 int main()
