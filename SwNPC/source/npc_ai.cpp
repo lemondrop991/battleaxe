@@ -703,40 +703,103 @@ namespace
 	// A downward monster-hull trace follows world and BSP entity surfaces.
 	// Starting one step height above the candidate lets the NPC climb a curb
 	// and remain supported while walking across func_button / func_wall tops.
+	// Sample the actual foot footprint instead of a single center hull.
+	// Bridge planks can have small air seams that are narrower than the NPC;
+	// one ray may fall through a seam even though the remaining footprint is
+	// still supported. As with target support, use center plus four inner corners.
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
 		Vector &supported)
 	{
 		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
-		TraceResult tr;
-		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop), ignore_monsters, tr);
+		const float minX = candidate.x + self->v.mins.x + 2.0f;
+		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
+		const float minY = candidate.y + self->v.mins.y + 2.0f;
+		const float maxY = candidate.y + self->v.maxs.y - 2.0f;
+		const float sampleX[5] = {
+			candidate.x, minX, maxX, minX, maxX
+		};
+		const float sampleY[5] = {
+			candidate.y, minY, minY, maxY, maxY
+		};
 
-		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f &&
-			IsWalkableStepSurface(tr))
+		const float startZ = candidate.z + self->v.maxs.z + 2.0f;
+		const float endZ = candidate.z + self->v.mins.z - maxDrop;
+		float bestOriginZ = -1.0e30f;
+		bool foundSupport = false;
+
+		for (int sample = 0; sample < 5; sample++)
 		{
-			const float rise = tr.vecEndPos.z - previous.z;
-			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
+			TraceResult tr;
+			const Vector rayStart(sampleX[sample], sampleY[sample], startZ);
+			const Vector rayEnd(sampleX[sample], sampleY[sample], endZ);
+			TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, self, &tr);
+
+			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
+				!IsWalkableStepSurface(tr))
+				continue;
+
+			const float floorOriginZ = tr.vecEndPos.z - self->v.mins.z;
+			const float rise = floorOriginZ - previous.z;
+			if (rise > stepHeight + 0.5f || rise < -maxDrop)
+				continue;
+
+			if (!foundSupport || floorOriginZ > bestOriginZ)
 			{
-				supported = tr.vecEndPos;
-				return true;
+				bestOriginZ = floorOriginZ;
+				foundSupport = true;
 			}
 		}
 
-		return false;
+		if (!foundSupport)
+			return false;
+
+		supported = candidate;
+		supported.z = bestOriginZ;
+		return true;
 	}
 
 	// Fallback for very small synthetic bridge seams. Brush tops are handled by
 	// FindWalkableSupport/TryStepOntoBrushEntity, not by this nearest-poly snap.
 	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported)
 	{
-		const swnav::Point foot = { candidate.x, candidate.y, candidate.z + self->v.mins.z };
-		swnav::Point floor;
-		if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, 12.0f))
+		const float minX = candidate.x + self->v.mins.x + 2.0f;
+		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
+		const float minY = candidate.y + self->v.mins.y + 2.0f;
+		const float maxY = candidate.y + self->v.maxs.y - 2.0f;
+		const float sampleX[5] = {
+			candidate.x, minX, maxX, minX, maxX
+		};
+		const float sampleY[5] = {
+			candidate.y, minY, minY, maxY, maxY
+		};
+
+		const float candidateFootZ = candidate.z + self->v.mins.z;
+		float bestFloorZ = -1.0e30f;
+		bool foundFloor = false;
+		for (int sample = 0; sample < 5; sample++)
+		{
+			const swnav::Point foot = { sampleX[sample], sampleY[sample], candidateFootZ };
+			swnav::Point floor;
+			if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, 12.0f))
+				continue;
+
+			const float rise = floor.z - candidateFootZ;
+			if (rise > 17.5f || rise < -32.0f)
+				continue;
+
+			if (!foundFloor || floor.z > bestFloorZ)
+			{
+				bestFloorZ = floor.z;
+				foundFloor = true;
+			}
+		}
+
+		if (!foundFloor)
 			return false;
 
 		supported = candidate;
-		supported.z = floor.z - self->v.mins.z;
+		supported.z = bestFloorZ - self->v.mins.z;
 		return true;
 	}
 
@@ -1066,14 +1129,14 @@ void NPC::MoveIgnoringWorld(void)
 			}
 			else
 			{
-				const swnav::Point foot = { falling.x, falling.y, newFoot };
-				swnav::Point floor;
-				const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
-				const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
-				if (g_navMesh.ProjectPoint(foot, floor, 8.0f, verticalRange) &&
-					floor.z <= oldFoot + 0.5f && floor.z >= newFoot - 0.5f)
+				// If the center happens to be over a plank seam, check the whole
+				// foot footprint before allowing gravity to carry the NPC through.
+				Vector supported;
+				if (FindNavMeshSupport(m_iEntity, falling, supported) &&
+					supported.z + pev->mins.z <= oldFoot + 0.5f &&
+					supported.z + pev->mins.z >= newFoot - 0.5f)
 				{
-					falling.z = floor.z - pev->mins.z;
+					falling.z = supported.z;
 					m_worldClipVerticalVelocity = 0.0f;
 					grounded = true;
 				}
