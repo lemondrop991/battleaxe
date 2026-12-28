@@ -681,9 +681,8 @@ namespace
 		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
 			edict_t *other = INDEXENT(i);
-			// BSP brushes are checked with their real collision hull in the
-			// movement resolver. Their world-space AABBs are too coarse here:
-			// treating a brush's entire bounds as solid traps NPCs on its edge.
+			// World/BSP geometry is intentionally not a horizontal blocker.
+			// The step probe uses its real hull only to climb low brush lips.
 			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
 				other->v.solid == SOLID_BSP)
 				continue;
@@ -826,7 +825,7 @@ namespace
 	}
 
 	// Fallback for very small synthetic bridge seams. Brush tops are handled by
-	// FindWalkableSupport/TryStepOntoBrushEntity, not by this nearest-poly snap.
+	// FindWalkableSupport/TryStepUpBrush, not by this nearest-poly snap.
 	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported,
 		float verticalRange = 12.0f, float maxRise = 17.5f, float maxDrop = 32.0f)
 	{
@@ -884,11 +883,6 @@ namespace
 		const float end[3] = { to.x, to.y, to.z };
 		tr.pHit = null;
 		g_engfuncs.pfnTraceMonsterHull(self, start, end, traceFlags, self, &tr);
-	}
-
-	bool IsWorldOrBrushStepSurface(edict_t *entity)
-	{
-		return FNullEnt(entity) || entity == INDEXENT(0) || entity->v.solid == SOLID_BSP;
 	}
 
 	bool IsWalkableStepSurface(const TraceResult &tr)
@@ -977,8 +971,8 @@ namespace
 
 
 
-// Move horizontally through world BSP while staying on navmesh floors. Solid
-// players, NPCs and brush entities remain obstacles to the moving NPC.
+// Move horizontally in noclip while following world/BSP floor support.
+// Dynamic non-BSP solid entities remain explicit movement blockers.
 void NPC::MoveIgnoringWorld(void)
 {
 	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
@@ -1008,7 +1002,9 @@ void NPC::MoveIgnoringWorld(void)
 			const float travel = desiredTravel < distance ? desiredTravel : distance;
 			const float dx = direction.x / distance * travel;
 			const float dy = direction.y / distance * travel;
-			int steps = static_cast<int>(ceilf((fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy)) / 4.0f));
+			// Keep each actual substep at four world units or less so the
+			// archived four-unit step probe cannot skip a narrow stair tread.
+			int steps = static_cast<int>(ceilf(travel / 4.0f));
 			if (steps < 1)
 				steps = 1;
 
