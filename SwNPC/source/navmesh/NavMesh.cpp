@@ -235,84 +235,182 @@ namespace
 		}
 	}
 
-	// Close only very narrow seams between adjacent walkable brush surfaces.
-	// Longer gaps are left open rather than inventing unsupported floor.
-	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield, int walkableClimb)
+	struct GapFill
 	{
-		struct GapFill { int x, z; unsigned short floor; };
+		int x, z;
+		unsigned short floor;
+	};
+
+	bool HasWalkableSpanAtHeight(const rcHeightfield &heightfield, int x, int z, int floor)
+	{
+		if (x < 0 || z < 0 || x >= heightfield.width || z >= heightfield.height)
+			return false;
+
+		for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+		{
+			if (span->area != RC_NULL_AREA && abs((int)span->smax - floor) <= 2)
+				return true;
+		}
+		return false;
+	}
+
+	// Stage a synthetic floor cell only when there is no walkable floor there
+	// already and the full crouch-height clearance above it is unobstructed.
+	bool QueueGapFillCell(const rcHeightfield &heightfield, int x, int z, int floor,
+		int walkableHeight, std::vector<GapFill> &pending)
+	{
+		if (x < 0 || z < 0 || x >= heightfield.width || z >= heightfield.height)
+			return false;
+
+		if (HasWalkableSpanAtHeight(heightfield, x, z, floor))
+			return true;
+
+		for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
+		{
+			// Do not bridge through a solid span or place floor inside a ceiling.
+			if ((int)span->smin < floor + walkableHeight && (int)span->smax > floor)
+				return false;
+		}
+
+		GapFill fill = { x, z, static_cast<unsigned short>(floor > 0 ? floor : 1) };
+		pending.push_back(fill);
+		return true;
+	}
+
+	// Build a supercover line between two real walkable supports. Supercover
+	// cells keep the synthetic connection 4-neighbour connected in Recast's
+	// compact heightfield, including when the planks meet at a diagonal.
+	bool QueueGapConnection(const rcHeightfield &heightfield, int x0, int z0, int x1, int z1,
+		int floor0, int floor1, int walkableHeight, std::vector<GapFill> &pending)
+	{
+		std::vector<GapFill> lineFills;
+		const int dx = x1 - x0;
+		const int dz = z1 - z0;
+		const int nx = abs(dx);
+		const int nz = abs(dz);
+		const int stepX = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
+		const int stepZ = dz > 0 ? 1 : (dz < 0 ? -1 : 0);
+		const int floor = (floor0 + floor1 + 1) / 2;
+		int x = x0, z = z0;
+		int ix = 0, iz = 0;
+
+		while (ix < nx || iz < nz)
+		{
+			const int decision = (1 + 2 * ix) * nz - (1 + 2 * iz) * nx;
+			if (decision == 0)
+			{
+				// The segment crosses a grid corner. Include both side cells so
+				// the resulting floor cannot be connected by diagonal contact alone.
+				if (!QueueGapFillCell(heightfield, x + stepX, z, floor, walkableHeight, lineFills) ||
+					!QueueGapFillCell(heightfield, x, z + stepZ, floor, walkableHeight, lineFills))
+					return false;
+
+				x += stepX;
+				z += stepZ;
+				ix++;
+				iz++;
+			}
+			else if (decision < 0)
+			{
+				x += stepX;
+				ix++;
+			}
+			else
+			{
+				z += stepZ;
+				iz++;
+			}
+
+			if (x != x1 || z != z1)
+			{
+				if (!QueueGapFillCell(heightfield, x, z, floor, walkableHeight, lineFills))
+					return false;
+			}
+		}
+
+		pending.insert(pending.end(), lineFills.begin(), lineFills.end());
+		return true;
+	}
+
+	// Connect nearby, nearly level walkable supports regardless of their angle.
+	// Only original filtered spans may act as endpoints, so newly added floor
+	// cannot recursively grow across an opening. Every connection is clearance-
+	// checked and limited to eight raster cells (64 world units) between supports.
+	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
+		int walkableClimb, int walkableHeight)
+	{
 		std::vector<GapFill> fills;
-		const int directions[8][2] = {
-			{ 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, -1 },
-			{ 2, 1 }, { 1, 2 }, { 2, -1 }, { 1, -2 }
-		};
+		const int maxGapDistanceSquared = 64;
+		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 
 		for (int z = 0; z < heightfield.height; z++)
 		{
 			for (int x = 0; x < heightfield.width; x++)
 			{
-				int bestDifference = 3;
-				int bestDistance = 5;
-				int bestFloor = -1;
-				for (int d = 0; d < 8; d++)
+				for (const rcSpan *left = heightfield.spans[x + z * heightfield.width]; left; left = left->next)
 				{
-					for (int a = 1; a <= 3; a++)
+					if (left->area == RC_NULL_AREA)
+						continue;
+
+					// Interior cells cannot be endpoints of a missing seam.
+					bool boundary = false;
+					for (int d = 0; d < 4; d++)
 					{
-						const int ax = x + directions[d][0] * a;
-						const int az = z + directions[d][1] * a;
-						if (ax < 0 || az < 0 || ax >= heightfield.width || az >= heightfield.height)
-							break;
-
-						const rcSpan *left = heightfield.spans[ax + az * heightfield.width];
-						for (int b = 1; b <= 3 && a + b <= 4; b++)
+						if (!HasWalkableSpanAtHeight(heightfield, x + offsets[d][0],
+							z + offsets[d][1], left->smax))
 						{
-							const int bx = x - directions[d][0] * b;
-							const int bz = z - directions[d][1] * b;
-							if (bx < 0 || bz < 0 || bx >= heightfield.width || bz >= heightfield.height)
-								break;
+							boundary = true;
+							break;
+						}
+					}
+					if (!boundary)
+						continue;
 
-							const rcSpan *right = heightfield.spans[bx + bz * heightfield.width];
-							for (const rcSpan *ls = left; ls; ls = ls->next)
+					// Visit each possible partner only once, using the positive
+					// half-plane. All integer offsets are considered, not a small
+					// hard-coded list of plank angles.
+					for (int dz = 0; dz <= 8; dz++)
+					{
+						for (int dx = -8; dx <= 8; dx++)
+						{
+							if (dz == 0 && dx <= 0)
+								continue;
+
+							const int distanceSquared = dx * dx + dz * dz;
+							if (distanceSquared <= 1 || distanceSquared > maxGapDistanceSquared)
+								continue;
+
+							const int nx = x + dx;
+							const int nz = z + dz;
+							if (nx < 0 || nz < 0 || nx >= heightfield.width || nz >= heightfield.height)
+								continue;
+
+							for (const rcSpan *right = heightfield.spans[nx + nz * heightfield.width]; right; right = right->next)
 							{
-								if (ls->area == RC_NULL_AREA) continue;
-								for (const rcSpan *rs = right; rs; rs = rs->next)
-								{
-									if (rs->area == RC_NULL_AREA) continue;
-									const int difference = abs((int)ls->smax - (int)rs->smax);
-									if (difference > 2) continue;
-									if (difference < bestDifference || (difference == bestDifference && a + b < bestDistance))
-									{
-										bestDifference = difference;
-										bestDistance = a + b;
-										bestFloor = ((int)ls->smax + (int)rs->smax + 1) / 2;
-									}
-								}
+								if (right->area == RC_NULL_AREA || abs((int)left->smax - (int)right->smax) > 2)
+									continue;
+
+								QueueGapConnection(heightfield, x, z, nx, nz, left->smax,
+									right->smax, walkableHeight, fills);
 							}
 						}
 					}
 				}
-
-				if (bestFloor < 0)
-					continue;
-
-				// A lower walkable floor may exist below a bridge. Only skip the
-				// fill when this column already has support at the inferred deck height.
-				bool alreadySupported = false;
-				for (const rcSpan *span = heightfield.spans[x + z * heightfield.width]; span; span = span->next)
-				{
-					if (span->area != RC_NULL_AREA && abs((int)span->smax - bestFloor) <= 2)
-					{
-						alreadySupported = true;
-						break;
-					}
-				}
-				if (!alreadySupported)
-				{
-					const unsigned short top = static_cast<unsigned short>(bestFloor > 0 ? bestFloor : 1);
-					GapFill fill = { x, z, top };
-					fills.push_back(fill);
-				}
 			}
 		}
+
+		// Many neighbouring support pairs describe the same seam. De-duplicate
+		// exact cells before passing them to Recast's span merger.
+		std::sort(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
+		{
+			if (a.z != b.z) return a.z < b.z;
+			if (a.x != b.x) return a.x < b.x;
+			return a.floor < b.floor;
+		});
+		fills.erase(std::unique(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
+		{
+			return a.x == b.x && a.z == b.z && a.floor == b.floor;
+		}), fills.end());
 
 		for (size_t i = 0; i < fills.size(); i++)
 		{
@@ -526,7 +624,7 @@ namespace swnav
 
 		// Fill only small seams after Recast's ledge/clearance filters. Keep the
 		// generated contour conservative so it cannot cut across real openings.
-		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
+		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
