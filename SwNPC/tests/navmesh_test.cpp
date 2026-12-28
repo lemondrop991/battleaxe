@@ -266,19 +266,19 @@ int main()
 	{ // a long BSP edge must link to several shorter opposing edges (T-junctions)
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(0, -256, 512, -128, 4);
-		m.Floor(0, -128, 512, 0, 8);
-		m.Floor(0, 0, 512, 128, 12);
-		m.Floor(0, 128, 512, 256, 16);
+		m.Floor(0, -256, 512, -160, 4);
+		m.Floor(0, -96, 512, -32, 8);
+		m.Floor(0, 32, 512, 96, 12);
+		m.Floor(0, 160, 512, 256, 16);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		const Point starts[4] = {
-			{ -400, -192, 0 }, { -400, -64, 0 },
-			{ -400, 64, 0 }, { -400, 192, 0 }
+			{ -400, -208, 0 }, { -400, -64, 0 },
+			{ -400, 64, 0 }, { -400, 208, 0 }
 		};
 		const Point goals[4] = {
-			{ 400, -192, 4 }, { 400, -64, 8 },
-			{ 400, 64, 12 }, { 400, 192, 16 }
+			{ 400, -208, 4 }, { 400, -64, 8 },
+			{ 400, 64, 12 }, { 400, 208, 16 }
 		};
 		bool allNeighboursConnected = true;
 		for (int neighbour = 0; neighbour < 4; neighbour++)
