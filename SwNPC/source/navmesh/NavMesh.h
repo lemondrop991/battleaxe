@@ -20,13 +20,43 @@ namespace swnav
 		bool crouch;
 	};
 
+	// Recast generation controls. Distances are GoldSrc world units unless
+	// the field name explicitly says "Area" or "Cells".
+	struct BuildSettings
+	{
+		float standClearance;
+		float crouchClearance;
+		float cellSize; // 0 selects automatic resolution.
+		float maxSlope;
+		int maxGridCells;
+		int regionMinArea;
+		int regionMergeArea;
+		float contourMaxError;
+		float contourMaxEdgeLength; // 0 disables the edge-length limit.
+		float detailSampleDistance; // 0 selects six raster cells.
+		float detailSampleMaxError;
+		float gapFillMaxDistance;
+		int gapFillMaxSearchCells;
+
+		BuildSettings(void) :
+			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), maxSlope(46.0f),
+			maxGridCells(2000000), regionMinArea(16), regionMergeArea(64),
+			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
+			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
+			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28) {}
+	};
+
 	class NavMesh
 	{
 	public:
 		NavMesh(void);
 		~NavMesh(void);
 
+		bool Build(const unsigned char *bsp, int size, const BuildSettings &settings, char *error, int errorSize);
 		bool Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize);
+		bool Build(const unsigned char *bsp, int size, char *error, int errorSize);
+		bool Save(const char *path, const BuildSettings &settings) const;
+		bool Load(const char *path, const BuildSettings &settings);
 		bool Save(const char *path, float standClearance, float crouchClearance) const;
 		bool Load(const char *path, float standClearance, float crouchClearance);
 		void Clear(void);
