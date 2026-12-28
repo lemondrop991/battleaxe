@@ -1032,10 +1032,10 @@ void NPC::MoveWithWorldCollision(void)
 					Vector xCandidate, yCandidate;
 					bool xGrounded = false, yGrounded = false;
 					bool xBlockedByWorld = false, yBlockedByWorld = false;
-					const bool xClear = fabsf(step.x) > 0.001f &&
+					const bool xClear = fabsf(step.x) > 0.5f &&
 						ResolveNPCMove(m_iEntity, position, xStep, grounded,
 							xCandidate, xGrounded, xBlockedByWorld);
-					const bool yClear = fabsf(step.y) > 0.001f &&
+					const bool yClear = fabsf(step.y) > 0.5f &&
 						ResolveNPCMove(m_iEntity, position, yStep, grounded,
 							yCandidate, yGrounded, yBlockedByWorld);
 
