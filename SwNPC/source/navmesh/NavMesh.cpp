@@ -230,7 +230,7 @@ namespace
 			}
 
 			if (model.size() > 1 && model[0] == '*' &&
-				(className == "func_wall" || className == "func_wall_toggle"))
+				(className == "func_wall" || className == "func_wall_toggle" || className == "func_button"))
 				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out);
 		}
 	}
