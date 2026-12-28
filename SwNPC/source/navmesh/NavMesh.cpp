@@ -1089,10 +1089,10 @@ namespace
 			uz = -uz;
 		}
 
-		const int qx = static_cast<int>(floorf(ux * 4096.0f + 0.5f));
-		const int qz = static_cast<int>(floorf(uz * 4096.0f + 0.5f));
-		dirX = static_cast<float>(qx) / 4096.0f;
-		dirZ = static_cast<float>(qz) / 4096.0f;
+		const int qx = static_cast<int>(floorf(ux * 1048576.0f + 0.5f));
+		const int qz = static_cast<int>(floorf(uz * 1048576.0f + 0.5f));
+		dirX = static_cast<float>(qx) / 1048576.0f;
+		dirZ = static_cast<float>(qz) / 1048576.0f;
 		const float quantizedLength = sqrtf(dirX * dirX + dirZ * dirZ);
 		if (quantizedLength > 0.001f)
 		{
