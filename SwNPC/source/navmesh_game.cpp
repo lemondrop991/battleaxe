@@ -126,6 +126,7 @@ static void PrintNavMeshSettings(void)
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	if (s.generatorMode == 2)
 		ALERT(at_console, "[NavMesh] direct BSP: source triangles, 17-unit step links, 64-unit minimum isolated island; Recast raster/region/gap/overhang and stand/crouch clearance settings are ignored; GoldSrc hull traces validate.\n");
+	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
 		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
 	ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
 		s.filterLedgeEdges);
