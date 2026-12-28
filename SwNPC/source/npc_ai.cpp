@@ -1134,22 +1134,22 @@ bool NPC::IsDirectPathClear(Vector destination)
 	for (int i = 0; i < steps; i++)
 	{
 		Vector next = position + step;
-		TraceHull(position, next, ignore_monsters, human_hull, m_iEntity, &tr);
+		TraceNPCMove(m_iEntity, position, next, tr);
 
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 		{
 			// Blocked at this height: try again from one step higher.
 			const Vector raised = position + Vector(0.0f, 0.0f, stepHeight);
 			next = raised + step;
-			TraceHull(raised, next, ignore_monsters, human_hull, m_iEntity, &tr);
+			TraceNPCMove(m_iEntity, raised, next, tr);
 			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction < 1.0f)
 				return false;
 		}
 
 		// Settle onto the floor; nothing within reach means a ledge or a pit.
 		const Vector below = Vector(next.x, next.y, position.z - maxDrop);
-		TraceHull(next, below, ignore_monsters, human_hull, m_iEntity, &tr);
-		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
+		TraceNPCMove(m_iEntity, next, below, tr);
+		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f || !IsWalkableSurface(tr))
 			return false;
 
 		position = tr.vecEndPos;
