@@ -242,7 +242,7 @@ public:
 	void DebugModeMsg(void);
 
 	void Think(void);
-	void MoveIgnoringWorld(void);
+	void MoveWithWorldCollision(void);
 
 	void NPCAi(void);
 	void NPCAction(void);
