@@ -109,9 +109,13 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	CreateDirectoryA(sypbPath, null);
 	CreateDirectoryA(navDirectory, null);
 
-	if (!forceBuild && g_navMesh.Load(navPath))
+	const float standClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_standClearanceName)));
+	const float crouchClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_crouchClearanceName)));
+
+	if (!forceBuild && g_navMesh.Load(navPath, standClearance, crouchClearance))
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons", navPath, g_navMesh.PolyCount());
+		LogToFile("[NavMesh] Loaded %s: %d polygons (stand clearance %.2f, crouch clearance %.2f)",
+			navPath, g_navMesh.PolyCount(), standClearance, crouchClearance);
 		return;
 	}
 
@@ -127,9 +131,6 @@ static void BuildForCurrentMap(bool forceBuild = false)
 		return;
 	}
 
-	const float standClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_standClearanceName)));
-	const float crouchClearance = max(0.0f, min(64.0f, CVAR_GET_FLOAT(s_crouchClearanceName)));
-
 	char error[128] = "";
 	const bool built = g_navMesh.Build(bsp, size, standClearance, crouchClearance, error, sizeof(error));
 	FREE_FILE(bsp);
@@ -141,8 +142,8 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	}
 
 	const int removed = g_navMesh.Validate(HullFits);
-	if (g_navMesh.Save(navPath))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand clearance %.1f, crouch clearance %.1f)",
+	if (g_navMesh.Save(navPath, standClearance, crouchClearance))
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand clearance %.2f, crouch clearance %.2f)",
 			navPath, g_navMesh.PolyCount(), removed, standClearance, crouchClearance);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
