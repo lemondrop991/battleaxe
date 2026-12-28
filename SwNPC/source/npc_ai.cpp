@@ -1077,53 +1077,11 @@ namespace
 				isGrounded = true;
 			}
 
-			// Check static BSP geometry along the horizontal path. Actors are
-			// handled separately by NPCOverlapsSolidEntity.
-			TraceResult obstacle;
-			TraceNPCStepHull(self, from, candidate, ignore_monsters, obstacle);
-			if (!obstacle.fStartSolid && !obstacle.fAllSolid && obstacle.flFraction < 1.0f)
-			{
-				const bool hitBrush = !FNullEnt(obstacle.pHit) &&
-					obstacle.pHit != INDEXENT(0) && obstacle.pHit->v.solid == SOLID_BSP;
-				Vector stepped;
-				if (TryStepUpWorldOrBrush(self, from, offset, obstacle, stepped))
-				{
-					// The actual down trace follows a ramp or brush top; only
-					// replace support when it finds a genuinely higher surface.
-					if (!isGrounded || stepped.z > result.z + 0.5f)
-					{
-						result = stepped;
-						isGrounded = true;
-					}
-				}
-				else if (hitBrush && !isGrounded)
-				{
-					// A point-sample seam can briefly report no floor even while the
-					// NPC is still standing on this brush. Confirm current brush-top
-					// support and sweep above the top before allowing that transition.
-					if (!CanTraverseBrushTop(self, obstacle.pHit, from, candidate))
-						return false;
 
-					result.z = from.z;
-					isGrounded = true;
-				}
-				else if (hitBrush && isGrounded &&
-					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
-					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate, result))
-				{
-					// Keep moving across the top instead of deadlocking while the
-					// lower-position hull still overlaps the brush side.
-					if (!CanTraverseBrushTop(self, obstacle.pHit, from, candidate))
-						return false;
-
-					result.z = from.z;
-					isGrounded = true;
-				}
-			}
 		}
 
-		// BSP geometry was checked by hull traces; this AABB test is reserved
-		// for players, monsters and other non-BSP solid entities.
+		// This mover is intentionally noclip against world/BSP geometry. Only
+		// dynamic non-BSP solid entities are checked as movement blockers.
 		if (NPCOverlapsSolidEntity(self, result))
 			return false;
 
