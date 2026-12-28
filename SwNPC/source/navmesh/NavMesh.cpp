@@ -742,6 +742,22 @@ namespace swnav
 		Clear();
 	}
 
+	bool NavMesh::Save(const char *path, float standClearance, float crouchClearance) const
+	{
+		BuildSettings settings;
+		settings.standClearance = standClearance;
+		settings.crouchClearance = crouchClearance;
+		return Save(path, settings);
+	}
+
+	bool NavMesh::Load(const char *path, float standClearance, float crouchClearance)
+	{
+		BuildSettings settings;
+		settings.standClearance = standClearance;
+		settings.crouchClearance = crouchClearance;
+		return Load(path, settings);
+	}
+
 	bool NavMesh::Save(const char *path, const BuildSettings &settings) const
 	{
 		if (!IsLoaded() || !path)
@@ -826,6 +842,21 @@ namespace swnav
 		dtFreeNavMesh(m_mesh);
 		m_query = 0;
 		m_mesh = 0;
+	}
+
+	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
+	{
+		const BuildSettings settings;
+		return Build(bsp, size, settings, error, errorSize);
+	}
+
+	bool NavMesh::Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance,
+		char *error, int errorSize)
+	{
+		BuildSettings settings;
+		settings.standClearance = standClearance;
+		settings.crouchClearance = crouchClearance;
+		return Build(bsp, size, settings, error, errorSize);
 	}
 
 	bool NavMesh::Build(const unsigned char *bsp, int size, const BuildSettings &settings, char *error, int errorSize)
