@@ -254,6 +254,31 @@ namespace
 		return false;
 	}
 
+	// Only use straight edge cells as bridge endpoints. Cells with two or more
+	// missing neighbours are corners; pairing from them creates diagonal
+	// shortcuts around the end of a bridge.
+	bool GetFacingBoundaryDirection(const rcHeightfield &heightfield, int x, int z, int floor,
+		int &directionX, int &directionZ)
+	{
+		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+		int missing = 0;
+		directionX = 0;
+		directionZ = 0;
+
+		for (int d = 0; d < 4; d++)
+		{
+			if (!HasWalkableSpanAtHeight(heightfield, x + offsets[d][0],
+				z + offsets[d][1], floor))
+			{
+				missing++;
+				directionX = offsets[d][0];
+				directionZ = offsets[d][1];
+			}
+		}
+
+		return missing == 1;
+	}
+
 	// Stage a synthetic floor cell only when there is no walkable floor there
 	// already and the full crouch-height clearance above it is unobstructed.
 	bool QueueGapFillCell(const rcHeightfield &heightfield, int x, int z, int floor,
@@ -333,10 +358,10 @@ namespace
 		return true;
 	}
 
-	// Connect nearby, nearly level walkable supports regardless of their angle.
-	// Only original filtered spans may act as endpoints, so newly added floor
-	// cannot recursively grow across an opening. Every connection is clearance-
-	// checked and limited to 64 world units between real support surfaces.
+	// Connect nearby, nearly level opposing straight edges regardless of their angle.
+	// Corner cells are excluded so synthetic spans cannot round off bridge entrances.
+	// Only original filtered spans may act as endpoints; every connection is
+	// clearance-checked and limited to 64 world units between real supports.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
 		int walkableClimb, int walkableHeight, float cellSize)
 	{
@@ -357,18 +382,12 @@ namespace
 					if (left->area == RC_NULL_AREA)
 						continue;
 
-					// Interior cells cannot be endpoints of a missing seam.
-					bool boundary = false;
-					for (int d = 0; d < 4; d++)
-					{
-						if (!HasWalkableSpanAtHeight(heightfield, x + offsets[d][0],
-							z + offsets[d][1], left->smax))
-						{
-							boundary = true;
-							break;
-						}
-					}
-					if (!boundary)
+					// Do not start a synthetic connection from a corner or from
+					// an interior cell. A valid endpoint has exactly one missing
+					// cardinal neighbour, which defines the direction of its edge.
+					int leftDirectionX = 0, leftDirectionZ = 0;
+					if (!GetFacingBoundaryDirection(heightfield, x, z, left->smax,
+						leftDirectionX, leftDirectionZ))
 						continue;
 
 					// Visit each possible partner only once, using the positive
@@ -393,6 +412,20 @@ namespace
 							for (const rcSpan *right = heightfield.spans[nx + nz * heightfield.width]; right; right = right->next)
 							{
 								if (right->area == RC_NULL_AREA || abs((int)left->smax - (int)right->smax) > 2)
+									continue;
+
+								int rightDirectionX = 0, rightDirectionZ = 0;
+								if (!GetFacingBoundaryDirection(heightfield, nx, nz, right->smax,
+									rightDirectionX, rightDirectionZ))
+									continue;
+
+								// Both straight edges must face across the gap. This rejects
+								// pairs that meet around a bridge corner instead of across
+								// two opposing plank edges.
+								const float distance = sqrtf(static_cast<float>(distanceSquared));
+								const float alignment = 0.65f * distance;
+								if (leftDirectionX * dx + leftDirectionZ * dz < alignment ||
+									rightDirectionX * -dx + rightDirectionZ * -dz < alignment)
 									continue;
 
 								QueueGapConnection(heightfield, x, z, nx, nz, left->smax,
