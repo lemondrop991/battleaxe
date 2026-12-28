@@ -43,7 +43,7 @@ void NPCControl::Think(void)
 		if (m_npcs[i]->m_needRemove)
 			RemoveNPC(m_npcs[i]);
 		else
-			m_npcs[i]->StepUp();
+			m_npcs[i]->MoveIgnoringWorld();
 	}
 }
 
