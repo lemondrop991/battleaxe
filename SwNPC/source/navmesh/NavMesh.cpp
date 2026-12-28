@@ -34,7 +34,7 @@ namespace
 	const unsigned char AREA_STAND = 1;
 	const unsigned char AREA_CROUCH = 2;
 
-	const int MAX_PATH_POLYS = 512;
+	// Direct BSP meshes retain many more polygons than Recast contours.\n\tconst int MAX_PATH_POLYS = 4096;
 
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_TEXINFO = 6,
