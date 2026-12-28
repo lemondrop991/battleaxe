@@ -233,8 +233,8 @@ void NPC::Spawn(Vector origin)
 		// A spawn can be valid even when its floor was filtered out of the
 		// navmesh. Use a vertical hull trace as a spawn-only floor fallback.
 		TraceResult floorTrace;
-		TraceHull(pev->origin, pev->origin - Vector(0.0f, 0.0f, 4096.0f),
-			ignore_monsters, human_hull, m_iEntity, &floorTrace);
+		g_engfuncs.pfnTraceMonsterHull(m_iEntity, pev->origin,
+			pev->origin - Vector(0.0f, 0.0f, 4096.0f), ignore_monsters, m_iEntity, &floorTrace);
 		if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
 		{
 			SET_ORIGIN(m_iEntity, floorTrace.vecEndPos);
@@ -983,11 +983,10 @@ void NPC::MoveIgnoringWorld(void)
 			// to ramp planes and thin brush tops instead of snapping to a nearby
 			// navmesh polygon at the wrong height.
 			TraceResult floorTrace;
-			TraceHull(position + Vector(0.0f, 0.0f, 1.0f),
-				falling - Vector(0.0f, 0.0f, 1.0f),
-				ignore_monsters, human_hull, m_iEntity, &floorTrace);
+			TraceNPCMove(m_iEntity, position + Vector(0.0f, 0.0f, 1.0f),
+				falling - Vector(0.0f, 0.0f, 1.0f), floorTrace);
 			if (!floorTrace.fStartSolid && !floorTrace.fAllSolid &&
-				floorTrace.flFraction < 1.0f && floorTrace.vecPlaneNormal.z > 0.5f)
+				floorTrace.flFraction < 1.0f && IsWalkableSurface(floorTrace))
 			{
 				falling = floorTrace.vecEndPos;
 				m_worldClipVerticalVelocity = 0.0f;
