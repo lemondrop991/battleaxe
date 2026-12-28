@@ -989,6 +989,63 @@ namespace
 		if (triangles.empty())
 			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
 
+		// Subdivide the source triangles uniformly while retaining their exact
+		// plane and outer boundaries. Applying the same levels to every triangle
+		// keeps shared BSP edges identically split on both sides. Smaller maps
+		// get finer hull-validation samples; large maps retain the native faces
+		// to stay within Detour's single-tile index limits.
+		const int refinementLevels = triangles.size() <= 2000 ? 2 :
+			(triangles.size() <= 8000 ? 1 : 0);
+		for (int level = 0; level < refinementLevels; level++)
+		{
+			std::vector<DirectTriangle> refined;
+			refined.reserve(triangles.size() * 4);
+			const auto getVertex = [&](const float *p) -> int
+			{
+				const DirectVertexKey key = {
+					QuantizeDirect(p[0]), QuantizeDirect(p[1]), QuantizeDirect(p[2])
+				};
+				std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
+					vertexLookup.find(key);
+				if (found != vertexLookup.end())
+					return found->second;
+				const int index = static_cast<int>(vertices.size() / 3);
+				vertexLookup.insert(std::make_pair(key, index));
+				vertices.insert(vertices.end(), p, p + 3);
+				return index;
+			};
+
+			for (size_t i = 0; i < triangles.size(); i++)
+			{
+				const DirectTriangle &source = triangles[i];
+				const float *a = &vertices[source.v[0] * 3];
+				const float *b = &vertices[source.v[1] * 3];
+				const float *c = &vertices[source.v[2] * 3];
+				const float ab[3] = { (a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f };
+				const float bc[3] = { (b[0] + c[0]) * 0.5f, (b[1] + c[1]) * 0.5f, (b[2] + c[2]) * 0.5f };
+				const float ca[3] = { (c[0] + a[0]) * 0.5f, (c[1] + a[1]) * 0.5f, (c[2] + a[2]) * 0.5f };
+				const int abIndex = getVertex(ab);
+				const int bcIndex = getVertex(bc);
+				const int caIndex = getVertex(c);
+				const int childVerts[4][3] = {
+					{ source.v[0], abIndex, caIndex },
+					{ abIndex, source.v[1], bcIndex },
+					{ caIndex, bcIndex, source.v[2] },
+					{ abIndex, bcIndex, caIndex }
+				};
+				for (int child = 0; child < 4; child++)
+				{
+					DirectTriangle output;
+					output.area = source.area * 0.25f;
+					output.v[0] = childVerts[child][0];
+					output.v[1] = childVerts[child][1];
+					output.v[2] = childVerts[child][2];
+					refined.push_back(output);
+				}
+			}
+			triangles.swap(refined);
+		}
+
 		// Link edges by their exact horizontal projection. Shared floor edges
 		// connect normally; GoldSrc step transitions may differ vertically by
 		// up to MAX_CLIMB but larger ledges stay disconnected.
