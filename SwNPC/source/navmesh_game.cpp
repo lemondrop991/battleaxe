@@ -492,6 +492,6 @@ void NavMeshFrame(void)
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
 		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : aimEnd;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
-		g_navMesh.VisitEdgesNear(centre, 300.0f, 60, DrawEdge);
+		g_navMesh.VisitEdgesNear(centre, 300.0f, 120, DrawEdge);
 	}
 }
