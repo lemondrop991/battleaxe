@@ -905,22 +905,20 @@ namespace
 			Vector tryOrigin = candidate;
 			tryOrigin.z = brushTop - self->v.mins.z + 0.5f;
 
-			{
-				const float width = other->v.absmax.x - other->v.absmin.x;
-				const float depth = other->v.absmax.y - other->v.absmin.y;
-				const float marginX = width > 4.0f ? 2.0f : 0.0f;
-				const float marginY = depth > 4.0f ? 2.0f : 0.0f;
-				const float minX = other->v.absmin.x + marginX;
-				const float maxX = other->v.absmax.x - marginX;
-				const float minY = other->v.absmin.y + marginY;
-				const float maxY = other->v.absmax.y - marginY;
-				if (tryOrigin.x < minX) tryOrigin.x = minX;
-				if (tryOrigin.x > maxX) tryOrigin.x = maxX;
-				if (tryOrigin.y < minY) tryOrigin.y = minY;
-				if (tryOrigin.y > maxY) tryOrigin.y = maxY;
-				if (GetDistance2D(candidate, tryOrigin) > 24.0f)
-					continue;
-			}
+			const float width = other->v.absmax.x - other->v.absmin.x;
+			const float depth = other->v.absmax.y - other->v.absmin.y;
+			const float marginX = width > 4.0f ? 2.0f : 0.0f;
+			const float marginY = depth > 4.0f ? 2.0f : 0.0f;
+			const float minX = other->v.absmin.x + marginX;
+			const float maxX = other->v.absmax.x - marginX;
+			const float minY = other->v.absmin.y + marginY;
+			const float maxY = other->v.absmax.y - marginY;
+			if (tryOrigin.x < minX) tryOrigin.x = minX;
+			if (tryOrigin.x > maxX) tryOrigin.x = maxX;
+			if (tryOrigin.y < minY) tryOrigin.y = minY;
+			if (tryOrigin.y > maxY) tryOrigin.y = maxY;
+			if (GetDistance2D(candidate, tryOrigin) > 24.0f)
+				continue;
 
 			// Keep the original bounds-based placement fallback. Some GoldSrc
 			// brush models do not report their own top through TraceMonsterHull;
