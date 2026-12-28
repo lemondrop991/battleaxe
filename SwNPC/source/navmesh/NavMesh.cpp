@@ -358,18 +358,20 @@ namespace
 						continue;
 
 					const int floor = span->smax;
-					bool exposed = false;
+					int openX = 0, openZ = 0, openDirections = 0;
 					for (int dir = 0; dir < 4; dir++)
 					{
-						if (!HasWalkableSpanAtHeight(heightfield,
-							x + rcGetDirOffsetX(dir), z + rcGetDirOffsetY(dir), floor))
+						const int dirX = rcGetDirOffsetX(dir);
+						const int dirZ = rcGetDirOffsetY(dir);
+						if (!HasWalkableSpanAtHeight(heightfield, x + dirX, z + dirZ, floor))
 						{
-							exposed = true;
-							break;
+							openX += dirX;
+							openZ += dirZ;
+							openDirections++;
 						}
 					}
 
-					if (!exposed)
+					if (openDirections == 0)
 						continue;
 
 					for (int dz = -radius; dz <= radius; dz++)
@@ -381,6 +383,24 @@ namespace
 						{
 							if ((dx == 0 && dz == 0) ||
 								fabsf(static_cast<float>(dx) * cellSize) > overhang + 0.001f)
+								continue;
+
+							// Keep dilation on the exposed side of this boundary. If a
+							// one-cell-wide support strip has two opposite exposed sides,
+							// either side may accept an overhanging origin.
+							bool outside = false;
+							for (int dir = 0; dir < 4; dir++)
+							{
+								const int dirX = rcGetDirOffsetX(dir);
+								const int dirZ = rcGetDirOffsetY(dir);
+								if (!HasWalkableSpanAtHeight(heightfield, x + dirX, z + dirZ, floor) &&
+									dx * dirX + dz * dirZ > 0)
+								{
+									outside = true;
+									break;
+								}
+							}
+							if (!outside)
 								continue;
 
 							QueueGapFillCell(heightfield, x + dx, z + dz,
