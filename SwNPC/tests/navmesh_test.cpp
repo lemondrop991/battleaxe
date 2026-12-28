@@ -165,6 +165,44 @@ int main()
 		Check(conservative == 0 || partial,
 			"narrow cliffside: conservative filter still removes source edge spans");
 	}
+
+	{ // broad platform perimeter is not an origin-overhang ledge
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.cellSize = 2.0f;
+		settings.cellHeight = 2.0f;
+		settings.regionMinArea = 0;
+		settings.regionMergeArea = 0;
+		settings.edgeSupportOverhang = 16.0f;
+		const Point edgeA = { -400, 266, 0 };
+		const Point edgeB = { 400, 266, 0 };
+		const int n = Path(m, edgeA, edgeB, p, partial, &settings);
+		Check(n < 2 || (fabs(p[0].pos.y - 266.0f) > 4.0f &&
+			fabs(p[n - 1].pos.y - 266.0f) > 4.0f),
+			"support contour: broad platform edges are not expanded");
+	}
+	{ // tiny raster ledge: narrow but too short to qualify as a real edge
+		Map m;
+		m.Floor(-8, -2, 8, 2, 0);
+		m.Floor(-256, -256, 256, -2, -128);
+		m.Floor(-256, 2, 256, 256, -128);
+		m.Floor(-256, -2, -8, 2, -128);
+		m.Floor(8, -2, 256, 2, -128);
+		swnav::BuildSettings settings;
+		settings.cellSize = 2.0f;
+		settings.cellHeight = 2.0f;
+		settings.regionMinArea = 0;
+		settings.regionMergeArea = 0;
+		settings.edgeSupportOverhang = 16.0f;
+		const Point edgeA = { -4, 10, 0 };
+		const Point edgeB = { 4, 10, 0 };
+		const int n = Path(m, edgeA, edgeB, p, partial, &settings);
+		Check(n < 2 || (fabs(p[0].pos.y - 10.0f) > 4.0f &&
+			fabs(p[n - 1].pos.y - 10.0f) > 4.0f),
+			"support contour: tiny pixel ledges are ignored");
+	}
+
 	{ // wall with a gap at +y
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
