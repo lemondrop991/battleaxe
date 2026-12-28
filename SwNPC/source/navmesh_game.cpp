@@ -270,20 +270,20 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 // Any active world or entity collision blocks this polygon sample. This is
 // deliberately conservative for doors, trains, buttons and breakables: their
 // current state is reflected in the cache and requires regeneration to refresh.
-static bool DirectHullFits(const swnav::Point &floor, bool crouch)
+static bool DirectHullFits(const swnav::Point &floor, bool crouch, float supportLift)
 {
 	const float halfHeight = crouch ? 18.0f : 36.0f;
-	const Vector centre(floor.x, floor.y, floor.z + halfHeight + 2.0f);
+	const Vector centre(floor.x, floor.y, floor.z + halfHeight + 2.0f + supportLift);
 	TraceResult tr;
 	TraceHull(centre, centre, ignore_monsters, crouch ? head_hull : human_hull, null, &tr);
 	return !tr.fStartSolid && !tr.fAllSolid;
 }
 
-static unsigned char ClassifyHullArea(const swnav::Point &floor)
+static unsigned char ClassifyHullArea(const swnav::Point &floor, float supportLift)
 {
-	if (DirectHullFits(floor, false))
+	if (DirectHullFits(floor, false, supportLift))
 		return 1; // stand
-	if (DirectHullFits(floor, true))
+	if (DirectHullFits(floor, true, supportLift))
 		return 2; // crouch
 	return 0; // blocked by GoldSrc world/static brush hulls
 }
