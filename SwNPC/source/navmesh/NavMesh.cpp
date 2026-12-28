@@ -674,8 +674,8 @@ namespace
 			settings.gapFillMaxDistance
 		};
 		const int integers[] = {
-			settings.maxGridCells, settings.regionMinArea, settings.regionMergeArea,
-			settings.gapFillMaxSearchCells
+			settings.filterLedgeEdges, settings.maxGridCells,
+			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells
 		};
 		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
 		for (size_t i = 0; i < sizeof(floats); i++)
@@ -956,7 +956,14 @@ namespace swnav
 			return Fail(error, errorSize, "rasterization failed");
 
 		rcFilterLowHangingWalkableObstacles(&context, walkableClimb, *data.solid);
-		rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
+		// Recast's standard ledge filter treats a large drop beside a floor as
+		// unwalkable and removes the edge cells. This is too conservative for
+		// GoldSrc NPCs: their collision box can remain supported while the
+		// origin hangs over the edge. Compact-heightfield connections still
+		// prevent paths from crossing the drop; movement support traces validate
+		// the actual NPC footprint at runtime.
+		if (settings.filterLedgeEdges)
+			rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
 		rcFilterWalkableLowHeightSpans(&context, walkableHeight, *data.solid);
 
 		// Fill only small seams after Recast's ledge/clearance filters. Keep the
