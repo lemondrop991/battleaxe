@@ -272,11 +272,24 @@ int main()
 		m.Floor(0, 128, 512, 256, 16);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
-		const Point segmentedA = { -400, -64, 0 };
-		const Point segmentedB = { 400, -64, 8 };
-		const int n = Path(m, segmentedA, segmentedB, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: T-junction splitting connects one long edge to four stepped neighbours");
+		const Point starts[4] = {
+			{ -400, -192, 0 }, { -400, -64, 0 },
+			{ -400, 64, 0 }, { -400, 192, 0 }
+		};
+		const Point goals[4] = {
+			{ 400, -192, 4 }, { 400, -64, 8 },
+			{ 400, 64, 12 }, { 400, 192, 16 }
+		};
+		bool allNeighboursConnected = true;
+		for (int neighbour = 0; neighbour < 4; neighbour++)
+		{
+			bool stepPartial = false;
+			const int n = Path(m, starts[neighbour], goals[neighbour], p, stepPartial, &settings);
+			if (n < 2 || stepPartial)
+				allNeighboursConnected = false;
+		}
+		Check(allNeighboursConnected,
+			"direct BSP: T-junction splitting connects all four stepped neighbours");
 	}
 	{ // partial projected edges must not bridge over-height drops
 		Map m;
