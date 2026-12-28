@@ -384,7 +384,7 @@ namespace
 		std::vector<GapFill> fills;
 		std::vector<GapFill> lineFills;
 		lineFills.reserve(32);
-		const float maxGapCells = 64.0f / cellSize;
+		const float maxGapCells = 56.0f / cellSize;
 		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
 		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
 
