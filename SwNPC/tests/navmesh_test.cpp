@@ -266,18 +266,17 @@ int main()
 	{ // a long BSP edge must link to several shorter opposing edges (T-junctions)
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
-		m.WallX(0, -256, 256, 0, 16, -1);
-		m.Floor(0, -256, 512, -128, 16);
-		m.Floor(0, -128, 512, 0, 16);
-		m.Floor(0, 0, 512, 128, 16);
+		m.Floor(0, -256, 512, -128, 4);
+		m.Floor(0, -128, 512, 0, 8);
+		m.Floor(0, 0, 512, 128, 12);
 		m.Floor(0, 128, 512, 256, 16);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
-		const Point segmentedA = { -400, 32, 0 };
-		const Point segmentedB = { 400, 32, 16 };
+		const Point segmentedA = { -400, -64, 0 };
+		const Point segmentedB = { 400, -64, 8 };
 		const int n = Path(m, segmentedA, segmentedB, p, partial, &settings);
 		Check(n >= 2 && !partial,
-			"direct BSP: T-junction splitting connects one low edge to four 16-unit-step neighbours");
+			"direct BSP: T-junction splitting connects one long edge to four stepped neighbours");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
