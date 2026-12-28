@@ -728,7 +728,9 @@ namespace
 		const float startZ = candidate.z + self->v.maxs.z + 2.0f;
 		const float endZ = candidate.z + self->v.mins.z - maxDrop;
 		float floorHeights[5];
+		float lowerFloorHeights[5];
 		int supportCount = 0;
+		int lowerSupportCount = 0;
 
 		// Prefer the footprint's majority floor when the NPC is leaving a
 		// raised brush. A full-hull downward trace reports the highest surface
@@ -758,6 +760,31 @@ namespace
 			}
 			floorHeights[insert] = floorOriginZ;
 			supportCount++;
+
+			// Track samples that have reached a lower floor separately. During
+			// an edge transition, the remaining part of the hull can still touch
+			// the raised brush and make the full-hull trace report its top.
+			if (floorOriginZ < previous.z - 1.0f)
+			{
+				int lowerInsert = lowerSupportCount;
+				while (lowerInsert > 0 && lowerFloorHeights[lowerInsert - 1] > floorOriginZ)
+				{
+					lowerFloorHeights[lowerInsert] = lowerFloorHeights[lowerInsert - 1];
+					lowerInsert--;
+				}
+				lowerFloorHeights[lowerInsert] = floorOriginZ;
+				lowerSupportCount++;
+			}
+		}
+
+		// Two footprint samples on the lower floor are enough to begin stepping
+		// down. Do this before the full-hull fallback: that trace can still hit
+		// the raised brush while the NPC's trailing edge overlaps it.
+		if (lowerSupportCount >= 2)
+		{
+			supported = candidate;
+			supported.z = lowerFloorHeights[(lowerSupportCount - 1) / 2];
+			return true;
 		}
 
 		// Three of the five samples establish a majority. Use their lower
