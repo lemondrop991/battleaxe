@@ -29,6 +29,7 @@ static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearance
 	static cvar_t symbol##Cvar = { symbol##Name, symbol##Value }
 
 NAVMESH_CVAR("npc_navmesh_cell_size", "0", s_cellSize);
+NAVMESH_CVAR("npc_navmesh_cell_height", "4", s_cellHeight);
 NAVMESH_CVAR("npc_navmesh_max_grid_cells", "2000000", s_maxGridCells);
 NAVMESH_CVAR("npc_navmesh_max_slope", "46", s_maxSlope);
 NAVMESH_CVAR("npc_navmesh_region_min_area", "16", s_regionMinArea);
@@ -75,6 +76,7 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.standClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_standClearanceName), 0.0f, 64.0f);
 	settings.crouchClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_crouchClearanceName), 0.0f, 64.0f);
 	settings.cellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellSizeName), 0.0f, 16.0f);
+	settings.cellHeight = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellHeightName), 0.5f, 8.0f);
 	settings.maxGridCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_maxGridCellsName), 10000, 10000000);
 	settings.maxSlope = ClampNavMeshFloat(CVAR_GET_FLOAT(s_maxSlopeName), 1.0f, 89.0f);
 	settings.regionMinArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMinAreaName), 0, 100000);
@@ -103,8 +105,8 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), max_grid_cells %d, max_slope %.1f\n",
-		s.cellSize, s.maxGridCells, s.maxSlope);
+	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
+		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
 	ALERT(at_console, "[NavMesh] stand_clearance %.2f, crouch_clearance %.2f, corner_clearance %.2f\n",
 		s.standClearance, s.crouchClearance, NavMeshCornerClearance());
 	ALERT(at_console, "[NavMesh] region_min_area %d, region_merge_area %d, contour_error %.2f, contour_edge_length %.1f\n",
@@ -127,6 +129,7 @@ void NavMeshReset(void)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
 
 	if (CVAR_GET_POINTER(s_cellSizeName) == null) CVAR_REGISTER(&s_cellSizeCvar);
+	if (CVAR_GET_POINTER(s_cellHeightName) == null) CVAR_REGISTER(&s_cellHeightCvar);
 	if (CVAR_GET_POINTER(s_maxGridCellsName) == null) CVAR_REGISTER(&s_maxGridCellsCvar);
 	if (CVAR_GET_POINTER(s_maxSlopeName) == null) CVAR_REGISTER(&s_maxSlopeCvar);
 	if (CVAR_GET_POINTER(s_regionMinAreaName) == null) CVAR_REGISTER(&s_regionMinAreaCvar);
