@@ -391,17 +391,19 @@ namespace
 	// cannot recursively grow across an opening. Every connection is clearance-
 	// checked and limited to 64 world units between real support surfaces.
 	void FillNarrowWalkableGaps(rcContext *context, rcHeightfield &heightfield,
-		int walkableClimb, int walkableHeight, float cellSize)
+		int walkableClimb, int walkableHeight, float cellSize,
+		float maxGapDistance, int maxGapSearchCells)
 	{
 		std::vector<GapFill> fills;
 		std::vector<GapFill> lineFills;
 		lineFills.reserve(32);
-		// Keep the search bounded when sub-unit clearances select a fine
-		// raster. At the minimum cell size, the synthetic seam search is capped
-		// to 28 cells (28 world units) rather than scanning a huge square.
-		const float maxGapCells = (56.0f / cellSize) < 28.0f ? (56.0f / cellSize) : 28.0f;
+		// Both limits are configurable: maxGapDistance controls world-space
+		// reach while maxGapSearchCells bounds the CPU cost of the square search.
+		float maxGapCells = maxGapDistance / cellSize;
+		if (maxGapCells > static_cast<float>(maxGapSearchCells))
+			maxGapCells = static_cast<float>(maxGapSearchCells);
 		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
-		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
+		maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
 
 		for (int z = 0; z < heightfield.height; z++)
 		{
@@ -664,6 +666,28 @@ namespace
 		}
 	}
 
+	unsigned int BuildSettingsHash(const swnav::BuildSettings &settings)
+	{
+		unsigned int hash = 2166136261u;
+		const float floats[] = {
+			settings.standClearance, settings.crouchClearance, settings.cellSize,
+			settings.maxSlope, settings.contourMaxError, settings.contourMaxEdgeLength,
+			settings.detailSampleDistance, settings.detailSampleMaxError,
+			settings.gapFillMaxDistance
+		};
+		const int integers[] = {
+			settings.maxGridCells, settings.regionMinArea, settings.regionMergeArea,
+			settings.gapFillMaxSearchCells
+		};
+		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
+		for (size_t i = 0; i < sizeof(floats); i++)
+			hash = (hash ^ floatBytes[i]) * 16777619u;
+		const unsigned char *integerBytes = reinterpret_cast<const unsigned char *>(integers);
+		for (size_t i = 0; i < sizeof(integers); i++)
+			hash = (hash ^ integerBytes[i]) * 16777619u;
+		return hash;
+	}
+
 	bool Fail(char *error, int errorSize, const char *text)
 	{
 		if (error != 0 && errorSize > 0)
@@ -718,7 +742,7 @@ namespace swnav
 		Clear();
 	}
 
-	bool NavMesh::Save(const char *path, float standClearance, float crouchClearance) const
+	bool NavMesh::Save(const char *path, const BuildSettings &settings) const
 	{
 		if (!IsLoaded() || !path)
 			return false;
@@ -728,7 +752,8 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 4;
+		const unsigned int version = 5;
+		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
 		if (!file)
@@ -736,15 +761,14 @@ namespace swnav
 
 		const bool ok = fwrite(&magic, sizeof(magic), 1, file) == 1 &&
 			fwrite(&version, sizeof(version), 1, file) == 1 &&
-			fwrite(&standClearance, sizeof(standClearance), 1, file) == 1 &&
-			fwrite(&crouchClearance, sizeof(crouchClearance), 1, file) == 1 &&
+			fwrite(&settingsHash, sizeof(settingsHash), 1, file) == 1 &&
 			fwrite(&tile->dataSize, sizeof(tile->dataSize), 1, file) == 1 &&
 			fwrite(tile->data, 1, tile->dataSize, file) == (size_t)tile->dataSize;
 		fclose(file);
 		return ok;
 	}
 
-	bool NavMesh::Load(const char *path, float standClearance, float crouchClearance)
+	bool NavMesh::Load(const char *path, const BuildSettings &settings)
 	{
 		Clear();
 		if (!path)
@@ -755,17 +779,14 @@ namespace swnav
 		if (!file)
 			return false;
 
-		unsigned int magic = 0, version = 0;
-		float savedStandClearance = 0.0f, savedCrouchClearance = 0.0f;
+		unsigned int magic = 0, version = 0, savedSettingsHash = 0;
 		int dataSize = 0;
 		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
-			fread(&savedStandClearance, sizeof(savedStandClearance), 1, file) == 1 &&
-			fread(&savedCrouchClearance, sizeof(savedCrouchClearance), 1, file) == 1 &&
+			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 4 &&
-			fabsf(savedStandClearance - standClearance) <= 0.0001f &&
-			fabsf(savedCrouchClearance - crouchClearance) <= 0.0001f &&
+			magic == 0x4D4E5753 && version == 5 &&
+			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
 		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
@@ -807,7 +828,7 @@ namespace swnav
 		m_mesh = 0;
 	}
 
-	bool NavMesh::Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize)
+	bool NavMesh::Build(const unsigned char *bsp, int size, const BuildSettings &settings, char *error, int errorSize)
 	{
 		Clear();
 
@@ -843,39 +864,48 @@ namespace swnav
 		rcCalcBounds(verts, numVerts, bmin, bmax);
 		bmax[1] += STAND_HEIGHT;
 
-		// Smaller world-unit clearances need finer raster cells; otherwise a
-		// 1-unit setting rounds up to a whole 8-unit border row. Keep the
-		// heightfield bounded on large maps by falling back progressively.
-		float smallestClearance = 0.0f;
-		if (standClearance > 0.0f && crouchClearance > 0.0f)
-			smallestClearance = standClearance < crouchClearance ? standClearance : crouchClearance;
-		else if (standClearance > 0.0f)
-			smallestClearance = standClearance;
-		else if (crouchClearance > 0.0f)
-			smallestClearance = crouchClearance;
-
-		// Target roughly one raster cell per world-unit of requested
-		// clearance, down to half-unit cells. This keeps the wall inset close
-		// to the configured value instead of rounding a 1-unit request to 2.
-		float cellSize = 8.0f;
-		if (smallestClearance > 0.0f)
+		// A zero cell size uses the clearance-aware automatic resolution.
+		// Explicit values trade build cost for horizontal precision.
+		float cellSize = settings.cellSize;
+		if (cellSize <= 0.0f)
 		{
-			cellSize = smallestClearance;
+			float smallestClearance = 0.0f;
+			if (settings.standClearance > 0.0f && settings.crouchClearance > 0.0f)
+				smallestClearance = settings.standClearance < settings.crouchClearance ?
+					settings.standClearance : settings.crouchClearance;
+			else if (settings.standClearance > 0.0f)
+				smallestClearance = settings.standClearance;
+			else if (settings.crouchClearance > 0.0f)
+				smallestClearance = settings.crouchClearance;
+
+			cellSize = smallestClearance > 0.0f ? smallestClearance : 8.0f;
 			if (cellSize < 0.5f)
 				cellSize = 0.5f;
 			else if (cellSize > 8.0f)
 				cellSize = 8.0f;
 		}
+		if (cellSize < 0.25f)
+			cellSize = 0.25f;
+		else if (cellSize > 16.0f)
+			cellSize = 16.0f;
+
 		int width = 0, height = 0;
 		rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
-		const float fallbackCells[] = { 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f };
-		for (int i = 0; static_cast<double>(width) * height > 2000000.0 && i < 5; i++)
+		int maxGridCells = settings.maxGridCells;
+		if (maxGridCells < 10000)
+			maxGridCells = 10000;
+		else if (maxGridCells > 10000000)
+			maxGridCells = 10000000;
+
+		// Coarsen only as much as needed to stay within the requested memory/
+		// CPU budget. Never silently build a grid larger than that budget.
+		for (int attempt = 0; static_cast<double>(width) * height > maxGridCells && attempt < 16; attempt++)
 		{
-			if (fallbackCells[i] <= cellSize)
-				continue;
-			cellSize = fallbackCells[i];
+			cellSize *= 1.5f;
 			rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
 		}
+		if (static_cast<double>(width) * height > maxGridCells)
+			return Fail(error, errorSize, "map exceeds navmesh max grid cell budget");
 
 		const int walkableHeight = static_cast<int>(ceilf(CROUCH_HEIGHT / CELL_HEIGHT));
 		const int walkableClimb = static_cast<int>(floorf(MAX_CLIMB / CELL_HEIGHT));
@@ -887,7 +917,7 @@ namespace swnav
 			return Fail(error, errorSize, "out of memory");
 
 		std::vector<unsigned char> areas(numTris, 0);
-		rcMarkWalkableTriangles(&context, MAX_SLOPE, verts, numVerts, tris, numTris, &areas[0]);
+		rcMarkWalkableTriangles(&context, settings.maxSlope, verts, numVerts, tris, numTris, &areas[0]);
 		if (!rcRasterizeTriangles(&context, verts, numVerts, tris, &areas[0], numTris, *data.solid, walkableClimb))
 			return Fail(error, errorSize, "rasterization failed");
 
@@ -897,7 +927,8 @@ namespace swnav
 
 		// Fill only small seams after Recast's ledge/clearance filters. Keep the
 		// generated contour conservative so it cannot cut across real openings.
-		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight, cellSize);
+		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb, walkableHeight, cellSize,
+			settings.gapFillMaxDistance, settings.gapFillMaxSearchCells);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
@@ -914,7 +945,7 @@ namespace swnav
 		if (!rcBuildDistanceField(&context, *data.compact))
 			return Fail(error, errorSize, "distance field failed");
 
-		if (standClearance > 0.0f || crouchClearance > 0.0f)
+		if (settings.standClearance > 0.0f || settings.crouchClearance > 0.0f)
 		{
 			std::vector<unsigned short> wallDistance;
 			BuildWallDistanceField(*data.solid, *data.compact, wallDistance);
@@ -925,7 +956,7 @@ namespace swnav
 				if (area == RC_NULL_AREA || wallDistance[i] == 0xffff)
 					continue;
 
-				const float clearance = area == AREA_CROUCH ? crouchClearance : standClearance;
+				const float clearance = area == AREA_CROUCH ? settings.crouchClearance : settings.standClearance;
 				// The chamfer value is in half-cell units. The seed is one half
 				// cell from the wall; comparing in world units preserves decimals.
 				const float wallDistanceUnits = wallDistance[i] * 0.5f * cellSize;
@@ -934,11 +965,21 @@ namespace swnav
 			}
 		}
 
-		const int maxEdge = static_cast<int>(256.0f / cellSize);
-		if (!rcBuildRegions(&context, *data.compact, 0, 16, 64) ||
-			!rcBuildContours(&context, *data.compact, 1.3f, maxEdge, *data.contours) ||
+		int maxEdge = 0;
+		if (settings.contourMaxEdgeLength > 0.0f)
+		{
+			maxEdge = static_cast<int>(ceilf(settings.contourMaxEdgeLength / cellSize));
+			if (maxEdge < 1)
+				maxEdge = 1;
+		}
+		float detailSampleDistance = settings.detailSampleDistance > 0.0f ?
+			settings.detailSampleDistance : cellSize * 6.0f;
+		if (!rcBuildRegions(&context, *data.compact, 0,
+			settings.regionMinArea, settings.regionMergeArea) ||
+			!rcBuildContours(&context, *data.compact, settings.contourMaxError, maxEdge, *data.contours) ||
 			!rcBuildPolyMesh(&context, *data.contours, DT_VERTS_PER_POLYGON, *data.mesh) ||
-			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact, cellSize * 6.0f, CELL_HEIGHT, *data.detail))
+			!rcBuildPolyMeshDetail(&context, *data.mesh, *data.compact,
+				detailSampleDistance, settings.detailSampleMaxError, *data.detail))
 			return Fail(error, errorSize, "navmesh generation failed");
 
 		rcPolyMesh &mesh = *data.mesh;
