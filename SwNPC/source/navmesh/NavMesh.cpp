@@ -854,11 +854,14 @@ namespace swnav
 		else if (crouchClearance > 0.0f)
 			smallestClearance = crouchClearance;
 
+		// Target roughly one raster cell per world-unit of requested
+		// clearance, down to half-unit cells. This keeps the wall inset close
+		// to the configured value instead of rounding a 1-unit request to 2.
 		float cellSize = smallestClearance > 0.0f ?
-			max(1.0f, min(8.0f, smallestClearance * 2.0f)) : 8.0f;
+			max(0.5f, min(8.0f, smallestClearance)) : 8.0f;
 		int width = 0, height = 0;
 		rcCalcGridSize(bmin, bmax, cellSize, &width, &height);
-		const float fallbackCells[] = { 2.0f, 4.0f, 6.0f, 8.0f, 12.0f };
+		const float fallbackCells[] = { 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 12.0f };
 		for (int i = 0; static_cast<double>(width) * height > 2000000.0 && i < 5; i++)
 		{
 			if (fallbackCells[i] <= cellSize)
