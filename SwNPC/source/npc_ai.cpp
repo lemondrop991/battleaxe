@@ -934,7 +934,7 @@ namespace
 	}
 
 	bool IsLeavingBrushTop(edict_t *self, edict_t *brush,
-		const Vector &from, const Vector &candidate)
+		const Vector &from, const Vector &candidate, const Vector &supported)
 	{
 		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
 			return false;
@@ -954,7 +954,21 @@ namespace
 		const bool movingOutside = candidate.x < brush->v.absmin.x ||
 			candidate.x > brush->v.absmax.x || candidate.y < brush->v.absmin.y ||
 			candidate.y > brush->v.absmax.y;
-		return movingOutside;
+		if (movingOutside)
+			return true;
+
+		// The brush AABB can extend well beyond its actual collision shape.
+		// If the foot samples found a lower plank/ramp under this move, allow
+		// the NPC to descend before its center exits that broad bounding box.
+		if (supported.z < from.z - 1.0f)
+		{
+			TraceResult clearance;
+			TraceNPCStepHull(self, supported, supported, ignore_monsters, clearance);
+			if (!clearance.fStartSolid && !clearance.fAllSolid)
+				return true;
+		}
+
+		return false;
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
@@ -1007,7 +1021,7 @@ namespace
 					return false;
 				else if (hitBrush && isGrounded &&
 					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
-					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate))
+					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate, result))
 					return false;
 			}
 		}
