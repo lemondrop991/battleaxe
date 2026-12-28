@@ -673,7 +673,7 @@ namespace
 		{
 			const swnav::Point foot = { result.x, result.y, result.z + self->v.mins.z };
 			swnav::Point floor;
-			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, 24.0f))
+			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, 20.0f))
 			{
 				result.z = floor.z - self->v.mins.z;
 				isGrounded = true;
@@ -1057,41 +1057,32 @@ void NPC::CheckStuck(float oldSpeed)
 
 bool NPC::CheckEntityStuck(Vector checkOrigin, bool tryUnstuck)
 {
-	TraceResult tr;
-	TraceHull(checkOrigin, checkOrigin, dont_ignore_monsters, dont_ignore_glass, human_hull, m_iEntity, &tr);
-	if (tr.fAllSolid || tr.fStartSolid)
+	if (!NPCOverlapsSolidEntity(m_iEntity, checkOrigin))
+		return false;
+
+	if (tryUnstuck)
 	{
-		if (tryUnstuck)
+		Vector tryOrigin = nullvec;
+		for (int x = -5; x <= 5; x++)
 		{
-			Vector tryOrigin = nullvec;
-			int x, y, z;
-
-			for (x = -5; x <= 5; x++)
+			for (int y = -5; y <= 5; y++)
 			{
-				for (y = -5; y <= 5; y++)
+				for (int z = -5; z <= 5; z++)
 				{
-					for (z = -5; z <= 5; z++)
+					tryOrigin.x = pev->origin.x - pev->mins.x * x;
+					tryOrigin.y = pev->origin.y - pev->mins.y * y;
+					tryOrigin.z = pev->origin.z - pev->mins.z * z;
+					if (!NPCOverlapsSolidEntity(m_iEntity, tryOrigin))
 					{
-						tryOrigin.x = pev->origin.x - pev->mins.x * x;
-						tryOrigin.y = pev->origin.y - pev->mins.y * y;
-						tryOrigin.z = pev->origin.z - pev->mins.z * z;
-
-
-						TraceHull(tryOrigin, tryOrigin, dont_ignore_monsters, dont_ignore_glass, head_hull, m_iEntity, &tr);
-						if (!tr.fAllSolid && !tr.fStartSolid)
-						{
-							SET_ORIGIN(m_iEntity, tryOrigin);
-							return false;
-						}
+						SET_ORIGIN(m_iEntity, tryOrigin);
+						return false;
 					}
 				}
 			}
 		}
-
-		return true;
 	}
 
-	return false;
+	return true;
 }
 
 void NPC::ChangeAnim()
