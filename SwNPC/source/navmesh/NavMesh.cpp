@@ -358,20 +358,19 @@ namespace
 						continue;
 
 					const int floor = span->smax;
-					int openX = 0, openZ = 0, openDirections = 0;
+					bool openDirections[4] = { false, false, false, false };
+					int openDirectionCount = 0;
 					for (int dir = 0; dir < 4; dir++)
 					{
 						const int dirX = rcGetDirOffsetX(dir);
 						const int dirZ = rcGetDirOffsetY(dir);
-						if (!HasWalkableSpanAtHeight(heightfield, x + dirX, z + dirZ, floor))
-						{
-							openX += dirX;
-							openZ += dirZ;
-							openDirections++;
-						}
+						openDirections[dir] = !HasWalkableSpanAtHeight(
+							heightfield, x + dirX, z + dirZ, floor);
+						if (openDirections[dir])
+							openDirectionCount++;
 					}
 
-					if (openDirections == 0)
+					if (openDirectionCount == 0)
 						continue;
 
 					for (int dz = -radius; dz <= radius; dz++)
@@ -393,8 +392,7 @@ namespace
 							{
 								const int dirX = rcGetDirOffsetX(dir);
 								const int dirZ = rcGetDirOffsetY(dir);
-								if (!HasWalkableSpanAtHeight(heightfield, x + dirX, z + dirZ, floor) &&
-									dx * dirX + dz * dirZ > 0)
+								if (openDirections[dir] && dx * dirX + dz * dirZ > 0)
 								{
 									outside = true;
 									break;
