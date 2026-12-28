@@ -824,8 +824,8 @@ namespace
 			const float brushTop = other->v.absmax.z;
 			const float rise = brushTop - previousFoot;
 			const bool alreadyOnTop = fabsf(rise) <= topTolerance &&
-				previous.x >= other->v.absmin.x && previous.x <= other->v.absmax.x &&
-				previous.y >= other->v.absmin.y && previous.y <= other->v.absmax.y;
+				candidate.x >= other->v.absmin.x && candidate.x <= other->v.absmax.x &&
+				candidate.y >= other->v.absmin.y && candidate.y <= other->v.absmax.y;
 			if (!alreadyOnTop && (rise <= 0.1f || rise > maxStep))
 				continue;
 
@@ -896,17 +896,26 @@ namespace
 
 		if (wasGrounded)
 		{
-			// Follow the real surface under the NPC first. This is important
-			// when a worldspawn ramp meets the top of a func_button/func_wall:
-			// the ramp must win over the brush entity's broad AABB height.
+			// Follow the actual floor first. A worldspawn ramp adjoining a
+			// brush floor must be allowed to raise the NPC independently of
+			// the brush entity's broad AABB height.
 			const bool hasPhysicalSupport = FindWalkableSupport(self, candidate, from, result);
 			isGrounded = hasPhysicalSupport;
 			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 				isGrounded = true;
 
-			// Check the horizontal path against static BSP geometry. Actors are
-			// handled by NPCOverlapsSolidEntity; ignore_monsters keeps them from
-			// masking the actual brush/world surface in this trace.
+			// Try all SOLID_BSP tops before treating a brush side as blocking.
+			// This also runs when the navmesh supplied the only available floor.
+			Vector brushStep;
+			if (TryStepOntoBrushEntity(self, from, candidate, brushStep) &&
+				(!isGrounded || brushStep.z > result.z + 0.5f))
+			{
+				result = brushStep;
+				isGrounded = true;
+			}
+
+			// Check static BSP geometry along the horizontal path. Actors are
+			// handled separately by NPCOverlapsSolidEntity.
 			TraceResult obstacle;
 			TraceNPCStepHull(self, from, candidate, ignore_monsters, obstacle);
 			if (!obstacle.fStartSolid && !obstacle.fAllSolid && obstacle.flFraction < 1.0f)
@@ -916,8 +925,8 @@ namespace
 				Vector stepped;
 				if (TryStepUpWorldOrBrush(self, from, offset, obstacle, stepped))
 				{
-					// Prefer the actual support if it is higher; that follows a
-					// ramp surface instead of snapping back to a nearby brush top.
+					// The actual down trace follows a ramp or brush top; only
+					// replace support when it finds a genuinely higher surface.
 					if (!isGrounded || stepped.z > result.z + 0.5f)
 					{
 						result = stepped;
@@ -930,20 +939,6 @@ namespace
 					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
 					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate))
 					return false;
-			}
-
-			// Some brush models do not report a useful collision plane when the
-			// hull first touches their side. Use the bounds fallback only when
-			// no physical support was found, never over a valid world ramp.
-			if (!hasPhysicalSupport)
-			{
-				Vector brushStep;
-				if (TryStepOntoBrushEntity(self, from, candidate, brushStep) &&
-					(!isGrounded || brushStep.z > result.z + 0.5f))
-				{
-					result = brushStep;
-					isGrounded = true;
-				}
 			}
 		}
 
