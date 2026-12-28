@@ -281,9 +281,10 @@ namespace
 	// cells keep the synthetic connection 4-neighbour connected in Recast's
 	// compact heightfield, including when the planks meet at a diagonal.
 	bool QueueGapConnection(const rcHeightfield &heightfield, int x0, int z0, int x1, int z1,
-		int floor0, int floor1, int walkableHeight, std::vector<GapFill> &pending)
+		int floor0, int floor1, int walkableHeight, std::vector<GapFill> &pending,
+		std::vector<GapFill> &lineFills)
 	{
-		std::vector<GapFill> lineFills;
+		lineFills.clear();
 		const int dx = x1 - x0;
 		const int dz = z1 - z0;
 		const int nx = abs(dx);
@@ -340,6 +341,8 @@ namespace
 		int walkableClimb, int walkableHeight)
 	{
 		std::vector<GapFill> fills;
+		std::vector<GapFill> lineFills;
+		lineFills.reserve(32);
 		const int maxGapDistanceSquared = 64;
 		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 
@@ -391,7 +394,7 @@ namespace
 									continue;
 
 								QueueGapConnection(heightfield, x, z, nx, nz, left->smax,
-									right->smax, walkableHeight, fills);
+									right->smax, walkableHeight, fills, lineFills);
 							}
 						}
 					}
