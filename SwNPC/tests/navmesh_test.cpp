@@ -155,7 +155,7 @@ int main()
 		settings.filterLedgeEdges = 1;
 		const int conservative = Path(m, a, b, p, partial, &settings);
 		Check(conservative == 0 || partial,
-			"narrow cliffside: optional conservative ledge filter removes unsupported origin strip");
+			"narrow cliffside: optional conservative filter removes edge spans");
 	}
 	{ // wall with a gap at +y
 		Map m;
