@@ -1944,10 +1944,31 @@ namespace swnav
 			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
 				dtVcopy(centre, onSurface);
 
+			// GoldSrc hulls remain axis-aligned on ramps. Raise the collision
+			// probe by the greatest floor-height change under the default 32x32
+			// footprint, so the probe sits above the uphill side of the floor.
+			const dtPoly &poly = tile->polys[i];
+			const float *va = &tile->verts[poly.verts[0] * 3];
+			const float *vb = &tile->verts[poly.verts[1] * 3];
+			const float *vc = &tile->verts[poly.verts[2] * 3];
+			const float ab[3] = { vb[0] - va[0], vb[1] - va[1], vb[2] - va[2] };
+			const float ac[3] = { vc[0] - va[0], vc[1] - va[1], vc[2] - va[2] };
+			float normalX = ab[1] * ac[2] - ab[2] * ac[1];
+			float normalY = ab[2] * ac[0] - ab[0] * ac[2];
+			float normalZ = ab[0] * ac[1] - ab[1] * ac[0];
+			if (normalY < 0.0f)
+			{
+				normalX = -normalX;
+				normalY = -normalY;
+				normalZ = -normalZ;
+			}
+			const float supportLift = normalY > 0.001f ?
+				16.0f * (fabsf(normalX) + fabsf(normalZ)) / normalY : 0.0f;
+
 			// Triangles are intentionally small in direct mode. Test the centre
 			// and three interior points as well, so a clip brush crossing one
-			// part of a large source face cannot leave the whole face walkable.
-			unsigned char area = classifier(ToGold(centre));
+			// part of a source face cannot leave the whole face walkable.
+			unsigned char area = classifier(ToGold(centre), supportLift);
 			if (area != AREA_STAND && area != AREA_CROUCH)
 			{
 				m_mesh->setPolyFlags(base | i, 0);
@@ -1955,7 +1976,6 @@ namespace swnav
 				continue;
 			}
 
-			const dtPoly &poly = tile->polys[i];
 			for (int vertex = 0; vertex < poly.vertCount; vertex++)
 			{
 				const float *corner = &tile->verts[poly.verts[vertex] * 3];
@@ -1964,7 +1984,7 @@ namespace swnav
 					centre[1] * 0.65f + corner[1] * 0.35f,
 					centre[2] * 0.65f + corner[2] * 0.35f
 				};
-				const unsigned char sampleArea = classifier(ToGold(sample));
+				const unsigned char sampleArea = classifier(ToGold(sample), supportLift);
 				if (sampleArea != AREA_STAND && sampleArea != AREA_CROUCH)
 				{
 					area = 0;
