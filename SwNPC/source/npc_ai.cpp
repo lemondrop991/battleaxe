@@ -1,6 +1,5 @@
 
 #include "core.h"
-#include "step_move.h"
 
 NPC::NPC(const char *className, const char *modelName, float maxHealth, float maxSpeed, int team)
 {
@@ -17,7 +16,7 @@ NPC::NPC(const char *className, const char *modelName, float maxHealth, float ma
 
 	pev->flags |= FL_MONSTER;
 
-	pev->movetype = MOVETYPE_PUSHSTEP;
+	pev->movetype = MOVETYPE_NOCLIP;
 	pev->solid = SOLID_SLIDEBOX;
 	pev->takedamage = DAMAGE_NO;
 	pev->deadflag = DEAD_DEAD;
@@ -201,6 +200,7 @@ void NPC::Think(void)
 void NPC::Spawn(Vector origin)
 {
 	pev->solid = SOLID_SLIDEBOX;
+	pev->movetype = MOVETYPE_NOCLIP;
 	pev->takedamage = DAMAGE_AIM;
 	pev->deadflag = DEAD_NO;
 	pev->health = pev->max_health;
@@ -582,31 +582,20 @@ void NPC::MoveAction(void)
 	if (m_waitLadderTime > gpGlobals->time)
 		return;
 
-	if (pev->movetype != MOVETYPE_PUSHSTEP)
+	if (pev->movetype != MOVETYPE_NOCLIP)
 	{
-		pev->movetype = MOVETYPE_PUSHSTEP;
+		pev->movetype = MOVETYPE_NOCLIP;
 		m_setFootStepSoundTime = gpGlobals->time;
 	}
 
 	const float oldSpeed = pev->speed;
+	pev->velocity.x = 0.0f;
+	pev->velocity.y = 0.0f;
 	if (m_moveSpeed == 0.0f || !IsAlive(m_iEntity))
 	{
-		pev->velocity.x = 0.0f;
-		pev->velocity.y = 0.0f;
 		pev->speed = 0.0f;
-		DROP_TO_FLOOR(m_iEntity);
 		return;
 	}
-
-	const Vector oldVelocity = pev->velocity;
-	const Vector vecMove = m_destOrigin - pev->origin;
-	Vector vecAng;
-	VEC_TO_ANGLES(vecMove, vecAng);
-	vecAng = Vector(0.0f, vecAng.y, 0.0f);
-	Vector vecFwd;
-	UTIL_MakeVectorsPrivate(vecAng, vecFwd, null, null);
-	pev->velocity.x = vecFwd.x * m_moveSpeed;
-	pev->velocity.y = vecFwd.y * m_moveSpeed;
 
 	Vector crouchSize = m_npcSize[1];
 	if (!m_crouchAction && (pev->flags & FL_DUCKING) && m_crouchDelayTime < gpGlobals->time)
@@ -633,9 +622,7 @@ void NPC::MoveAction(void)
 	}
 
 	const bool onFloor = IsOnFloor(m_iEntity);
-	const float trueSpeed = GetDistance2D(oldVelocity);
-	// MOVETYPE_PUSHSTEP does not climb lips by itself. NPC::StepUp handles
-	// low obstacles every server frame, including brush entities.
+	const float trueSpeed = m_moveSpeed;
 	CheckStuck(oldSpeed);
 	pev->speed = m_moveSpeed;
 	if (onFloor && trueSpeed > 10.0f)
@@ -647,59 +634,190 @@ void NPC::MoveAction(void)
 }
 
 
-// Sweeps the NPC's actual collision hull. Unlike TraceHull's world-only
-// assumptions, TraceMonsterHull also identifies solid BSP entities such as
-// func_button, allowing the NPC to step onto thin brush-based lips.
-struct StepTrace
+// The NPC keeps a normal solid entity box, but its own movement does not trace
+// against the world BSP. Other solid entities are still checked explicitly.
+namespace
 {
-	edict_t *entity;
-
-	swstep::Hit operator()(const float *from, const float *to) const
+	bool NPCOverlapsSolidEntity(edict_t *self, const Vector &origin)
 	{
-		TraceResult tr;
-		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(entity, from, to, dont_ignore_monsters, entity, &tr);
+		const Vector mins = origin + self->v.mins;
+		const Vector maxs = origin + self->v.maxs;
 
-		swstep::Hit hit;
-		hit.fraction = tr.flFraction;
-		hit.startSolid = tr.fStartSolid != 0 || tr.fAllSolid != 0;
-		hit.brush = tr.pHit != null && tr.pHit->v.solid == SOLID_BSP;
-		hit.normalZ = tr.vecPlaneNormal.z;
-		hit.end[0] = tr.vecEndPos.x;
-		hit.end[1] = tr.vecEndPos.y;
-		hit.end[2] = tr.vecEndPos.z;
-		return hit;
+		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		{
+			edict_t *other = INDEXENT(i);
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX)
+				continue;
+
+			if (maxs.x <= other->v.absmin.x || mins.x >= other->v.absmax.x ||
+				maxs.y <= other->v.absmin.y || mins.y >= other->v.absmax.y ||
+				maxs.z <= other->v.absmin.z || mins.z >= other->v.absmax.z)
+				continue;
+
+			return true;
+		}
+
+		return false;
 	}
-};
 
-// Run before physics every frame. Think runs at a lower rate and can miss
-// short brush lips after MOVETYPE_PUSHSTEP has already zeroed horizontal speed.
-void NPC::StepUp(void)
-{
-	if (!m_workNPC || m_moveSpeed <= 0.0f || pev->movetype != MOVETYPE_PUSHSTEP ||
-		pev->velocity.z > 0.1f || !IsAlive(m_iEntity))
-		return;
+	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
+		bool wasGrounded, Vector &result, bool &isGrounded)
+	{
+		result = from + offset;
+		isGrounded = false;
 
-	Vector forward = m_destOrigin - pev->origin;
-	forward.z = 0.0f;
-	const float length = GetDistance2D(forward);
-	if (length < 1.0f)
-		return;
+		if (wasGrounded)
+		{
+			const swnav::Point foot = { result.x, result.y, result.z + self->v.mins.z };
+			swnav::Point floor;
+			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, 24.0f))
+			{
+				result.z = floor.z - self->v.mins.z;
+				isGrounded = true;
+			}
+		}
 
-	forward.x /= length;
-	forward.y /= length;
-
-	StepTrace trace = { m_iEntity };
-	const float origin[3] = { pev->origin.x, pev->origin.y, pev->origin.z };
-	float stepped[3];
-	if (!swstep::StepUp(trace, origin, forward.x, forward.y, stepped))
-		return;
-
-	SET_ORIGIN(m_iEntity, Vector(stepped[0], stepped[1], stepped[2]));
-	pev->flags |= FL_ONGROUND;
-	pev->velocity = Vector(forward.x * m_moveSpeed, forward.y * m_moveSpeed, 0.0f);
+		return !NPCOverlapsSolidEntity(self, result);
+	}
 }
 
+
+// Move horizontally through world BSP while staying on navmesh floors. Solid
+// players, NPCs and brush entities remain obstacles to the moving NPC.
+void NPC::MoveIgnoringWorld(void)
+{
+	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
+		return;
+
+	pev->movetype = MOVETYPE_NOCLIP;
+	pev->velocity.x = 0.0f;
+	pev->velocity.y = 0.0f;
+
+	float frameTime = gpGlobals->frametime;
+	if (frameTime < 0.0f)
+		frameTime = 0.0f;
+	if (frameTime > 0.1f)
+		frameTime = 0.1f;
+
+	Vector position = pev->origin;
+	bool grounded = (pev->flags & FL_ONGROUND) != 0 && pev->velocity.z <= 0.1f;
+
+	if (frameTime > 0.0f && m_moveSpeed > 0.0f && m_waitLadderTime <= gpGlobals->time)
+	{
+		Vector direction = m_destOrigin - position;
+		direction.z = 0.0f;
+		const float distance = GetDistance2D(direction);
+		if (distance > 0.5f)
+		{
+			const float desiredTravel = m_moveSpeed * frameTime;
+			const float travel = desiredTravel < distance ? desiredTravel : distance;
+			const float dx = direction.x / distance * travel;
+			const float dy = direction.y / distance * travel;
+			int steps = static_cast<int>(ceilf((fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy)) / 4.0f));
+			if (steps < 1)
+				steps = 1;
+
+			const Vector step(dx / steps, dy / steps, 0.0f);
+			for (int i = 0; i < steps; i++)
+			{
+				Vector candidate;
+				bool candidateGrounded = false;
+				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded, candidate, candidateGrounded);
+
+				if (!moved)
+				{
+					const Vector xStep(step.x, 0.0f, 0.0f);
+					const Vector yStep(0.0f, step.y, 0.0f);
+					Vector xCandidate, yCandidate;
+					bool xGrounded = false, yGrounded = false;
+					const bool xClear = fabsf(step.x) > 0.001f &&
+						ResolveNPCMove(m_iEntity, position, xStep, grounded, xCandidate, xGrounded);
+					const bool yClear = fabsf(step.y) > 0.001f &&
+						ResolveNPCMove(m_iEntity, position, yStep, grounded, yCandidate, yGrounded);
+
+					if (xClear && yClear)
+					{
+						if (fabsf(step.x) >= fabsf(step.y))
+						{
+							candidate = xCandidate;
+							candidateGrounded = xGrounded;
+						}
+						else
+						{
+							candidate = yCandidate;
+							candidateGrounded = yGrounded;
+						}
+					}
+					else if (xClear)
+					{
+						candidate = xCandidate;
+						candidateGrounded = xGrounded;
+					}
+					else if (yClear)
+					{
+						candidate = yCandidate;
+						candidateGrounded = yGrounded;
+					}
+					else
+						break;
+				}
+
+				position = candidate;
+				grounded = candidateGrounded;
+			}
+		}
+	}
+
+	if (!grounded && frameTime > 0.0f)
+	{
+		const float gravity = CVAR_GET_FLOAT("sv_gravity") * pev->gravity;
+		const float oldFoot = position.z + pev->mins.z;
+		const float newVelocity = pev->velocity.z - gravity * frameTime;
+		Vector falling = position;
+		falling.z += (pev->velocity.z + newVelocity) * 0.5f * frameTime;
+		const float newFoot = falling.z + pev->mins.z;
+
+		if (newVelocity <= 0.0f)
+		{
+			const swnav::Point foot = { falling.x, falling.y, newFoot };
+			swnav::Point floor;
+			const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
+			const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
+			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, verticalRange) &&
+				floor.z <= oldFoot + 0.5f && floor.z >= newFoot - 0.5f)
+			{
+				falling.z = floor.z - pev->mins.z;
+				pev->velocity.z = 0.0f;
+				grounded = true;
+			}
+		}
+
+		if (!grounded && NPCOverlapsSolidEntity(m_iEntity, falling))
+		{
+			falling = position;
+			pev->velocity.z = 0.0f;
+			grounded = newVelocity < 0.0f;
+		}
+		else if (!grounded)
+			pev->velocity.z = newVelocity;
+
+		position = falling;
+	}
+	else if (grounded)
+		pev->velocity.z = 0.0f;
+
+	SET_ORIGIN(m_iEntity, position);
+	if (grounded)
+	{
+		pev->flags |= FL_ONGROUND;
+		pev->groundentity = INDEXENT(0);
+	}
+	else
+	{
+		pev->flags &= ~FL_ONGROUND;
+		pev->groundentity = null;
+	}
+}
 // Walks the NPC's hull toward the destination in short steps, the way it would
 // move: over slopes and stairs, but not through walls or off ledges.
 bool NPC::IsDirectPathClear(Vector destination)
