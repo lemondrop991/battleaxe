@@ -63,6 +63,8 @@ static void ApplyHighNavMeshPreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
+static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.05f; // 20 Hz.
+static const int NAVMESH_DEBUG_BEAM_LIFE = 1; // 0.1 seconds; short overlap avoids flicker.
 static int s_activeNavMeshMode = -1;
 static bool s_directClassificationPending = false;
 static int s_directClassificationCursor = 0;
@@ -404,7 +406,7 @@ static void ForceNavMeshGeneration(void)
 static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
 	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 2.0f), Vector(b.x, b.y, b.z + 2.0f),
-		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, 10, LINE_SIMPLE);
+		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 static void DrawAimCross(const Vector &point, bool onNavMesh)
@@ -413,17 +415,17 @@ static void DrawAimCross(const Vector &point, bool onNavMesh)
 	const float size = 6.0f;
 	const Vector centre(point.x, point.y, point.z + 2.0f);
 	DrawLine(g_hostEntity, centre - Vector(size, 0.0f, 0.0f),
-		centre + Vector(size, 0.0f, 0.0f), color, 8, 0, 0, 10, LINE_SIMPLE);
+		centre + Vector(size, 0.0f, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 	DrawLine(g_hostEntity, centre - Vector(0.0f, size, 0.0f),
-		centre + Vector(0.0f, size, 0.0f), color, 8, 0, 0, 10, LINE_SIMPLE);
+		centre + Vector(0.0f, size, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 	DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
-		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, 10, LINE_SIMPLE);
+		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 static void DrawPolygonLink(const swnav::Point &a, const swnav::Point &b)
 {
 	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 3.0f), Vector(b.x, b.y, b.z + 3.0f),
-		Color(255, 255, 0, 235), 7, 0, 0, 10, LINE_SIMPLE);
+		Color(255, 255, 0, 235), 7, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 void NavMeshFrame(void)
@@ -501,7 +503,7 @@ void NavMeshFrame(void)
 	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f && !s_directClassificationPending &&
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
-		s_nextDrawTime = gpGlobals->time + 1.0f;
+		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
 		// Centre the debug overlay on the surface under the crosshair,
 		// rather than following the player's feet.
