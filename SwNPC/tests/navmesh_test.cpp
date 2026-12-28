@@ -276,7 +276,7 @@ int main()
 		const int n = Path(m, a, high, p, partial, &settings);
 		Check(n == 0 || partial, "direct BSP: 64-unit ledge remains disconnected");
 	}
-	{ // direct BSP geometry rejects tiny isolated floor components
+	{ // direct BSP geometry retains small but valid disconnected floor regions
 		Map m;
 		m.Floor(-2, -2, 2, 2, 0);
 		swnav::BuildSettings settings;
@@ -284,7 +284,7 @@ int main()
 		const Point tinyA = { -1, 0, 0 };
 		const Point tinyB = { 1, 0, 0 };
 		const int n = Path(m, tinyA, tinyB, p, partial, &settings);
-		Check(n == 0, "direct BSP: tiny isolated floor island is filtered");
+		Check(n >= 2 && !partial, "direct BSP: small valid isolated floor island is retained");
 	}
 
 	{ // wall with a gap at +y
