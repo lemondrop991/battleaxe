@@ -264,32 +264,17 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
-// Direct generator validation uses the actual GoldSrc standing/crouching hull
-// at its physical centre. World and static BSP brush entities block it;
-// moving entities and ordinary damageable breakables remain runtime obstacles.
+// Direct generator validation uses the actual GoldSrc standing/crouching hull.
+// Any active world or entity collision blocks this polygon sample. This is
+// deliberately conservative for doors, trains, buttons and breakables: their
+// current state is reflected in the cache and requires regeneration to refresh.
 static bool DirectHullFits(const swnav::Point &floor, bool crouch)
 {
 	const float halfHeight = crouch ? 18.0f : 36.0f;
 	const Vector centre(floor.x, floor.y, floor.z + halfHeight + 2.0f);
 	TraceResult tr;
 	TraceHull(centre, centre, ignore_monsters, crouch ? head_hull : human_hull, null, &tr);
-
-	if (!tr.fStartSolid && !tr.fAllSolid)
-		return true;
-
-	if (FNullEnt(tr.pHit) || ENTINDEX(tr.pHit) == 0)
-		return false;
-
-	const char *className = STRING(VARS(tr.pHit)->classname);
-	if (strcmp(className, "func_wall") == 0 || strcmp(className, "func_conveyor") == 0)
-		return false;
-	if (strcmp(className, "func_breakable") == 0 &&
-		(VARS(tr.pHit)->spawnflags & 1) != 0)
-		return false;
-
-	// Doors, trains, buttons, toggled walls and ordinary breakables can change
-	// state after the mesh is saved. Do not bake their current state as static.
-	return true;
+	return !tr.fStartSolid && !tr.fAllSolid;
 }
 
 static unsigned char ClassifyHullArea(const swnav::Point &floor)
