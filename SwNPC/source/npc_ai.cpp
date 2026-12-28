@@ -692,39 +692,103 @@ namespace
 		return false;
 	}
 
+	// A downward hull trace follows the actual world/brush surface. Starting
+	// one step height above the candidate lets the NPC climb a normal GoldSrc
+	// step while tracking ramps continuously.
+	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
+		Vector &supported)
+	{
+		const float stepHeight = 17.0f;
+		const float maxDrop = 32.0f;
+		TraceResult tr;
+		TraceHull(candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop),
+			ignore_monsters, human_hull, self, &tr);
+
+		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f && tr.vecPlaneNormal.z > 0.5f)
+		{
+			const float rise = tr.vecEndPos.z - previous.z;
+			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
+			{
+				supported = tr.vecEndPos;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	// Fallback for very small synthetic bridge seams. Brush tops are handled by
+	// FindWalkableSupport/TryStepOntoBrushEntity, not by this nearest-poly snap.
+	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported)
+	{
+		const swnav::Point foot = { candidate.x, candidate.y, candidate.z + self->v.mins.z };
+		swnav::Point floor;
+		if (!g_navMesh.ProjectPoint(foot, floor, 8.0f, 12.0f))
+			return false;
+
+		supported = candidate;
+		supported.z = floor.z - self->v.mins.z;
+		return true;
+	}
+
+	// Low solid BSP entities (notably thin func_button lips) are valid steps.
+	// Resolve their top face explicitly if the downward trace starts inside
+	// their side due to the hull touching the riser.
+	bool TryStepOntoBrushEntity(edict_t *self, const Vector &previous,
+		const Vector &candidate, Vector &stepped)
+	{
+		const float maxStep = 17.0f;
+		const float previousFoot = previous.z + self->v.mins.z;
+		const Vector candidateMins = candidate + self->v.mins;
+		const Vector candidateMaxs = candidate + self->v.maxs;
+
+		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		{
+			edict_t *other = INDEXENT(i);
+			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP)
+				continue;
+
+			if (candidateMaxs.x <= other->v.absmin.x || candidateMins.x >= other->v.absmax.x ||
+				candidateMaxs.y <= other->v.absmin.y || candidateMins.y >= other->v.absmax.y)
+				continue;
+
+			const float rise = other->v.absmax.z - previousFoot;
+			if (rise <= 0.1f || rise > maxStep)
+				continue;
+
+			Vector tryOrigin = candidate;
+			tryOrigin.z = other->v.absmax.z - self->v.mins.z;
+			if (!NPCOverlapsSolidEntity(self, tryOrigin))
+			{
+				stepped = tryOrigin;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
 		bool wasGrounded, Vector &result, bool &isGrounded)
 	{
-		result = from + offset;
+		const Vector candidate = from + offset;
+		result = candidate;
 		isGrounded = false;
 
 		if (wasGrounded)
 		{
-			const swnav::Point foot = { result.x, result.y, result.z + self->v.mins.z };
-			swnav::Point floor;
-			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, 20.0f))
-			{
-				result.z = floor.z - self->v.mins.z;
+			if (FindWalkableSupport(self, candidate, from, result))
 				isGrounded = true;
-			}
-			else
-			{
-				// Keep world floors usable even where Recast intentionally omitted
-				// a surface. This trace is vertical only; walls remain non-blocking.
-				TraceResult floorTrace;
-				TraceHull(result, result - Vector(0.0f, 0.0f, 24.0f),
-					ignore_monsters, human_hull, self, &floorTrace);
-				if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
-				{
-					result = floorTrace.vecEndPos;
-					isGrounded = true;
-				}
-			}
+			else if (FindNavMeshSupport(self, candidate, result))
+				isGrounded = true;
+			else if (TryStepOntoBrushEntity(self, from, candidate, result))
+				isGrounded = true;
 		}
 
 		return !NPCOverlapsSolidEntity(self, result);
 	}
-}
+
 
 
 // Move horizontally through world BSP while staying on navmesh floors. Solid
