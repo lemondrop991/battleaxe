@@ -1249,13 +1249,10 @@ void NPC::MoveIgnoringWorld(void)
 			}
 		}
 
-		if (!grounded && NPCOverlapsSolidEntity(m_iEntity, falling))
-		{
-			falling = position;
-			m_worldClipVerticalVelocity = 0.0f;
-			grounded = newVelocity < 0.0f;
-		}
-		else if (!grounded)
+		// Dynamic entity overlap is not floor support. In particular, touching
+		// the side of another SwNPC must not zero vertical velocity and set
+		// FL_ONGROUND; only the world/BSP floor traces above can land this mover.
+		if (!grounded)
 			m_worldClipVerticalVelocity = newVelocity;
 
 		position = falling;
