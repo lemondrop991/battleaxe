@@ -42,7 +42,7 @@ namespace swnav
 
 		BuildSettings(void) :
 			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0),
-			maxGridCells(2000000), regionMinArea(16), regionMergeArea(64),
+			maxGridCells(2000000), regionMinArea(0), regionMergeArea(0),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28) {}
