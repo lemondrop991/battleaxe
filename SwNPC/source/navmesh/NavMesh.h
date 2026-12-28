@@ -78,7 +78,7 @@ namespace swnav
 		int Validate(PointTest test);
 
 		// Direct-geometry validation: return 0=blocked, 1=stand, 2=crouch.
-		typedef unsigned char (*PointClassifier)(const Point &floor);
+		typedef unsigned char (*PointClassifier)(const Point &floor, float supportLift);
 		int Classify(PointClassifier classifier, int *crouchCount);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
