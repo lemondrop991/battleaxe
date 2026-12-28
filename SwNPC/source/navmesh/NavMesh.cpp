@@ -547,7 +547,9 @@ namespace swnav
 		ToRecast(goldStart, from);
 		ToRecast(goldGoal, to);
 
-		const float startExtents[3] = { 32.0f, 40.0f, 32.0f };
+		// GoldSrc Z becomes Recast Y. Tight vertical snapping prevents a player
+		// on a ledge from attaching to a lower floor directly underneath.
+		const float startExtents[3] = { 32.0f, 20.0f, 32.0f };
 		const float goalExtents[3] = { 64.0f, 40.0f, 64.0f };
 		const dtQueryFilter filter;
 		dtPolyRef startRef = 0, goalRef = 0;
