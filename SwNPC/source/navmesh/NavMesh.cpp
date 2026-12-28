@@ -26,7 +26,7 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float MAX_CLIMB = 17.0f;
-	const float MAX_SLOPE = 45.0f;
+	const float MAX_SLOPE = 46.0f;
 	const float CELL_HEIGHT = 4.0f;
 
 	const unsigned char AREA_STAND = 1;
@@ -570,15 +570,15 @@ namespace swnav
 		if (!rcRasterizeTriangles(&context, verts, numVerts, tris, &areas[0], numTris, *data.solid, walkableClimb))
 			return Fail(error, errorSize, "rasterization failed");
 
-		// NPCs cannot fall through narrow seams between adjacent brush planks.
-		// Bridge only holes with opposing, same-height walkable support within
-		// six cells (48 world units); larger openings and genuine ledges remain unfilled.
-		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
-		SmoothSmallWalkableRidges(*data.solid);
-
 		rcFilterLowHangingWalkableObstacles(&context, walkableClimb, *data.solid);
 		rcFilterLedgeSpans(&context, walkableHeight, walkableClimb, *data.solid);
 		rcFilterWalkableLowHeightSpans(&context, walkableHeight, *data.solid);
+
+		// Fill after Recast's ledge/clearance filters. Synthetic bridge spans added
+		// earlier were being classified as ledges and removed before connectivity
+		// was built. The original filtered supports still bound each filled seam.
+		FillNarrowWalkableGaps(&context, *data.solid, walkableClimb);
+		SmoothSmallWalkableRidges(*data.solid);
 
 		if (!rcBuildCompactHeightfield(&context, walkableHeight, walkableClimb, *data.solid, *data.compact))
 			return Fail(error, errorSize, "compact heightfield failed");
