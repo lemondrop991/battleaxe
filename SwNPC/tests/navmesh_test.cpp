@@ -112,6 +112,15 @@ static void Check(bool ok, const char *what)
 		failures++;
 }
 
+static int polygonLinkCount = 0;
+
+static void CountPolygonLink(const Point &a, const Point &b)
+{
+	(void)a;
+	(void)b;
+	polygonLinkCount++;
+}
+
 static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 	const swnav::BuildSettings *settings = 0)
 {
@@ -264,6 +273,27 @@ int main()
 		const Point high = { 400, 0, 16 };
 		const int n = Path(m, a, high, p, partial, &settings);
 		Check(n >= 2 && !partial, "direct BSP: 16-unit GoldSrc step connects");
+	}
+	{ // debug inspection reports connected polygons from the selected stair tread
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(0, -256, 512, 256, 16);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		polygonLinkCount = 0;
+		Point surface = { 0, 0, 0 };
+		const Point lowFloor = { -400, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonLinks(lowFloor, surface, CountPolygonLink);
+		Check(selected && polygonLinkCount > 0,
+			"direct BSP debug: selected stair polygon exposes its connected neighbour");
 	}
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
