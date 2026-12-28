@@ -263,6 +263,21 @@ int main()
 		Check(n == 2 && !partial && fabs(p[1].pos.x - 400) < 2.0f &&
 			fabs(p[1].pos.z) < 2.0f, "direct BSP: original floor geometry builds a path");
 	}
+	{ // a long BSP edge must link to several shorter opposing edges (T-junctions)
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -128, 0);
+		m.Floor(0, -128, 512, 0, 0);
+		m.Floor(0, 0, 512, 128, 0);
+		m.Floor(0, 128, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point segmentedA = { -400, 32, 0 };
+		const Point segmentedB = { 400, 32, 0 };
+		const int n = Path(m, segmentedA, segmentedB, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: T-junction edge splitting connects one long quad edge to four neighbours");
+	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
