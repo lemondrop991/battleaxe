@@ -260,6 +260,7 @@ namespace
 	bool GetFacingBoundaryDirection(const rcHeightfield &heightfield, int x, int z, int floor,
 		int &directionX, int &directionZ)
 	{
+		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 		int missing = 0;
 		directionX = 0;
 		directionZ = 0;
