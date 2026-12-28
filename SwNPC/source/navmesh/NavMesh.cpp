@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "Recast.h"
@@ -308,7 +309,8 @@ namespace
 	// Stage a synthetic floor cell only when there is no walkable floor there
 	// already and the full crouch-height clearance above it is unobstructed.
 	bool QueueGapFillCell(const rcHeightfield &heightfield, int x, int z, int floor,
-		int walkableHeight, std::vector<GapFill> &pending)
+		int walkableHeight, std::vector<GapFill> &pending,
+		std::unordered_set<unsigned long long> *uniqueCells = 0)
 	{
 		if (x < 0 || z < 0 || x >= heightfield.width || z >= heightfield.height)
 			return false;
@@ -327,6 +329,14 @@ namespace
 		}
 
 		GapFill fill = { x, z, static_cast<unsigned short>(floor > 0 ? floor : 1) };
+		if (uniqueCells)
+		{
+			const unsigned int cellIndex = static_cast<unsigned int>(x + z * heightfield.width);
+			const unsigned long long key =
+				(static_cast<unsigned long long>(cellIndex) << 16) | fill.floor;
+			if (!uniqueCells->insert(key).second)
+				return true;
+		}
 		pending.push_back(fill);
 		return true;
 	}
@@ -351,6 +361,7 @@ namespace
 			return;
 
 		std::vector<GapFill> fills;
+		std::unordered_set<unsigned long long> uniqueCells;
 		for (int z = 0; z < heightfield.height; z++)
 		{
 			for (int x = 0; x < heightfield.width; x++)
@@ -405,7 +416,7 @@ namespace
 								continue;
 
 							QueueGapFillCell(heightfield, x + dx, z + dz,
-								floor, walkableHeight, fills);
+								floor, walkableHeight, fills, &uniqueCells);
 						}
 					}
 				}
@@ -419,11 +430,6 @@ namespace
 			if (a.x != b.x) return a.x < b.x;
 			return a.floor < b.floor;
 		});
-		fills.erase(std::unique(fills.begin(), fills.end(), [](const GapFill &a, const GapFill &b)
-		{
-			return a.x == b.x && a.z == b.z && a.floor == b.floor;
-		}), fills.end());
-
 		for (size_t i = 0; i < fills.size(); i++)
 		{
 			const GapFill &fill = fills[i];
