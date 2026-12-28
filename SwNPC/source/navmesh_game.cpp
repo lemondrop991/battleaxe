@@ -8,11 +8,11 @@ static char s_cvarValue[] = "1";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
 static char s_standClearanceName[] = "npc_navmesh_stand_clearance";
-static char s_standClearanceValue[] = "16";
+static char s_standClearanceValue[] = "0";
 static cvar_t s_standClearanceCvar = { s_standClearanceName, s_standClearanceValue };
 
 static char s_crouchClearanceName[] = "npc_navmesh_crouch_clearance";
-static char s_crouchClearanceValue[] = "8";
+static char s_crouchClearanceValue[] = "0";
 static cvar_t s_crouchClearanceCvar = { s_crouchClearanceName, s_crouchClearanceValue };
 
 static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
