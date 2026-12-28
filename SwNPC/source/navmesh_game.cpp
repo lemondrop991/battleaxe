@@ -7,6 +7,10 @@ static char s_cvarName[] = "npc_navmesh";
 static char s_cvarValue[] = "1";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
+static char s_debugName[] = "npc_navmesh_debug";
+static char s_debugValue[] = "0";
+static cvar_t s_debugCvar = { s_debugName, s_debugValue, FCVAR_ARCHIVE };
+
 // Extra horizontal clearance from vertical walls, in GoldSrc units.
 // Decimal values are supported; open ledge edges are not eroded.
 static char s_standClearanceName[] = "npc_navmesh_stand_clearance";
@@ -59,6 +63,7 @@ static void ApplyHighNavMeshPreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
+static int s_activeNavMeshMode = -1;
 
 static float ClampNavMeshFloat(float value, float minimum, float maximum)
 {
@@ -81,6 +86,7 @@ static int ClampNavMeshInt(float value, int minimum, int maximum)
 static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 {
 	swnav::BuildSettings settings;
+	settings.generatorMode = NavMeshMode();
 	settings.standClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_standClearanceName), 0.0f, 64.0f);
 	settings.crouchClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_crouchClearanceName), 0.0f, 64.0f);
 	settings.cellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_cellSizeName), 0.0f, 16.0f);
@@ -104,7 +110,8 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 
 int NavMeshMode(void)
 {
-	return static_cast<int>(CVAR_GET_FLOAT(s_cvarName));
+	const int mode = static_cast<int>(CVAR_GET_FLOAT(s_cvarName));
+	return mode < 0 ? 0 : (mode > 2 ? 2 : mode);
 }
 
 float NavMeshCornerClearance(void)
@@ -115,6 +122,8 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=Recast, 2=direct BSP floors), debug %d\\n",
+		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
 		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
 	ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
@@ -194,6 +203,8 @@ void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
 		CVAR_REGISTER(&s_cvar);
+	if (CVAR_GET_POINTER(s_debugName) == null)
+		CVAR_REGISTER(&s_debugCvar);
 	if (CVAR_GET_POINTER(s_standClearanceName) == null)
 		CVAR_REGISTER(&s_standClearanceCvar);
 	if (CVAR_GET_POINTER(s_crouchClearanceName) == null)
@@ -229,6 +240,7 @@ void NavMeshReset(void)
 	g_navMesh.Clear();
 	s_buildTried = false;
 	s_nextDrawTime = 0.0f;
+	s_activeNavMeshMode = -1;
 }
 
 // The mesh is built from visible faces, which do not include clip brushes, so
@@ -252,6 +264,15 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
+static unsigned char ClassifyHullArea(const swnav::Point &floor)
+{
+	if (HullFits(floor, false))
+		return 1; // stand
+	if (HullFits(floor, true))
+		return 2; // crouch
+	return 0; // blocked by GoldSrc world/clip hulls
+}
+
 static void BuildForCurrentMap(bool forceBuild = false)
 {
 	// File I/O uses the process working directory, which may be the game root
@@ -269,7 +290,8 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	navDirectory[sizeof(navDirectory) - 1] = 0;
 
 	char navPath[MAX_PATH];
-	_snprintf(navPath, sizeof(navPath) - 1, "%s\\%s.navmesh", navDirectory, STRING(gpGlobals->mapname));
+	_snprintf(navPath, sizeof(navPath) - 1, "%s\\%s%s.navmesh", navDirectory,
+		STRING(gpGlobals->mapname), settings.generatorMode == 2 ? ".direct" : "");
 	navPath[sizeof(navPath) - 1] = 0;
 
 	char addonsPath[MAX_PATH];
@@ -286,9 +308,9 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	if (!forceBuild && g_navMesh.Load(navPath, settings))
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (cell %.2f, grid budget %d, origin overhang %.1f, stand/crouch clearance %.2f/%.2f)",
-			navPath, g_navMesh.PolyCount(), settings.cellSize, settings.maxGridCells,
-			settings.edgeSupportOverhang, settings.standClearance, settings.crouchClearance);
+		LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
+			navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
+			settings.standClearance, settings.crouchClearance);
 		return;
 	}
 
@@ -314,11 +336,13 @@ static void BuildForCurrentMap(bool forceBuild = false)
 		return;
 	}
 
-	const int removed = g_navMesh.Validate(HullFits);
+	int crouchPolygons = 0;
+	const int removed = settings.generatorMode == 2 ?
+		g_navMesh.Classify(ClassifyHullArea, &crouchPolygons) : g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath, settings))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (cell %.2f, slope %.1f, origin overhang %.1f, stand/crouch clearance %.2f/%.2f)",
-			navPath, g_navMesh.PolyCount(), removed, settings.cellSize, settings.maxSlope,
-			settings.edgeSupportOverhang, settings.standClearance, settings.crouchClearance);
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked, %d crouch (%s, slope %.1f)",
+			navPath, g_navMesh.PolyCount(), removed, crouchPolygons,
+			settings.generatorMode == 2 ? "direct BSP" : "Recast", settings.maxSlope);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
@@ -342,16 +366,32 @@ void NavMeshFrame(void)
 {
 	const int mode = NavMeshMode();
 	if (mode <= 0)
+	{
+		if (s_activeNavMeshMode != 0)
+		{
+			g_navMesh.Clear();
+			s_buildTried = false;
+			s_activeNavMeshMode = 0;
+		}
 		return;
+	}
 
-	// Built once per map, the first time the cvar is on.
+	// Changing npc_navmesh from 1 to 2 (or back) swaps generators immediately.
+	if (mode != s_activeNavMeshMode)
+	{
+		g_navMesh.Clear();
+		s_buildTried = false;
+		s_activeNavMeshMode = mode;
+	}
+
 	if (!s_buildTried)
 	{
 		s_buildTried = true;
 		BuildForCurrentMap();
 	}
 
-	if (mode >= 2 && s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
+	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f &&
+		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + 1.0f;
 
