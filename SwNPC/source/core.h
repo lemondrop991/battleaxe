@@ -121,7 +121,6 @@ private:
 	Vector m_prevOrigin;
 	float m_moveSpeed;
 	float m_worldClipVerticalVelocity;
-	float m_worldBlockedSince;
 
 	bool m_jumpAction;
 	bool m_crouchAction;
@@ -242,7 +241,7 @@ public:
 	void DebugModeMsg(void);
 
 	void Think(void);
-	void MoveWithWorldCollision(void);
+	void MoveIgnoringWorld(void);
 
 	void NPCAi(void);
 	void NPCAction(void);
