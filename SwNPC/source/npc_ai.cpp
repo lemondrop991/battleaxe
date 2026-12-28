@@ -786,10 +786,45 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		m_navPathCount = 0;
 		m_navPathIndex = 1;
 
-		// The floor under the target, in case it is jumping.
+		// Resolve support from the target's bbox footprint, not a single ray
+		// through its origin. A player can be held by a ledge while the origin
+		// itself is already horizontally over the drop.
 		TraceResult tr;
-		TraceLine(targetOrigin, targetOrigin - Vector(0.0f, 0.0f, 256.0f),
-			ignore_monsters, ignore_glass, m_iEntity, &tr);
+		bool foundSupport = false;
+		Vector support = targetOrigin;
+		edict_t *targetEntity = !FNullEnt(m_enemy) ? m_enemy :
+			(!FNullEnt(m_moveTargetEntity) ? m_moveTargetEntity : null);
+		if (!FNullEnt(targetEntity))
+		{
+			const Vector mins = targetEntity->v.absmin;
+			const Vector maxs = targetEntity->v.absmax;
+			const float sampleX[5] = { (mins.x + maxs.x) * 0.5f, mins.x + 2.0f, maxs.x - 2.0f,
+				mins.x + 2.0f, maxs.x - 2.0f };
+			const float sampleY[5] = { (mins.y + maxs.y) * 0.5f, mins.y + 2.0f, mins.y + 2.0f,
+				maxs.y - 2.0f, maxs.y - 2.0f };
+			float bestZ = -1.0e30f;
+			for (int sample = 0; sample < 5; sample++)
+			{
+				const Vector rayStart(sampleX[sample], sampleY[sample], maxs.z + 2.0f);
+				const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 256.0f);
+				TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, m_iEntity, &tr);
+				if (tr.flFraction < 1.0f && tr.vecEndPos.z <= maxs.z + 2.0f &&
+					tr.vecEndPos.z > bestZ)
+				{
+					bestZ = tr.vecEndPos.z;
+					support = tr.vecEndPos;
+					foundSupport = true;
+				}
+			}
+		}
+		if (!foundSupport)
+		{
+			TraceLine(targetOrigin + Vector(0.0f, 0.0f, 8.0f),
+				targetOrigin - Vector(0.0f, 0.0f, 256.0f),
+				ignore_monsters, ignore_glass, m_iEntity, &tr);
+			foundSupport = tr.flFraction < 1.0f;
+			support = tr.vecEndPos;
+		}
 
 		const swnav::Point start = { foot.x, foot.y, foot.z };
 		const swnav::Point goal = { tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z };
