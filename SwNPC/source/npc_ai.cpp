@@ -226,6 +226,20 @@ void NPC::Spawn(Vector origin)
 		pev->flags |= FL_ONGROUND;
 		pev->groundentity = INDEXENT(0);
 	}
+	else
+	{
+		// A spawn can be valid even when its floor was filtered out of the
+		// navmesh. Use a vertical hull trace as a spawn-only floor fallback.
+		TraceResult floorTrace;
+		TraceHull(pev->origin, pev->origin - Vector(0.0f, 0.0f, 4096.0f),
+			ignore_monsters, human_hull, m_iEntity, &floorTrace);
+		if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
+		{
+			SET_ORIGIN(m_iEntity, floorTrace.vecEndPos);
+			pev->flags |= FL_ONGROUND;
+			pev->groundentity = FNullEnt(floorTrace.pHit) ? INDEXENT(0) : floorTrace.pHit;
+		}
+	}
 
 	CheckEntityStuck(pev->origin, true);
 
@@ -688,6 +702,19 @@ namespace
 				result.z = floor.z - self->v.mins.z;
 				isGrounded = true;
 			}
+			else
+			{
+				// Keep world floors usable even where Recast intentionally omitted
+				// a surface. This trace is vertical only; walls remain non-blocking.
+				TraceResult floorTrace;
+				TraceHull(result, result - Vector(0.0f, 0.0f, 24.0f),
+					ignore_monsters, human_hull, self, &floorTrace);
+				if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
+				{
+					result = floorTrace.vecEndPos;
+					isGrounded = true;
+				}
+			}
 		}
 
 		return !NPCOverlapsSolidEntity(self, result);
@@ -802,6 +829,20 @@ void NPC::MoveIgnoringWorld(void)
 				falling.z = floor.z - pev->mins.z;
 				m_worldClipVerticalVelocity = 0.0f;
 				grounded = true;
+			}
+			else
+			{
+				// Navmesh gaps must not turn into lethal falls through otherwise
+				// solid world floors. Only the downward support trace hits world.
+				TraceResult floorTrace;
+				TraceHull(falling, falling - Vector(0.0f, 0.0f, verticalRange),
+					ignore_monsters, human_hull, m_iEntity, &floorTrace);
+				if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
+				{
+					falling = floorTrace.vecEndPos;
+					m_worldClipVerticalVelocity = 0.0f;
+					grounded = true;
+				}
 			}
 		}
 
