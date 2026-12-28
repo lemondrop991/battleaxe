@@ -155,10 +155,10 @@ int main()
 		Check(unexpanded >= 2 && !partial && fabs(p[0].pos.y - 10.0f) > 4.0f,
 			"narrow cliffside: without support expansion origins snap back onto the strip");
 
-		settings.edgeSupportOverhang = 16.0f;
+		settings.edgeSupportOverhang = 10.0f;
 		const int expanded = Path(m, overhangingA, overhangingB, p, partial, &settings);
 		Check(expanded >= 2 && !partial && fabs(p[0].pos.y - 10.0f) < 4.0f,
-			"narrow cliffside: AABB support expansion preserves overhanging origins");
+			"narrow cliffside: 10-unit support ribbon preserves overhanging origins");
 
 		settings.filterLedgeEdges = 1;
 		const int conservative = Path(m, overhangingA, overhangingB, p, partial, &settings);
