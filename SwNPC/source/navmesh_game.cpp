@@ -291,7 +291,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	char navPath[MAX_PATH];
 	_snprintf(navPath, sizeof(navPath) - 1, "%s\\%s%s.navmesh", navDirectory,
-		STRING(gpGlobals->mapname), settings.generatorMode == 2 ? ".direct" : "");
+		STRING(gpGlobals->mapname), NavMeshMode() == 2 ? ".direct" : "");
 	navPath[sizeof(navPath) - 1] = 0;
 
 	char addonsPath[MAX_PATH];
