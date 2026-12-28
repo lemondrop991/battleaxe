@@ -692,7 +692,7 @@ namespace
 		return false;
 	}
 
-	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr);
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, int traceFlags, TraceResult &tr);
 	bool IsWalkableStepSurface(const TraceResult &tr);
 
 	// A downward monster-hull trace follows world and BSP entity surfaces.
@@ -705,7 +705,7 @@ namespace
 		const float maxDrop = 32.0f;
 		TraceResult tr;
 		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop), tr);
+			candidate - Vector(0.0f, 0.0f, maxDrop), ignore_monsters, tr);
 
 		if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f &&
 			IsWalkableStepSurface(tr))
@@ -738,12 +738,12 @@ namespace
 	// Trace the actual NPC hull so both world curbs and SOLID_BSP entities
 	// can trigger a step. Ordinary movement remains world-noclip; this probe is
 	// only used to recognize a low riser and move onto its top.
-	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, int traceFlags, TraceResult &tr)
 	{
 		const float start[3] = { from.x, from.y, from.z };
 		const float end[3] = { to.x, to.y, to.z };
 		tr.pHit = null;
-		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
+		g_engfuncs.pfnTraceMonsterHull(self, start, end, traceFlags, self, &tr);
 	}
 
 	bool IsWorldOrBrushStepSurface(edict_t *entity)
@@ -768,20 +768,20 @@ namespace
 			return false;
 
 		TraceResult up;
-		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), up);
+		TraceNPCStepHull(self, from, from + Vector(0.0f, 0.0f, stepHeight), dont_ignore_monsters, up);
 		if (up.fStartSolid || up.fAllSolid || up.flFraction < 1.0f)
 			return false;
 
 		const Vector raised = up.vecEndPos;
 		const Vector forwardEnd = raised + offset;
 		TraceResult forward;
-		TraceNPCStepHull(self, raised, forwardEnd, forward);
+		TraceNPCStepHull(self, raised, forwardEnd, dont_ignore_monsters, forward);
 		if (forward.fStartSolid || forward.fAllSolid || forward.flFraction < 1.0f)
 			return false;
 
 		TraceResult down;
 		TraceNPCStepHull(self, forwardEnd + Vector(0.0f, 0.0f, 1.0f),
-			forwardEnd - Vector(0.0f, 0.0f, stepHeight), down);
+			forwardEnd - Vector(0.0f, 0.0f, stepHeight), dont_ignore_monsters, down);
 		if (down.fStartSolid || down.fAllSolid || down.flFraction >= 1.0f ||
 			!IsWalkableStepSurface(down))
 			return false;
@@ -844,7 +844,7 @@ namespace
 			// level. The hit may be worldspawn or a brush entity such as
 			// func_button / func_wall.
 			TraceResult obstacle;
-			TraceNPCStepHull(self, from, candidate, obstacle);
+			TraceNPCStepHull(self, from, candidate, dont_ignore_monsters, obstacle);
 			if (!obstacle.fStartSolid && !obstacle.fAllSolid &&
 				obstacle.flFraction < 1.0f)
 			{
