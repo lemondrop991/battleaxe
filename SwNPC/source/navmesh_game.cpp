@@ -45,9 +45,15 @@ NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCe
 
 static char s_generateCommand[] = "npc_navmesh_generate";
 static char s_settingsCommand[] = "npc_navmesh_settings";
+static char s_fastPresetCommand[] = "npc_navmesh_preset_fast";
+static char s_balancedPresetCommand[] = "npc_navmesh_preset_balanced";
+static char s_highPresetCommand[] = "npc_navmesh_preset_high";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
 static void PrintNavMeshSettings(void);
+static void ApplyFastNavMeshPreset(void);
+static void ApplyBalancedNavMeshPreset(void);
+static void ApplyHighNavMeshPreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
@@ -117,6 +123,59 @@ static void PrintNavMeshSettings(void)
 		s.gapFillMaxDistance, s.gapFillMaxSearchCells);
 }
 
+static void SetNavMeshPresetValue(const char *name, float value)
+{
+	g_engfuncs.pfnCVarSetFloat(name, value);
+}
+
+static void ApplyFastNavMeshPreset(void)
+{
+	SetNavMeshPresetValue(s_cellSizeName, 4.0f);
+	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
+	SetNavMeshPresetValue(s_maxGridCellsName, 750000.0f);
+	SetNavMeshPresetValue(s_regionMinAreaName, 32.0f);
+	SetNavMeshPresetValue(s_regionMergeAreaName, 128.0f);
+	SetNavMeshPresetValue(s_contourMaxErrorName, 2.0f);
+	SetNavMeshPresetValue(s_contourMaxEdgeLengthName, 512.0f);
+	SetNavMeshPresetValue(s_detailSampleDistanceName, 72.0f);
+	SetNavMeshPresetValue(s_detailSampleMaxErrorName, 8.0f);
+	SetNavMeshPresetValue(s_gapFillMaxDistanceName, 40.0f);
+	SetNavMeshPresetValue(s_gapFillMaxSearchCellsName, 20.0f);
+	ALERT(at_console, "[NavMesh] Fast preset applied. Run npc_navmesh_generate to rebuild.\n");
+}
+
+static void ApplyBalancedNavMeshPreset(void)
+{
+	SetNavMeshPresetValue(s_cellSizeName, 0.0f);
+	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
+	SetNavMeshPresetValue(s_maxGridCellsName, 2000000.0f);
+	SetNavMeshPresetValue(s_regionMinAreaName, 16.0f);
+	SetNavMeshPresetValue(s_regionMergeAreaName, 64.0f);
+	SetNavMeshPresetValue(s_contourMaxErrorName, 1.3f);
+	SetNavMeshPresetValue(s_contourMaxEdgeLengthName, 256.0f);
+	SetNavMeshPresetValue(s_detailSampleDistanceName, 0.0f);
+	SetNavMeshPresetValue(s_detailSampleMaxErrorName, 4.0f);
+	SetNavMeshPresetValue(s_gapFillMaxDistanceName, 56.0f);
+	SetNavMeshPresetValue(s_gapFillMaxSearchCellsName, 28.0f);
+	ALERT(at_console, "[NavMesh] Balanced preset applied. Run npc_navmesh_generate to rebuild.\n");
+}
+
+static void ApplyHighNavMeshPreset(void)
+{
+	SetNavMeshPresetValue(s_cellSizeName, 1.0f);
+	SetNavMeshPresetValue(s_cellHeightName, 2.0f);
+	SetNavMeshPresetValue(s_maxGridCellsName, 8000000.0f);
+	SetNavMeshPresetValue(s_regionMinAreaName, 8.0f);
+	SetNavMeshPresetValue(s_regionMergeAreaName, 32.0f);
+	SetNavMeshPresetValue(s_contourMaxErrorName, 0.7f);
+	SetNavMeshPresetValue(s_contourMaxEdgeLengthName, 128.0f);
+	SetNavMeshPresetValue(s_detailSampleDistanceName, 24.0f);
+	SetNavMeshPresetValue(s_detailSampleMaxErrorName, 2.0f);
+	SetNavMeshPresetValue(s_gapFillMaxDistanceName, 56.0f);
+	SetNavMeshPresetValue(s_gapFillMaxSearchCellsName, 56.0f);
+	ALERT(at_console, "[NavMesh] High-quality preset applied. This costs more CPU/memory. Run npc_navmesh_generate to rebuild.\n");
+}
+
 void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
@@ -145,6 +204,9 @@ void NavMeshReset(void)
 	{
 		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
 		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
+		g_engfuncs.pfnAddServerCommand(s_fastPresetCommand, ApplyFastNavMeshPreset);
+		g_engfuncs.pfnAddServerCommand(s_balancedPresetCommand, ApplyBalancedNavMeshPreset);
+		g_engfuncs.pfnAddServerCommand(s_highPresetCommand, ApplyHighNavMeshPreset);
 		s_commandsRegistered = true;
 	}
 
