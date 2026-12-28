@@ -396,7 +396,10 @@ namespace
 		std::vector<GapFill> fills;
 		std::vector<GapFill> lineFills;
 		lineFills.reserve(32);
-		const float maxGapCells = 56.0f / cellSize;
+		// Keep the search bounded when sub-unit clearances select a fine
+		// raster. At the minimum cell size, the synthetic seam search is capped
+		// to 28 cells (28 world units) rather than scanning a huge square.
+		const float maxGapCells = (56.0f / cellSize) < 28.0f ? (56.0f / cellSize) : 28.0f;
 		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
 		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
 
