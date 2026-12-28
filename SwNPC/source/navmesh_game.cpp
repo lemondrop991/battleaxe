@@ -180,8 +180,15 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + 1.0f;
 
-		const Vector origin = GetBottomOrigin(g_hostEntity);
-		const swnav::Point centre = { origin.x, origin.y, origin.z };
+		// Centre the debug overlay on the surface under the crosshair,
+		// rather than following the player's feet.
+		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
+		MakeVectors(g_hostEntity->v.v_angle);
+		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
+		TraceResult tr;
+		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
+		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : aimEnd;
+		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 		g_navMesh.VisitEdgesNear(centre, 300.0f, 60, DrawEdge);
 	}
 }
