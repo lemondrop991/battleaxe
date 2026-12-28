@@ -971,6 +971,38 @@ namespace
 		return false;
 	}
 
+	// If a lower support is found while the NPC is still partly over a
+	// raised BSP brush, do not demand that the lower-position hull is already
+	// clear: that creates a deadlock at the brush edge. First verify a short
+	// horizontal sweep just above the brush top, then keep the NPC at its
+	// current height while it clears the edge. Normal floor sampling will
+	// lower it as soon as the full hull fits on the lower surface.
+	bool CanTraverseBrushTop(edict_t *self, edict_t *brush,
+		const Vector &from, const Vector &candidate)
+	{
+		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
+			return false;
+
+		TraceResult support;
+		TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 2.0f),
+			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
+		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
+			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
+		const bool supportedByBounds =
+			fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
+		if (!supportedByTrace && !supportedByBounds)
+			return false;
+
+		// Stay just above the top plane during the horizontal edge transition.
+		// Four units covers the retained bounds-based support tolerance while
+		// remaining far below the normal 17-unit step height.
+		const Vector lift(0.0f, 0.0f, 4.0f);
+		TraceResult clearance;
+		TraceNPCStepHull(self, from + lift, candidate + lift, ignore_monsters, clearance);
+		return !clearance.fStartSolid && !clearance.fAllSolid &&
+			clearance.flFraction >= 1.0f;
+	}
+
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
 		bool wasGrounded, Vector &result, bool &isGrounded)
 	{
@@ -1022,7 +1054,15 @@ namespace
 				else if (hitBrush && isGrounded &&
 					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
 					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate, result))
-					return false;
+				{
+					// Keep moving across the top instead of deadlocking while the
+					// lower-position hull still overlaps the brush side.
+					if (!CanTraverseBrushTop(self, obstacle.pHit, from, candidate))
+						return false;
+
+					result.z = from.z;
+					isGrounded = true;
+				}
 			}
 		}
 
