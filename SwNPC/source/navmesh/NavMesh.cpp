@@ -1383,7 +1383,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 11;
+		const unsigned int version = 12;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -1416,7 +1416,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 11 &&
+			magic == 0x4D4E5753 && version == 12 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -1920,8 +1920,37 @@ namespace swnav
 			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
 				dtVcopy(centre, onSurface);
 
-			const unsigned char area = classifier(ToGold(centre));
+			// Triangles are intentionally small in direct mode. Test the centre
+			// and three interior points as well, so a clip brush crossing one
+			// part of a large source face cannot leave the whole face walkable.
+			unsigned char area = classifier(ToGold(centre));
 			if (area != AREA_STAND && area != AREA_CROUCH)
+			{
+				m_mesh->setPolyFlags(base | i, 0);
+				removed++;
+				continue;
+			}
+
+			const dtPoly &poly = tile->polys[i];
+			for (int vertex = 0; vertex < poly.vertCount; vertex++)
+			{
+				const float *corner = &tile->verts[poly.verts[vertex] * 3];
+				const float sample[3] = {
+					centre[0] * 0.65f + corner[0] * 0.35f,
+					centre[1] * 0.65f + corner[1] * 0.35f,
+					centre[2] * 0.65f + corner[2] * 0.35f
+				};
+				const unsigned char sampleArea = classifier(ToGold(sample));
+				if (sampleArea != AREA_STAND && sampleArea != AREA_CROUCH)
+				{
+					area = 0;
+					break;
+				}
+				if (sampleArea == AREA_CROUCH)
+					area = AREA_CROUCH;
+			}
+
+			if (area == 0)
 			{
 				m_mesh->setPolyFlags(base | i, 0);
 				removed++;
@@ -1935,6 +1964,7 @@ namespace swnav
 		}
 		return removed;
 	}
+
 
 	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
 	{
