@@ -30,6 +30,7 @@ namespace swnav
 		float cellHeight; // Vertical raster resolution in world units.
 		float maxSlope;
 		int filterLedgeEdges; // 0 keeps floor edges; movement hull support decides if they are usable.
+		float edgeSupportOverhang; // Extends valid NPC origins beyond supporting floor edges.
 		int maxGridCells;
 		int regionMinArea;
 		int regionMergeArea;
@@ -41,7 +42,7 @@ namespace swnav
 		int gapFillMaxSearchCells;
 
 		BuildSettings(void) :
-			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0),
+			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
 			maxGridCells(2000000), regionMinArea(0), regionMergeArea(0),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
