@@ -738,6 +738,13 @@ namespace
 	// Trace the actual NPC hull so both world curbs and SOLID_BSP entities
 	// can trigger a step. Ordinary movement remains world-noclip; this probe is
 	// only used to recognize a low riser and move onto its top.
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, TraceResult &tr)
+	{
+		const float start[3] = { from.x, from.y, from.z };
+		const float end[3] = { to.x, to.y, to.z };
+		tr.pHit = null;
+		g_engfuncs.pfnTraceMonsterHull(self, start, end, dont_ignore_monsters, self, &tr);
+	}
 
 	bool IsWorldOrBrushStepSurface(edict_t *entity)
 	{
