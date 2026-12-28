@@ -446,7 +446,7 @@ void NavMeshFrame(void)
 		int removed = 0;
 		int crouch = 0;
 		const int next = g_navMesh.ClassifyBatch(ClassifyHullArea,
-			s_directClassificationCursor, 96, &removed, &crouch);
+			s_directClassificationCursor, 32, &removed, &crouch);
 		if (next <= s_directClassificationCursor)
 		{
 			s_directClassificationPending = false;
