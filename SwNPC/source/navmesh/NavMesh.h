@@ -40,7 +40,7 @@ namespace swnav
 		int gapFillMaxSearchCells;
 
 		BuildSettings(void) :
-						standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f),
+			standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f),
 			maxGridCells(2000000), regionMinArea(16), regionMergeArea(64),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
