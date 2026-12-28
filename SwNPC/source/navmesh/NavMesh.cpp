@@ -941,6 +941,36 @@ namespace
 		float area;
 	};
 
+	// Remove only redundant collinear boundary vertices. This preserves the
+	// exact BSP outline while allowing long flat faces to fit Detour's six-vertex
+	// polygon limit instead of fragmenting at every triangulation point.
+	void RemoveCollinearDirectVertices(std::vector<int> &indices, const std::vector<float> &vertices)
+	{
+		bool changed = true;
+		while (changed && indices.size() > 3)
+		{
+			changed = false;
+			for (size_t i = 0; i < indices.size(); i++)
+			{
+				const float *a = &vertices[indices[(i + indices.size() - 1) % indices.size()] * 3];
+				const float *b = &vertices[indices[i] * 3];
+				const float *d = &vertices[indices[(i + 1) % indices.size()] * 3];
+				const float abx = b[0] - a[0], abz = b[2] - a[2];
+				const float bdx = d[0] - b[0], bdz = d[2] - b[2];
+				const float cross = abx * bdz - abz * bdx;
+				const float dot = abx * bdx + abz * bdz;
+				const float scale = sqrtf((abx * abx + abz * abz) * (bdx * bdx + bdz * bdz));
+				if (fabsf(cross) <= 0.001f * (scale + 1.0f) && dot >= -0.001f &&
+					fabsf(a[1] - b[1]) <= 0.125f && fabsf(b[1] - d[1]) <= 0.125f)
+				{
+					indices.erase(indices.begin() + i);
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+
 	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
 	{
 		if (indices.size() < 3 || indices.size() > 6)
@@ -1066,87 +1096,10 @@ namespace
 		if (triangles.empty())
 			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
 
-		// Subdivide only enough to keep collision probes local. The previous
-		// 48-unit target exploded Dust into tens of thousands of polygons.
-		// 192-unit source triangles retain the original floor shape while
-		// dramatically reducing build and hull-trace cost.
-		float longestTriangleEdge = 0.0f;
-		for (size_t i = 0; i < triangles.size(); i++)
-		{
-			for (int edge = 0; edge < 3; edge++)
-			{
-				const float *a = &vertices[triangles[i].v[edge] * 3];
-				const float *b = &vertices[triangles[i].v[(edge + 1) % 3] * 3];
-				const float dx = b[0] - a[0];
-				const float dy = b[1] - a[1];
-				const float dz = b[2] - a[2];
-				const float length = sqrtf(dx * dx + dy * dy + dz * dz);
-				if (length > longestTriangleEdge)
-					longestTriangleEdge = length;
-			}
-		}
-
+		// Keep the original BSP face triangulation intact. Subdividing here
+		// creates artificial internal edges and destroys the source outline before
+		// the coplanar merge has a chance to recover it.
 		const size_t MAX_DIRECT_INPUT_POLYGONS = 20000;
-		int refinementLevels = 0;
-		float refinedLongestEdge = longestTriangleEdge;
-		size_t refinedPolygonCount = triangles.size();
-		while (refinedLongestEdge > 192.0f && refinementLevels < 8 &&
-			refinedPolygonCount <= MAX_DIRECT_INPUT_POLYGONS / 4 &&
-			refinedPolygonCount * 4 <= MAX_DIRECT_INPUT_POLYGONS)
-		{
-			refinedLongestEdge *= 0.5f;
-			refinedPolygonCount *= 4;
-			refinementLevels++;
-		}
-		for (int level = 0; level < refinementLevels; level++)
-		{
-			std::vector<DirectTriangle> refined;
-			refined.reserve(triangles.size() * 4);
-			const auto getVertex = [&](const float *p) -> int
-			{
-				const DirectVertexKey key = {
-					QuantizeDirect(p[0]), QuantizeDirect(p[1]), QuantizeDirect(p[2])
-				};
-				std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
-					vertexLookup.find(key);
-				if (found != vertexLookup.end())
-					return found->second;
-				const int index = static_cast<int>(vertices.size() / 3);
-				vertexLookup.insert(std::make_pair(key, index));
-				vertices.insert(vertices.end(), p, p + 3);
-				return index;
-			};
-
-			for (size_t i = 0; i < triangles.size(); i++)
-			{
-				const DirectTriangle &source = triangles[i];
-				const float *a = &vertices[source.v[0] * 3];
-				const float *b = &vertices[source.v[1] * 3];
-				const float *c = &vertices[source.v[2] * 3];
-				const float ab[3] = { (a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f };
-				const float bc[3] = { (b[0] + c[0]) * 0.5f, (b[1] + c[1]) * 0.5f, (b[2] + c[2]) * 0.5f };
-				const float ca[3] = { (c[0] + a[0]) * 0.5f, (c[1] + a[1]) * 0.5f, (c[2] + a[2]) * 0.5f };
-				const int abIndex = getVertex(ab);
-				const int bcIndex = getVertex(bc);
-				const int caIndex = getVertex(c);
-				const int childVerts[4][3] = {
-					{ source.v[0], abIndex, caIndex },
-					{ abIndex, source.v[1], bcIndex },
-					{ caIndex, bcIndex, source.v[2] },
-					{ abIndex, bcIndex, caIndex }
-				};
-				for (int child = 0; child < 4; child++)
-				{
-					DirectTriangle output;
-					output.area = source.area * 0.25f;
-					output.v[0] = childVerts[child][0];
-					output.v[1] = childVerts[child][1];
-					output.v[2] = childVerts[child][2];
-					refined.push_back(output);
-				}
-			}
-			triangles.swap(refined);
-		}
 		if (triangles.size() > MAX_DIRECT_INPUT_POLYGONS)
 			return Fail(error, errorSize, "direct generator: source geometry exceeds the 20000 triangle safety limit");
 
@@ -1257,6 +1210,7 @@ namespace
 							boundary.push_back(left.verts[(edge + step) % left.verts.size()]);
 						for (size_t step = 1; step + 1 < right.verts.size(); step++)
 							boundary.push_back(right.verts[(otherRef.edge + step + 1) % right.verts.size()]);
+						RemoveCollinearDirectVertices(boundary, vertices);
 						if (boundary.size() > 6 || !IsConvexDirectPolygon(boundary, vertices))
 							continue;
 
@@ -1353,7 +1307,7 @@ namespace
 		}
 
 		// Filter tiny isolated floor islands using true polygon area.
-		const float MIN_DIRECT_COMPONENT_AREA = 64.0f;
+		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
 		std::vector<unsigned char> keep(polygons.size(), 0);
 		std::vector<int> stack;
@@ -1940,6 +1894,7 @@ namespace swnav
 
 		if (!IsLoaded() || out == 0 || maxPoints < 2)
 			return 0;
+		(void)cornerClearance;
 
 		const float goldStart[3] = { start.x, start.y, start.z };
 		const float goldGoal[3] = { goal.x, goal.y, goal.z };
@@ -1977,7 +1932,7 @@ namespace swnav
 		dtPolyRef refs[64];
 		int count = 0;
 		m_query->findStraightPath(nearFrom, nearTo, polys, numPolys, straight, flags, refs, &count,
-			maxPoints < 64 ? maxPoints : 64, DT_STRAIGHTPATH_AREA_CROSSINGS);
+			maxPoints < 64 ? maxPoints : 64, 0);
 
 		for (int i = 0; i < count; i++)
 		{
@@ -2153,26 +2108,10 @@ namespace swnav
 				continue;
 			}
 
-			// Use three evenly spaced interior probes plus the centre. Six
-			// polygon corners do not need six separate expensive engine traces.
-			for (int sampleIndex = 0; sampleIndex < 3; sampleIndex++)
-			{
-				const int vertex = (sampleIndex * poly.vertCount + (poly.vertCount - 1) / 2) / 3;
-				const float *corner = &tile->verts[poly.verts[vertex] * 3];
-				const float sample[3] = {
-					centre[0] * 0.65f + corner[0] * 0.35f,
-					centre[1] * 0.65f + corner[1] * 0.35f,
-					centre[2] * 0.65f + corner[2] * 0.35f
-				};
-				const unsigned char sampleArea = classifier(ToGold(sample), supportLift);
-				if (sampleArea != AREA_STAND && sampleArea != AREA_CROUCH)
-				{
-					area = 0;
-					break;
-				}
-				if (sampleArea == AREA_CROUCH)
-					area = AREA_CROUCH;
-			}
+			// Classify the polygon by its surface centre. Rejecting an entire
+			// large BSP face because one arbitrary interior probe touches a clip
+			// brush removes otherwise valid floor regions. Runtime hull movement
+			// remains responsible for local collision response.
 
 			if (area == 0)
 			{
