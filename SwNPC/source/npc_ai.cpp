@@ -991,9 +991,6 @@ namespace
 		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
 			return false;
 
-		// Prefer an actual support hit for rotated/sloped brushes. The AABB
-		// height check is retained because some GoldSrc brush models are not
-		// returned by TraceMonsterHull even though their bounds support stepping.
 		// Validate the actual floor under the NPC, not necessarily the brush
 		// whose side was hit by the horizontal trace.
 		if (!HasWalkableSupportAt(self, from))
@@ -1018,12 +1015,10 @@ namespace
 		return false;
 	}
 
-	// If a lower support is found while the NPC is still partly over a
-	// raised BSP brush, do not demand that the lower-position hull is already
-	// clear: that creates a deadlock at the brush edge. First verify a short
-	// horizontal sweep just above the brush top, then keep the NPC at its
-	// current height while it clears the edge. Normal floor sampling will
-	// lower it as soon as the full hull fits on the lower surface.
+	// A horizontal trace can hit a BSP side unrelated to the floor carrying
+	// the NPC. Validate support independently, then verify a short raised
+	// sweep past the obstruction. Keep the current height for this microstep;
+	// the next support sample will lower the NPC when the lower floor fits.
 	bool CanTraverseBrushTop(edict_t *self, edict_t *brush,
 		const Vector &from, const Vector &candidate)
 	{
@@ -1036,9 +1031,8 @@ namespace
 		if (!HasWalkableSupportAt(self, from))
 			return false;
 
-		// Stay just above the top plane during the horizontal edge transition.
-		// Four units covers the retained bounds-based support tolerance while
-		// remaining far below the normal 17-unit step height.
+		// Raise only the collision probe by four units. The NPC's actual origin
+		// remains on its current floor for this microstep.
 		const Vector lift(0.0f, 0.0f, 4.0f);
 		TraceResult clearance;
 		TraceNPCStepHull(self, from + lift, candidate + lift, ignore_monsters, clearance);
