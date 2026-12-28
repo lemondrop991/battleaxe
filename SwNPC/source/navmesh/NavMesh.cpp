@@ -371,7 +371,6 @@ namespace
 		const float maxGapCells = 64.0f / cellSize;
 		const float maxGapDistanceSquared = maxGapCells * maxGapCells;
 		const int maxGapSearchCells = static_cast<int>(ceilf(maxGapCells));
-		const int offsets[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 
 		for (int z = 0; z < heightfield.height; z++)
 		{
