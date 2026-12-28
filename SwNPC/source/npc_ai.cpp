@@ -904,6 +904,15 @@ namespace
 			}
 		}
 
+		// A trace can technically hit a wall and still produce a tiny slide
+		// displacement. Do not count that as progress or the stuck timer never
+		// reaches the emergency escape path.
+		if (move.flFraction < 1.0f && GetDistance2D(result, from) < 0.5f)
+		{
+			blockedByWorld = IsWorldOrBrushEntity(move.pHit);
+			return false;
+		}
+
 		return !NPCOverlapsSolidEntity(self, result);
 	}
 
