@@ -1227,7 +1227,7 @@ namespace
 					const float *b = &vertices[to * 3];
 					bool forward = false;
 					const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
-					typename std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::iterator group = mergeEdges.find(key);
+					std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::iterator group = mergeEdges.find(key);
 					if (group == mergeEdges.end())
 						continue;
 
@@ -1253,7 +1253,7 @@ namespace
 						boundary.reserve(left.verts.size() + right.verts.size() - 2);
 						// Follow the left polygon after the shared edge, then
 						// continue around the right polygon. The common edge is omitted.
-						for (size_t step = 1; step < left.verts.size(); step++)
+						for (size_t step = 1; step <= left.verts.size(); step++)
 							boundary.push_back(left.verts[(edge + step) % left.verts.size()]);
 						for (size_t step = 1; step + 1 < right.verts.size(); step++)
 							boundary.push_back(right.verts[(otherRef.edge + step + 1) % right.verts.size()]);
@@ -2140,8 +2140,11 @@ namespace swnav
 				continue;
 			}
 
-			for (int vertex = 0; vertex < poly.vertCount; vertex++)
+			// Use three evenly spaced interior probes plus the centre. Six
+			// polygon corners do not need six separate expensive engine traces.
+			for (int sampleIndex = 0; sampleIndex < 3; sampleIndex++)
 			{
+				const int vertex = sampleIndex * poly.vertCount / 3;
 				const float *corner = &tile->verts[poly.verts[vertex] * 3];
 				const float sample[3] = {
 					centre[0] * 0.65f + corner[0] * 0.35f,
