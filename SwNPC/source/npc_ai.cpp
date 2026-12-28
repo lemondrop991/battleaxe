@@ -818,7 +818,7 @@ namespace
 		Vector remaining = offset * (1.0f - firstHit.flFraction);
 		float into = NPCVectorDot(remaining, firstHit.vecPlaneNormal);
 		if (into < 0.0f)
-			remaining -= firstHit.vecPlaneNormal * into;
+			remaining = remaining - firstHit.vecPlaneNormal * into;
 
 		for (int attempt = 0; attempt < 2; attempt++)
 		{
@@ -829,7 +829,7 @@ namespace
 			TraceNPCMove(self, current, current + remaining, tr);
 			if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f)
 			{
-				current += remaining;
+				current = current + remaining;
 				remaining = Vector(0.0f, 0.0f, 0.0f);
 				break;
 			}
@@ -841,7 +841,7 @@ namespace
 			remaining = remaining * (1.0f - tr.flFraction);
 			into = NPCVectorDot(remaining, tr.vecPlaneNormal);
 			if (into < 0.0f)
-				remaining -= tr.vecPlaneNormal * into;
+				remaining = remaining - tr.vecPlaneNormal * into;
 		}
 
 		if (GetDistance(current, from) < 0.05f || NPCOverlapsSolidEntity(self, current))
