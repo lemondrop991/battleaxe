@@ -1,6 +1,7 @@
 #include "NavMesh.h"
 
 #include <algorithm>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1170,7 +1171,7 @@ namespace
 		bmin[1] = floorf(bmin[1] / ch) * ch;
 		bmin[2] = floorf(bmin[2] / cs) * cs;
 		bmax[0] = ceilf(bmax[0] / cs) * cs;
-		bmax[1] = ceilf(bmax[1] / ch) * ch;
+		bmax[1] = ceilf(bmax[1] / ch) * ch + STAND_HEIGHT;
 		bmax[2] = ceilf(bmax[2] / cs) * cs;
 
 		std::vector<unsigned short> detourVerts(vertexCount * 3);
