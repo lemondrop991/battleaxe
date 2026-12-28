@@ -105,12 +105,16 @@ static void Check(bool ok, const char *what)
 		failures++;
 }
 
-static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial)
+static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
+	const swnav::BuildSettings *settings = 0)
 {
 	NavMesh mesh;
 	char error[128] = "";
 	const std::vector<unsigned char> bsp = map.Bsp();
-	if (!mesh.Build(bsp.data(), static_cast<int>(bsp.size()), error, sizeof(error)))
+	const bool built = settings ?
+		mesh.Build(bsp.data(), static_cast<int>(bsp.size()), *settings, error, sizeof(error)) :
+		mesh.Build(bsp.data(), static_cast<int>(bsp.size()), error, sizeof(error));
+	if (!built)
 	{
 		printf("      build error: %s\n", error);
 		return 0;
@@ -130,6 +134,28 @@ int main()
 		m.Floor(-512, -256, 512, 256, 0);
 		const int n = Path(m, a, b, p, partial);
 		Check(n == 2 && !partial && fabs(p[1].pos.x - 400) < 16 && fabs(p[1].pos.z) < 8, "open floor: straight line");
+	}
+	{ // narrow cliffside strip: NPC hull may overhang the supporting floor
+		Map m;
+		m.Floor(-512, -2, 512, 2, 0);
+		m.Floor(-512, -256, 512, -2, -128);
+		m.Floor(-512, 2, 512, 256, -128);
+
+		swnav::BuildSettings settings;
+		settings.cellSize = 2.0f;
+		settings.cellHeight = 2.0f;
+		settings.regionMinArea = 0;
+		settings.regionMergeArea = 0;
+		settings.filterLedgeEdges = 0;
+
+		const int n = Path(m, a, b, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"narrow cliffside: keep floor when NPC hull can overhang the ledge");
+
+		settings.filterLedgeEdges = 1;
+		const int conservative = Path(m, a, b, p, partial, &settings);
+		Check(conservative == 0 || partial,
+			"narrow cliffside: optional conservative ledge filter removes unsupported origin strip");
 	}
 	{ // wall with a gap at +y
 		Map m;
