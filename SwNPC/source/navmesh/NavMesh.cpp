@@ -2118,14 +2118,21 @@ namespace swnav
 			// probe by the greatest floor-height change under the default 32x32
 			// footprint, so the probe sits above the uphill side of the floor.
 			const dtPoly &poly = tile->polys[i];
-			const float *va = &tile->verts[poly.verts[0] * 3];
-			const float *vb = &tile->verts[poly.verts[1] * 3];
-			const float *vc = &tile->verts[poly.verts[2] * 3];
-			const float ab[3] = { vb[0] - va[0], vb[1] - va[1], vb[2] - va[2] };
-			const float ac[3] = { vc[0] - va[0], vc[1] - va[1], vc[2] - va[2] };
-			float normalX = ab[1] * ac[2] - ab[2] * ac[1];
-			float normalY = ab[2] * ac[0] - ab[0] * ac[2];
-			float normalZ = ab[0] * ac[1] - ab[1] * ac[0];
+			// Sum a fan over the whole polygon instead of assuming the first
+			// three vertices are non-collinear. BSP faces can contain collinear
+			// edge points after convex merging.
+			const float *origin = &tile->verts[poly.verts[0] * 3];
+			float normalX = 0.0f, normalY = 0.0f, normalZ = 0.0f;
+			for (int fan = 1; fan + 1 < poly.vertCount; fan++)
+			{
+				const float *b = &tile->verts[poly.verts[fan] * 3];
+				const float *c = &tile->verts[poly.verts[fan + 1] * 3];
+				const float ab[3] = { b[0] - origin[0], b[1] - origin[1], b[2] - origin[2] };
+				const float ac[3] = { c[0] - origin[0], c[1] - origin[1], c[2] - origin[2] };
+				normalX += ab[1] * ac[2] - ab[2] * ac[1];
+				normalY += ab[2] * ac[0] - ab[0] * ac[2];
+				normalZ += ab[0] * ac[1] - ab[1] * ac[0];
+			}
 			if (normalY < 0.0f)
 			{
 				normalX = -normalX;
