@@ -719,9 +719,8 @@ namespace
 		// a support beam. The hull trace naturally keeps the NPC on a thin
 		// brush until its entire footprint has cleared that brush.
 		TraceResult hullSupport;
-		TraceHull(candidate + Vector(0.0f, 0.0f, stepHeight),
-			candidate - Vector(0.0f, 0.0f, maxDrop),
-			ignore_monsters, human_hull, self, &hullSupport);
+		TraceNPCStepHull(self, candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop), ignore_monsters, hullSupport);
 		if (!hullSupport.fStartSolid && !hullSupport.fAllSolid &&
 			hullSupport.flFraction < 1.0f && IsWalkableStepSurface(hullSupport))
 		{
@@ -870,6 +869,26 @@ namespace
 			maxs.y > brush->v.absmin.y && mins.y < brush->v.absmax.y;
 	}
 
+	// Determine whether the NPC is standing on any walkable floor at its
+	// current height. The floor need not be the same BSP entity that a
+	// horizontal sweep happens to hit (bridge planks, beams and func_buttons
+	// can overlap or sit immediately beside one another).
+	bool HasWalkableSupportAt(edict_t *self, const Vector &origin)
+	{
+		TraceResult support;
+		TraceNPCStepHull(self, origin + Vector(0.0f, 0.0f, 2.0f),
+			origin - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
+		if (!support.fStartSolid && !support.fAllSolid && support.flFraction < 1.0f &&
+			IsWalkableStepSurface(support) && fabsf(support.vecEndPos.z - origin.z) <= 3.0f)
+			return true;
+
+		// Bridge gap filling can create walkable navmesh support where a
+		// physical point/hull trace briefly finds only an air seam.
+		Vector navSupport;
+		return FindNavMeshSupport(self, origin, navSupport, 4.0f, 3.0f, 3.0f) &&
+			fabsf(navSupport.z - origin.z) <= 3.0f;
+	}
+
 	// Classic up/forward/down step. This is deliberately separate from the
 	// normal noclip movement so walls are still passed as before; only a
 	// low world/brush face with a walkable top can cause a vertical step.
@@ -975,15 +994,9 @@ namespace
 		// Prefer an actual support hit for rotated/sloped brushes. The AABB
 		// height check is retained because some GoldSrc brush models are not
 		// returned by TraceMonsterHull even though their bounds support stepping.
-		TraceResult support;
-		TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 2.0f),
-			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
-		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
-			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
-		const bool supportedByBounds =
-			NPCOverlapsBrushFootprint(self, brush, from) &&
-			fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
-		if (!supportedByTrace && !supportedByBounds)
+		// Validate the actual floor under the NPC, not necessarily the brush
+		// whose side was hit by the horizontal trace.
+		if (!HasWalkableSupportAt(self, from))
 			return false;
 
 		// Do not step down just because the NPC's origin crossed the edge.
@@ -1017,15 +1030,10 @@ namespace
 		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
 			return false;
 
-		TraceResult support;
-		TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 2.0f),
-			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
-		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
-			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
-		const bool supportedByBounds =
-			NPCOverlapsBrushFootprint(self, brush, from) &&
-			fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
-		if (!supportedByTrace && !supportedByBounds)
+		// Do not require the supporting floor and the blocking brush to be
+		// the same entity. The trace can hit a nearby bridge beam while the
+		// NPC is supported by a func_button or plank immediately beside it.
+		if (!HasWalkableSupportAt(self, from))
 			return false;
 
 		// Stay just above the top plane during the horizontal edge transition.
