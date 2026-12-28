@@ -7,6 +7,8 @@ static char s_cvarName[] = "npc_navmesh";
 static char s_cvarValue[] = "1";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
+// Extra horizontal clearance from vertical walls, in GoldSrc units.
+// Decimal values are supported; open ledge edges are not eroded.
 static char s_standClearanceName[] = "npc_navmesh_stand_clearance";
 static char s_standClearanceValue[] = "0";
 static cvar_t s_standClearanceCvar = { s_standClearanceName, s_standClearanceValue };
@@ -114,7 +116,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	if (!forceBuild && g_navMesh.Load(navPath, standClearance, crouchClearance))
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (stand clearance %.2f, crouch clearance %.2f)",
+		LogToFile("[NavMesh] Loaded %s: %d polygons (stand wall clearance %.2f, crouch wall clearance %.2f)",
 			navPath, g_navMesh.PolyCount(), standClearance, crouchClearance);
 		return;
 	}
@@ -143,7 +145,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	const int removed = g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath, standClearance, crouchClearance))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand clearance %.2f, crouch clearance %.2f)",
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (stand wall clearance %.2f, crouch wall clearance %.2f)",
 			navPath, g_navMesh.PolyCount(), removed, standClearance, crouchClearance);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
