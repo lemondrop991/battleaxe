@@ -28,6 +28,7 @@ namespace
 	const float MAX_CLIMB = 17.0f;
 	const float MAX_SLOPE = 46.0f;
 	const float CELL_HEIGHT = 4.0f;
+	const int SF_BREAK_TRIGGER_ONLY = 1;
 
 	const unsigned char AREA_STAND = 1;
 	const unsigned char AREA_CROUCH = 2;
@@ -201,7 +202,8 @@ namespace
 		return true;
 	}
 
-	// Brush entities that are solid and stay put. Doors are left open.
+	// Static solid brush entities are included. Ordinary damageable breakables
+	// are omitted; trigger-only breakables remain solid for navigation.
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out)
 	{
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
@@ -236,7 +238,7 @@ namespace
 			// them out of the static mesh. Trigger-only breakables cannot be
 			// shot or touched apart, and must remain solid navigation geometry.
 			const bool triggerOnlyBreakable =
-				className == "func_breakable" && (spawnFlags & 1) != 0;
+				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
 			const bool staticBrush =
 				className == "func_wall" || className == "func_wall_toggle" ||
 				className == "func_button" || triggerOnlyBreakable;
