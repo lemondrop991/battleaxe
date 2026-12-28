@@ -712,6 +712,27 @@ namespace
 	{
 		const float stepHeight = 17.0f;
 		const float maxDrop = 32.0f;
+
+		// First sweep the complete standing hull down onto the highest surface
+		// that can physically support it. Point rays can all land in narrow
+		// plank seams even when the NPC's full footprint overlaps the planks or
+		// a support beam. The hull trace naturally keeps the NPC on a thin
+		// brush until its entire footprint has cleared that brush.
+		TraceResult hullSupport;
+		TraceHull(candidate + Vector(0.0f, 0.0f, stepHeight),
+			candidate - Vector(0.0f, 0.0f, maxDrop),
+			ignore_monsters, human_hull, self, &hullSupport);
+		if (!hullSupport.fStartSolid && !hullSupport.fAllSolid &&
+			hullSupport.flFraction < 1.0f && IsWalkableStepSurface(hullSupport))
+		{
+			const float rise = hullSupport.vecEndPos.z - previous.z;
+			if (rise <= stepHeight + 0.5f && rise >= -maxDrop)
+				{
+				supported = hullSupport.vecEndPos;
+				return true;
+			}
+		}
+
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
 		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
 		const float minY = candidate.y + self->v.mins.y + 2.0f;
@@ -837,6 +858,18 @@ namespace
 			(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || tr.pHit->v.solid == SOLID_BSP);
 	}
 
+	// Tests whether any part of the NPC's horizontal hull still overlaps a
+	// brush's world-space bounds. Use the full footprint rather than the
+	// origin: a 32-unit NPC can still overlap a thin button after its center
+	// has crossed the button's edge.
+	bool NPCOverlapsBrushFootprint(edict_t *self, edict_t *brush, const Vector &origin)
+	{
+		const Vector mins = origin + self->v.mins;
+		const Vector maxs = origin + self->v.maxs;
+		return maxs.x > brush->v.absmin.x && mins.x < brush->v.absmax.x &&
+			maxs.y > brush->v.absmin.y && mins.y < brush->v.absmax.y;
+	}
+
 	// Classic up/forward/down step. This is deliberately separate from the
 	// normal noclip movement so walls are still passed as before; only a
 	// low world/brush face with a walkable top can cause a vertical step.
@@ -947,14 +980,15 @@ namespace
 			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
 		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
 			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
-		const bool supportedByBounds = fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
+		const bool supportedByBounds =
+			NPCOverlapsBrushFootprint(self, brush, from) &&
+			fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
 		if (!supportedByTrace && !supportedByBounds)
 			return false;
 
-		const bool movingOutside = candidate.x < brush->v.absmin.x ||
-			candidate.x > brush->v.absmax.x || candidate.y < brush->v.absmin.y ||
-			candidate.y > brush->v.absmax.y;
-		if (movingOutside)
+		// Do not step down just because the NPC's origin crossed the edge.
+		// Keep the upper surface until the complete footprint is clear.
+		if (!NPCOverlapsBrushFootprint(self, brush, candidate))
 			return true;
 
 		// The brush AABB can extend well beyond its actual collision shape.
@@ -989,6 +1023,7 @@ namespace
 		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
 			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
 		const bool supportedByBounds =
+			NPCOverlapsBrushFootprint(self, brush, from) &&
 			fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
 		if (!supportedByTrace && !supportedByBounds)
 			return false;
@@ -1050,7 +1085,16 @@ namespace
 					}
 				}
 				else if (hitBrush && !isGrounded)
-					return false;
+				{
+					// A point-sample seam can briefly report no floor even while the
+					// NPC is still standing on this brush. Confirm current brush-top
+					// support and sweep above the top before allowing that transition.
+					if (!CanTraverseBrushTop(self, obstacle.pHit, from, candidate))
+						return false;
+
+					result.z = from.z;
+					isGrounded = true;
+				}
 				else if (hitBrush && isGrounded &&
 					obstacle.vecPlaneNormal.z < 0.5f && result.z <= from.z + 1.0f &&
 					!IsLeavingBrushTop(self, obstacle.pHit, from, candidate, result))
