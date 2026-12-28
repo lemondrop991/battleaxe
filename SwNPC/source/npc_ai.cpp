@@ -778,15 +778,26 @@ namespace
 
 		if (wasGrounded)
 		{
-			if (FindWalkableSupport(self, candidate, from, result))
-				isGrounded = true;
-			else if (FindNavMeshSupport(self, candidate, result))
-				isGrounded = true;
-			else if (TryStepOntoBrushEntity(self, from, candidate, result))
+			isGrounded = FindWalkableSupport(self, candidate, from, result);
+			if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 				isGrounded = true;
 		}
 
-		return !NPCOverlapsSolidEntity(self, result);
+		// If the swept support probe hit a button's riser, or the synthetic
+		// navmesh snap left the hull overlapping the brush, step onto its top.
+		if (NPCOverlapsSolidEntity(self, result))
+		{
+			Vector stepped;
+			if (wasGrounded && TryStepOntoBrushEntity(self, from, candidate, stepped))
+			{
+				result = stepped;
+				isGrounded = true;
+			}
+			else
+				return false;
+		}
+
+		return true;
 	}
 
 
@@ -888,27 +899,30 @@ void NPC::MoveIgnoringWorld(void)
 
 		if (newVelocity <= 0.0f)
 		{
-			const swnav::Point foot = { falling.x, falling.y, newFoot };
-			swnav::Point floor;
-			const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
-			const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
-			if (g_navMesh.ProjectPoint(foot, floor, 12.0f, verticalRange) &&
-				floor.z <= oldFoot + 0.5f && floor.z >= newFoot - 0.5f)
+			// Sweep only the actual falling segment. This keeps the NPC attached
+			// to ramp planes and thin brush tops instead of snapping to a nearby
+			// navmesh polygon at the wrong height.
+			TraceResult floorTrace;
+			TraceHull(position + Vector(0.0f, 0.0f, 1.0f),
+				falling - Vector(0.0f, 0.0f, 1.0f),
+				ignore_monsters, human_hull, m_iEntity, &floorTrace);
+			if (!floorTrace.fStartSolid && !floorTrace.fAllSolid &&
+				floorTrace.flFraction < 1.0f && floorTrace.vecPlaneNormal.z > 0.5f)
 			{
-				falling.z = floor.z - pev->mins.z;
+				falling = floorTrace.vecEndPos;
 				m_worldClipVerticalVelocity = 0.0f;
 				grounded = true;
 			}
 			else
 			{
-				// Navmesh gaps must not turn into lethal falls through otherwise
-				// solid world floors. Only the downward support trace hits world.
-				TraceResult floorTrace;
-				TraceHull(falling, falling - Vector(0.0f, 0.0f, verticalRange),
-					ignore_monsters, human_hull, m_iEntity, &floorTrace);
-				if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
+				const swnav::Point foot = { falling.x, falling.y, newFoot };
+				swnav::Point floor;
+				const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
+				const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
+				if (g_navMesh.ProjectPoint(foot, floor, 8.0f, verticalRange) &&
+					floor.z <= oldFoot + 0.5f && floor.z >= newFoot - 0.5f)
 				{
-					falling = floorTrace.vecEndPos;
+					falling.z = floor.z - pev->mins.z;
 					m_worldClipVerticalVelocity = 0.0f;
 					grounded = true;
 				}
