@@ -827,7 +827,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		}
 
 		const swnav::Point start = { foot.x, foot.y, foot.z };
-		const swnav::Point goal = { tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z };
+		const swnav::Point goal = { support.x, support.y, support.z };
 
 		if (tr.flFraction < 1.0f)
 		{
