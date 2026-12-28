@@ -850,18 +850,12 @@ namespace
 					continue;
 			}
 
-			// Verify this is the actual top face of this BSP model, rather than
-			// trusting absmax.z when a world ramp overlaps the brush bounds.
-			TraceResult topTrace;
-			TraceNPCStepHull(self, tryOrigin + Vector(0.0f, 0.0f, 2.0f),
-				tryOrigin - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, topTrace);
-			if (topTrace.fStartSolid || topTrace.fAllSolid || topTrace.flFraction >= 1.0f ||
-				topTrace.pHit != other || topTrace.vecPlaneNormal.z <= 0.5f)
-				continue;
-
+			// Keep the original bounds-based placement fallback. Some GoldSrc
+			// brush models do not report their own top through TraceMonsterHull;
+			// physical support is preferred above, so this runs only as fallback.
 			if (!NPCOverlapsSolidEntity(self, tryOrigin))
 			{
-				stepped = topTrace.vecEndPos;
+				stepped = tryOrigin;
 				return true;
 			}
 		}
@@ -875,14 +869,16 @@ namespace
 		if (FNullEnt(brush) || brush->v.solid != SOLID_BSP)
 			return false;
 
-		// Check the actual BSP surface under the NPC instead of absmax.z.
-		// Brush entities may be rotated or sloped, so their broad AABB top is
-		// not necessarily the support surface where the NPC is standing.
+		// Prefer an actual support hit for rotated/sloped brushes. The AABB
+		// height check is retained because some GoldSrc brush models are not
+		// returned by TraceMonsterHull even though their bounds support stepping.
 		TraceResult support;
 		TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 2.0f),
 			from - Vector(0.0f, 0.0f, 4.0f), ignore_monsters, support);
-		if (support.fStartSolid || support.fAllSolid || support.flFraction >= 1.0f ||
-			support.pHit != brush || support.vecPlaneNormal.z <= 0.5f)
+		const bool supportedByTrace = !support.fStartSolid && !support.fAllSolid &&
+			support.flFraction < 1.0f && support.pHit == brush && support.vecPlaneNormal.z > 0.5f;
+		const bool supportedByBounds = fabsf(from.z + self->v.mins.z - brush->v.absmax.z) <= 3.0f;
+		if (!supportedByTrace && !supportedByBounds)
 			return false;
 
 		const bool movingOutside = candidate.x < brush->v.absmin.x ||
