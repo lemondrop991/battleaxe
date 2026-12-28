@@ -1398,6 +1398,33 @@ namespace swnav
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
 
+		if (settings.generatorMode == 2)
+		{
+			unsigned char *navData = 0;
+			int navSize = 0;
+			if (!BuildDirectNavData(geometry, settings.maxSlope,
+				&navData, &navSize, error, errorSize))
+				return false;
+
+			m_mesh = dtAllocNavMesh();
+			if (!m_mesh || dtStatusFailed(m_mesh->init(navData, navSize, DT_TILE_FREE_DATA)))
+			{
+				if (m_mesh)
+					dtFreeNavMesh(m_mesh);
+				m_mesh = 0;
+				dtFree(navData);
+				return Fail(error, errorSize, "direct generator: Detour mesh initialization failed");
+			}
+
+			m_query = dtAllocNavMeshQuery();
+			if (!m_query || dtStatusFailed(m_query->init(m_mesh, 8192)))
+			{
+				Clear();
+				return Fail(error, errorSize, "direct generator: Detour query initialization failed");
+			}
+			return true;
+		}
+
 		const float *verts = &geometry.verts[0];
 		const int *tris = &geometry.tris[0];
 		const int numVerts = static_cast<int>(geometry.verts.size() / 3);
@@ -1770,6 +1797,39 @@ namespace swnav
 			}
 		}
 
+		return removed;
+	}
+
+	int NavMesh::Classify(PointClassifier classifier, int *crouchCount)
+	{
+		if (crouchCount)
+			*crouchCount = 0;
+		if (!IsLoaded() || !classifier)
+			return 0;
+
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+		const dtPolyRef base = m_mesh->getPolyRefBase(tile);
+		int removed = 0;
+		for (int i = 0; i < tile->header->polyCount; i++)
+		{
+			float centre[3], onSurface[3];
+			PolyCentre(tile, &tile->polys[i], centre);
+			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
+				dtVcopy(centre, onSurface);
+
+			const unsigned char area = classifier(ToGold(centre));
+			if (area != AREA_STAND && area != AREA_CROUCH)
+			{
+				m_mesh->setPolyFlags(base | i, 0);
+				removed++;
+			}
+			else
+			{
+				m_mesh->setPolyArea(base | i, area);
+				if (area == AREA_CROUCH && crouchCount)
+					(*crouchCount)++;
+			}
+		}
 		return removed;
 	}
 
