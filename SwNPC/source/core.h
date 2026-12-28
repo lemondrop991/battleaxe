@@ -120,6 +120,7 @@ private:
 
 	Vector m_prevOrigin;
 	float m_moveSpeed;
+	float m_worldClipVerticalVelocity;
 
 	bool m_jumpAction;
 	bool m_crouchAction;
