@@ -863,7 +863,7 @@ namespace
 		TraceNPCMove(self, from, candidate, move);
 		if (move.fStartSolid || move.fAllSolid)
 		{
-			blockedByWorld = IsWorldEntity(move.pHit);
+			blockedByWorld = IsWorldOrBrushEntity(move.pHit);
 			return false;
 		}
 
@@ -881,7 +881,7 @@ namespace
 			Vector slid;
 			if (!TrySlideAlongSurface(self, from, offset, move, slid))
 			{
-				blockedByWorld = IsWorldEntity(move.pHit);
+				blockedByWorld = IsWorldOrBrushEntity(move.pHit);
 				return false;
 			}
 			result = slid;
@@ -906,11 +906,70 @@ namespace
 
 		return !NPCOverlapsSolidEntity(self, result);
 	}
+
+	// After sustained blockage, allow a short emergency pass through static BSP
+	// geometry, but only to a point where the complete NPC hull is clear again
+	// and a real walkable floor supports it. The local floor grade is estimated
+	// from the surface immediately behind the NPC so a nearby, differently
+	// elevated ramp is not mistaken for the continuation of the current one.
+	bool TryWorldGeometryEscape(edict_t *self, const Vector &from, const Vector &offset,
+		const Vector &goal, Vector &escaped)
+	{
+		Vector direction = offset;
+		direction.z = 0.0f;
+		const float directionLength = GetDistance2D(direction);
+		if (directionLength < 0.05f)
+			return false;
+
+		direction.x /= directionLength;
+		direction.y /= directionLength;
+
+		float floorGrade = 0.0f;
+		const float goalDistance = GetDistance2D(from, goal);
+		if (goalDistance > 1.0f)
+			floorGrade = (goal.z - from.z) / goalDistance;
+
+		Vector behindSupport;
+		const Vector behind = from - direction * 8.0f;
+		if (FindWalkableSupport(self, behind, from, behindSupport))
+			floorGrade = (from.z - behindSupport.z) / 8.0f;
+
+		if (floorGrade > 1.05f)
+			floorGrade = 1.05f;
+		else if (floorGrade < -1.05f)
+			floorGrade = -1.05f;
+
+		// Keep the bypass local: a wall may be crossed, but a distant surface or
+		// the next leg of a zigzag ramp must not become an escape destination.
+		for (float distance = 4.0f; distance <= 48.0f; distance += 4.0f)
+		{
+			const float expectedZ = from.z + floorGrade * distance;
+			const Vector candidate(from.x + direction.x * distance,
+				from.y + direction.y * distance, expectedZ);
+
+			TraceResult clearance;
+			const Vector clearancePoint = candidate + Vector(0.0f, 0.0f, 1.0f);
+			TraceNPCMove(self, clearancePoint, clearancePoint, clearance);
+			if (clearance.fStartSolid || clearance.fAllSolid)
+				continue;
+
+			Vector supported;
+			if (!FindWalkableSupport(self, candidate, candidate, supported) ||
+				fabsf(supported.z - expectedZ) > 8.0f ||
+				NPCOverlapsSolidEntity(self, supported))
+				continue;
+
+			escaped = supported;
+			return true;
+		}
+
+		return false;
+	}
 	}
 
 
 
-// Move with manual world/brush collision, plane sliding and step support.
+ // Move with manual world/brush collision, plane sliding and step support.
 // Noclip disables engine movement; the custom hull sweeps decide what blocks.
 void NPC::MoveWithWorldCollision(void)
 {
@@ -1006,20 +1065,17 @@ void NPC::MoveWithWorldCollision(void)
 							if (m_worldBlockedSince < 0.0f)
 								m_worldBlockedSince = gpGlobals->time;
 
-							// Last-resort escape: after 0.8s blocked by worldspawn,
-							// allow one 4-unit step only if a same-height navmesh floor
-							// and a real supporting surface are both found. Brush
-							// entities and other movers are never bypassed.
+							// Last-resort escape: after 0.8s blocked by world or a
+							// static brush, search up to 48 units for a clear hull
+							// position with matching floor grade. Players, monsters,
+							// and movable solid entities remain blocking.
 							if (gpGlobals->time - m_worldBlockedSince >= 0.8f)
 							{
-								Vector recovered, recoveredFloor;
-								if (FindNavMeshSupport(m_iEntity, candidate, recovered) &&
-									fabsf(recovered.z - position.z) <= 4.0f &&
-									FindWalkableSupport(m_iEntity, recovered, position, recoveredFloor) &&
-									fabsf(recoveredFloor.z - position.z) <= 4.0f &&
-									!NPCOverlapsSolidEntity(m_iEntity, recoveredFloor))
+								Vector escaped;
+								if (TryWorldGeometryEscape(m_iEntity, position, step,
+									m_destOrigin, escaped))
 								{
-									candidate = recoveredFloor;
+									candidate = escaped;
 									candidateGrounded = true;
 									moved = true;
 									m_worldBlockedSince = -1.0f;
@@ -1328,8 +1384,8 @@ void NPC::CheckStuck(float oldSpeed)
 	if (oldSpeed < 10.0f || pev->speed < 10.0f || moveDistance > 2.0f)
 		return;
 
-	// World walls are intentionally non-blocking for NPC movement. Do not
-	// turn a wall hit into an automatic jump; entity obstacles trigger repathing.
+	// Static world/brush collisions trigger repathing rather than an
+	// automatic jump. The movement fallback handles sustained blockage.
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
 	m_navMeshMove = false;
