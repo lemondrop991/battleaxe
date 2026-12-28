@@ -107,6 +107,7 @@ void NPC::ResetNPC(void)
 	m_lookAt = nullvec;
 	m_destOrigin = nullvec;
 	m_moveSpeed = 0.0f;
+	m_worldClipVerticalVelocity = 0.0f;
 	m_jumpAction = false;
 
 	m_deadActionTime = -1.0f;
@@ -172,6 +173,7 @@ void NPC::Think(void)
 			m_setFootStepSoundTime = gpGlobals->time + m_deadRemoveTime;
 
 			pev->velocity = nullvec;
+			m_worldClipVerticalVelocity = 0.0f;
 			pev->takedamage = DAMAGE_NO;
 			pev->solid = SOLID_NOT;
 
@@ -201,6 +203,7 @@ void NPC::Spawn(Vector origin)
 {
 	pev->solid = SOLID_SLIDEBOX;
 	pev->movetype = MOVETYPE_NOCLIP;
+	m_worldClipVerticalVelocity = 0.0f;
 	pev->takedamage = DAMAGE_AIM;
 	pev->deadflag = DEAD_NO;
 	pev->health = pev->max_health;
@@ -616,7 +619,7 @@ void NPC::MoveAction(void)
 	if (m_jumpAction)
 	{
 		m_npcAS |= ASC_JUMP;
-		pev->velocity.z = 270.0f + ((pev->flags & FL_DUCKING) ? 36.0f : 32.0f);
+		m_worldClipVerticalVelocity = 270.0f + ((pev->flags & FL_DUCKING) ? 36.0f : 32.0f);
 		m_crouchAction = true;
 		m_jumpAction = false;
 	}
@@ -700,7 +703,7 @@ void NPC::MoveIgnoringWorld(void)
 		frameTime = 0.1f;
 
 	Vector position = pev->origin;
-	bool grounded = (pev->flags & FL_ONGROUND) != 0 && pev->velocity.z <= 0.1f;
+	bool grounded = (pev->flags & FL_ONGROUND) != 0 && m_worldClipVerticalVelocity <= 0.1f;
 
 	if (frameTime > 0.0f && m_moveSpeed > 0.0f && m_waitLadderTime <= gpGlobals->time)
 	{
@@ -772,9 +775,9 @@ void NPC::MoveIgnoringWorld(void)
 	{
 		const float gravity = CVAR_GET_FLOAT("sv_gravity") * pev->gravity;
 		const float oldFoot = position.z + pev->mins.z;
-		const float newVelocity = pev->velocity.z - gravity * frameTime;
+		const float newVelocity = m_worldClipVerticalVelocity - gravity * frameTime;
 		Vector falling = position;
-		falling.z += (pev->velocity.z + newVelocity) * 0.5f * frameTime;
+		falling.z += (m_worldClipVerticalVelocity + newVelocity) * 0.5f * frameTime;
 		const float newFoot = falling.z + pev->mins.z;
 
 		if (newVelocity <= 0.0f)
@@ -787,7 +790,7 @@ void NPC::MoveIgnoringWorld(void)
 				floor.z <= oldFoot + 0.5f && floor.z >= newFoot - 0.5f)
 			{
 				falling.z = floor.z - pev->mins.z;
-				pev->velocity.z = 0.0f;
+				m_worldClipVerticalVelocity = 0.0f;
 				grounded = true;
 			}
 		}
@@ -795,18 +798,19 @@ void NPC::MoveIgnoringWorld(void)
 		if (!grounded && NPCOverlapsSolidEntity(m_iEntity, falling))
 		{
 			falling = position;
-			pev->velocity.z = 0.0f;
+			m_worldClipVerticalVelocity = 0.0f;
 			grounded = newVelocity < 0.0f;
 		}
 		else if (!grounded)
-			pev->velocity.z = newVelocity;
+			m_worldClipVerticalVelocity = newVelocity;
 
 		position = falling;
 	}
 	else if (grounded)
-		pev->velocity.z = 0.0f;
+		m_worldClipVerticalVelocity = 0.0f;
 
 	SET_ORIGIN(m_iEntity, position);
+	pev->velocity.z = 0.0f;
 	if (grounded)
 	{
 		pev->flags |= FL_ONGROUND;
@@ -1046,7 +1050,7 @@ void NPC::CheckStuck(float oldSpeed)
 	{
 		const float newOriginZ = pev->origin.z + (tr.vecEndPos.z - GetBottomOrigin(m_iEntity).z) - 36;
 		if (newOriginZ > pev->origin.z && (newOriginZ - pev->origin.z) <= 36)
-			pev->velocity.z = (270.0f * pev->gravity) + 36.0f;
+			m_worldClipVerticalVelocity = (270.0f * pev->gravity) + 36.0f;
 	}
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
@@ -1428,7 +1432,7 @@ void NPC::DebugModeMsg(void)
 		((m_task & TASK_MOVETOTARGET) ? "MOVE TARGET" : "IDLE");
 	const char *movement = m_directMove ? "DIRECT" : (m_navMeshMove ? "NAVMESH" : "STOPPED");
 	const char *enemyName = !FNullEnt(m_enemy) ? GetEntityName(m_enemy) : "none";
-	const Vector velocity = pev->velocity;
+	const Vector velocity(pev->velocity.x, pev->velocity.y, m_worldClipVerticalVelocity);
 	const Vector mins = pev->mins;
 	const Vector maxs = pev->maxs;
 	const Vector nextPoint = (m_navPathCount > 0 && m_navPathIndex < m_navPathCount) ?
