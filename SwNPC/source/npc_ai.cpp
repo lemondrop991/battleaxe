@@ -898,9 +898,9 @@ namespace
 
 
 
-// Move horizontally through world BSP while staying on navmesh floors. Solid
-// players, NPCs and brush entities remain obstacles to the moving NPC.
-void NPC::MoveIgnoringWorld(void)
+// Move with manual world/brush collision, plane sliding and step support.
+// Noclip disables engine movement; the custom hull sweeps decide what blocks.
+void NPC::MoveWithWorldCollision(void)
 {
 	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
 		return;
