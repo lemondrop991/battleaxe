@@ -142,6 +142,7 @@ static void ApplyFastNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 750000.0f);
 	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
+	SetNavMeshPresetValue(s_edgeSupportOverhangName, 16.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 32.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 128.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 2.0f);
@@ -159,6 +160,7 @@ static void ApplyBalancedNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellHeightName, 4.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 2000000.0f);
 	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
+	SetNavMeshPresetValue(s_edgeSupportOverhangName, 16.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 0.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 0.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 1.3f);
@@ -176,6 +178,7 @@ static void ApplyHighNavMeshPreset(void)
 	SetNavMeshPresetValue(s_cellHeightName, 2.0f);
 	SetNavMeshPresetValue(s_maxGridCellsName, 8000000.0f);
 	SetNavMeshPresetValue(s_filterLedgeEdgesName, 0.0f);
+	SetNavMeshPresetValue(s_edgeSupportOverhangName, 16.0f);
 	SetNavMeshPresetValue(s_regionMinAreaName, 0.0f);
 	SetNavMeshPresetValue(s_regionMergeAreaName, 0.0f);
 	SetNavMeshPresetValue(s_contourMaxErrorName, 0.7f);
