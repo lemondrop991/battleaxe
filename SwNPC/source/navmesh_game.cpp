@@ -63,8 +63,9 @@ static void ApplyHighNavMeshPreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
-static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.05f; // 20 Hz.
-static const int NAVMESH_DEBUG_BEAM_LIFE = 1; // 0.1 seconds; short overlap avoids flicker.
+static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
+static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
+static const int NAVMESH_DEBUG_MAX_EDGES = 48;
 static int s_activeNavMeshMode = -1;
 static bool s_directClassificationPending = false;
 static int s_directClassificationCursor = 0;
@@ -514,13 +515,18 @@ void NavMeshFrame(void)
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
 		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
-		g_navMesh.VisitEdgesNear(centre, 300.0f, 120, DrawEdge);
 
-		// Crosshair point is green only when it lands on an active polygon.
-		// Draw the picked polygon's neighbour links last so they remain clear.
+		// Resolve the nearest usable surface first and send the cross before
+		// decorative edge/link beams. GoldSrc can drop later temp entities when
+		// too many TE_BEAMPOINTS messages are sent in one update.
 		swnav::Point navSurface;
-		const bool onNavMesh = g_navMesh.VisitPolygonLinks(centre, navSurface, DrawPolygonLink);
-		(void)navSurface;
-		DrawAimCross(aimPoint, onNavMesh);
+		const bool onNavMesh = g_navMesh.VisitPolygonLinks(centre, navSurface, 0);
+		const Vector marker = onNavMesh ?
+			Vector(navSurface.x, navSurface.y, navSurface.z) : aimPoint;
+		DrawAimCross(marker, onNavMesh);
+
+		g_navMesh.VisitEdgesNear(centre, 240.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+		if (onNavMesh)
+			g_navMesh.VisitPolygonLinks(centre, navSurface, DrawPolygonLink);
 	}
 }
