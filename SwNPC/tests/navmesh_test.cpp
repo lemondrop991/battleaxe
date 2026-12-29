@@ -343,6 +343,32 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: off-mesh step links reject over-height boundaries");
 	}
+	{ // a farther parallel floor must not bypass the nearest intermediate quad
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(4, -256, 8, 256, 8);
+		m.Floor(12, -256, 512, 256, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: successive step links traverse through the intermediate floor");
+
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		polygonLinkCount = 0;
+		Point surface = { 0, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
+		Check(selected && polygonLinkCount == 1,
+			"direct BSP: first floor links only to its nearest intermediate neighbour");
+	}
 	{ // offset stair treads connect without splitting the source floor polygons
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
