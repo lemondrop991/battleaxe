@@ -455,6 +455,72 @@ static void DrawAimCross(const Vector &point, bool onNavMesh)
 		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
+// ZBot's ground-height fallback ignores doors and damageable breakables,
+// then finds the walkable floor below a cursor that may be pointing at a wall.
+static bool IsNavMeshDebugWalkThroughEntity(edict_t *entity)
+{
+	if (!entity)
+		return false;
+
+	const char *className = STRING(entity->v.classname);
+	if (!strcmp(className, "func_door") || !strcmp(className, "func_door_rotating"))
+		return true;
+	return !strcmp(className, "func_breakable") &&
+		entity->v.takedamage == DAMAGE_YES;
+}
+
+static bool GetNavMeshDebugGroundPosition(const Vector &position, Vector &ground)
+{
+	Vector to(position.x, position.y, position.z - 9999.9f);
+	edict_t *ignore = null;
+	float layerHeights[16];
+	int layerCount = 0;
+
+	for (float offset = 1.0f; offset < 100.0f; offset += 10.0f)
+	{
+		const Vector from = position + Vector(0.0f, 0.0f, offset);
+		TraceResult result;
+		TraceLine(from, to, ignore_monsters, dont_ignore_glass, ignore, &result);
+
+		if (result.flFraction != 1.0f && result.pHit &&
+			IsNavMeshDebugWalkThroughEntity(result.pHit))
+		{
+			ignore = result.pHit;
+			continue;
+		}
+
+		if (!result.fStartSolid &&
+			(layerCount == 0 || result.vecEndPos.z > layerHeights[layerCount - 1]))
+		{
+			if (layerCount < 16)
+				layerHeights[layerCount++] = result.vecEndPos.z;
+		}
+	}
+
+	if (layerCount == 0)
+		return false;
+
+	int selectedLayer = 0;
+	for (int i = 0; i + 1 < layerCount; i++)
+	{
+		if (layerHeights[i + 1] - layerHeights[i] >= 36.0f)
+			break;
+		selectedLayer = i + 1;
+	}
+
+	ground = Vector(position.x, position.y, layerHeights[selectedLayer]);
+	return true;
+}
+
+static bool NavMeshDebugLineOfSight(const swnav::Point &from, const swnav::Point &to)
+{
+	const Vector start(from.x, from.y, from.z);
+	const Vector end(to.x, to.y, to.z);
+	TraceResult result;
+	TraceLine(start, end, ignore_monsters, ignore_glass, null, &result);
+	return result.flFraction == 1.0f;
+}
+
 static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
 	(void)crouch;
@@ -585,22 +651,35 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
-		// Trace to the first world collision, then intersect that camera segment
-		// with the actual active navmesh surfaces. The navmesh hit may be before
-		// the engine endpoint when collision geometry and BSP faces differ slightly.
+		// Match ZBot bot_nav_edit: trace to the world hit, then find the nav
+		// polygon immediately beneath it. If none overlaps that point, find the
+		// nearest polygon visible from the ground below the cursor.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
-		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
+		const Vector aimEnd = eye + gpGlobals->v_forward * 1000.0f;
 		TraceResult tr;
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
 		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid && !tr.fAllSolid;
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
-		const swnav::Point rayStart = { eye.x, eye.y, eye.z };
-		const swnav::Point rayEnd = { aimPoint.x, aimPoint.y, aimPoint.z };
+		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
 
 		swnav::PolygonDebugInfo polygonInfo;
-		const bool onNavMesh = traceHit && g_navMesh.VisitPolygonAlongRay(
-			rayStart, rayEnd, polygonInfo, DrawSelectedPolygonEdge);
+		bool onNavMesh = traceHit && g_navMesh.VisitPolygonAtPoint(
+			hitPoint, polygonInfo, DrawSelectedPolygonEdge);
+
+		if (traceHit && !onNavMesh)
+		{
+			Vector groundPosition;
+			if (GetNavMeshDebugGroundPosition(aimPoint, groundPosition))
+			{
+				const swnav::Point groundPoint = {
+					groundPosition.x, groundPosition.y, groundPosition.z
+				};
+				onNavMesh = g_navMesh.VisitNearestPolygon(groundPoint,
+					NavMeshDebugLineOfSight, polygonInfo, DrawSelectedPolygonEdge);
+			}
+		}
+
 		const Vector cursorPoint = onNavMesh ?
 			Vector(polygonInfo.surfacePosition.x, polygonInfo.surfacePosition.y,
 				polygonInfo.surfacePosition.z) : aimPoint;

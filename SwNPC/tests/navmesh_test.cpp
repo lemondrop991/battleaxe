@@ -163,6 +163,20 @@ static void CountPolygonEdge(const Point &a, const Point &b, bool crouch)
 	polygonEdgeCount++;
 }
 
+static bool AlwaysVisible(const Point &from, const Point &to)
+{
+	(void)from;
+	(void)to;
+	return true;
+}
+
+static bool NeverVisible(const Point &from, const Point &to)
+{
+	(void)from;
+	(void)to;
+	return false;
+}
+
 static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 	const swnav::BuildSettings *settings = 0)
 {
@@ -377,9 +391,10 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
-		const Point breakableRayStart = { 0, 0, 128 };
-		const Point breakableRayEnd = { 0, 0, -128 };
-		Check(built && !mesh.VisitPolygonAlongRay(breakableRayStart, breakableRayEnd, info, 0),
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		const Point insideBreakable = { 0, 0, 64 };
+		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
 			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
 	}
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
@@ -524,10 +539,9 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: partial edge matching never connects across a 64-unit ledge");
 	}
-	{ // the clipped camera ray intersects the polygon even if its endpoint is below the floor
+	{ // ZBot-style direct selection accepts a nav polygon beneath the trace hit
 		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(0, -64, 512, 64, 0);
+		m.Floor(-512, -256, 512, 256, 0);
 		NavMesh mesh;
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
@@ -539,25 +553,23 @@ int main()
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		polygonEdgeCount = 0;
-		const Point rayStart = { -400, 0, 128 };
-		const Point rayEndBelowFloor = { -400, 0, -64 };
-		const bool selected = built && mesh.VisitPolygonAlongRay(
-			rayStart, rayEndBelowFloor, info, CountPolygonEdge);
+		const Point hitAboveFloor = { -400, 0, 64 };
+		const bool selected = built && mesh.VisitPolygonAtPoint(
+			hitAboveFloor, info, CountPolygonEdge);
 		Check(selected && polygonEdgeCount == info.vertexCount &&
-			info.connectedPolygons == 1 &&
+			info.connectedPolygons == 0 &&
 			fabsf(info.surfacePosition.x + 400.0f) < 0.01f &&
 			fabsf(info.surfacePosition.y) < 0.01f &&
 			fabsf(info.surfacePosition.z) < 0.01f,
-			"direct BSP debug: camera ray finds polygon surface before a lower trace endpoint");
+			"direct BSP debug: trace hit selects the highest polygon directly beneath it");
 
-		const Point outsideStart = { -400, 257, 128 };
-		const Point outsideEnd = { -400, 257, -64 };
-		Check(built && !mesh.VisitPolygonAlongRay(outsideStart, outsideEnd, info, 0),
-			"direct BSP debug: ray outside polygon footprint does not snap onto it");
+		const Point tooFarAbove = { -400, 0, 121 };
+		Check(built && !mesh.VisitPolygonAtPoint(tooFarAbove, info, 0),
+			"direct BSP debug: direct selection respects ZBot's 120-unit beneath limit");
 
-		const Point clippedEnd = { -400, 0, 16 };
-		Check(built && !mesh.VisitPolygonAlongRay(rayStart, clippedEnd, info, 0),
-			"direct BSP debug: ray ending before the floor cannot select geometry behind the hit");
+		const Point outside = { -400, 257, 64 };
+		Check(built && !mesh.VisitPolygonAtPoint(outside, info, 0),
+			"direct BSP debug: direct selection does not snap outside polygon footprint");
 	}
 	{ // exact world hit in an empty gap selects no nearby polygon
 		Map m;
@@ -573,10 +585,34 @@ int main()
 		if (built)
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
-		const Point gapStart = { 0, 0, 128 };
-		const Point gapEnd = { 0, 0, -64 };
-		Check(built && !mesh.VisitPolygonAlongRay(gapStart, gapEnd, info, 0),
-			"direct BSP debug: camera ray through an empty gap selects no polygon");
+		const Point gapHit = { 0, 0, 64 };
+		Check(built && !mesh.VisitPolygonAtPoint(gapHit, info, 0),
+			"direct BSP debug: direct-under lookup rejects an empty gap");
+	}
+
+	{ // ZBot-style nearest-area fallback chooses the closest visible polygon only
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		swnav::PolygonDebugInfo info;
+		const Point outsideGround = { -400, 300, 0 };
+		const bool visibleSelection = built && mesh.VisitNearestPolygon(
+			outsideGround, AlwaysVisible, info, 0);
+		Check(visibleSelection && info.surfacePosition.y <= 256.1f &&
+			info.surfacePosition.y >= 255.9f,
+			"direct BSP debug: nearest fallback selects the nearest visible polygon edge");
+
+		Check(built && !mesh.VisitNearestPolygon(
+			outsideGround, NeverVisible, info, 0),
+			"direct BSP debug: nearest fallback rejects polygons blocked by line of sight");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
@@ -604,10 +640,8 @@ int main()
 		if (built)
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
-		const Point lowFloorRayStart = { -400, 0, 64 };
-		const Point lowFloorRayEnd = { -400, 0, -64 };
-		const bool selected = built && mesh.VisitPolygonAlongRay(
-			lowFloorRayStart, lowFloorRayEnd, info, 0);
+		const Point lowFloorHit = { -400, 0, 8 };
+		const bool selected = built && mesh.VisitPolygonAtPoint(lowFloorHit, info, 0);
 		Check(selected && info.connectedPolygons > 0,
 			"direct BSP debug: selected stair polygon reports its connected neighbour");
 	}

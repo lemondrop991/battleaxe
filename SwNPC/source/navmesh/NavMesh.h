@@ -26,7 +26,7 @@ namespace swnav
 		int vertexCount;
 		int connectedPolygons;
 		bool crouch;
-		Point surfacePosition; // Exact intersection between the camera segment and polygon surface.
+		Point surfacePosition; // Selected navmesh surface position beneath or nearest the world hit.
 	};
 
 	// Legacy Recast generation controls. Kept in the API but not registered
@@ -102,10 +102,15 @@ namespace swnav
 			int *removedCount, int *crouchCount);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
+		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
-		// Intersects the camera segment, clipped to the first world hit, with active ground polygons.
-		// The nearest actual surface intersection is selected; no nearest-poly snapping is used.
-		bool VisitPolygonAlongRay(const Point &start, const Point &end, PolygonDebugInfo &info, EdgeVisitor visit) const;
+		// Select the highest active polygon directly beneath a world trace point
+		// (5 units above, at most 120 units below), like ZBot's GetNavArea.
+		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
+		// Fallback matching ZBot's GetNearestNavArea: nearest visible polygon from
+		// a ground position, with visibility supplied by the game engine.
+		bool VisitNearestPolygon(const Point &groundPosition, PolygonVisibilityTest visible,
+			PolygonDebugInfo &info, EdgeVisitor visit) const;
 
 	private:
 		NavMesh(const NavMesh &);
