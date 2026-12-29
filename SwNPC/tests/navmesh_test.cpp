@@ -343,6 +343,31 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: partial-edge conformity rejects over-height boundaries");
 	}
+	{ // offset stair treads connect without splitting the source floor polygons
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(16, -256, 512, 256, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: bidirectional off-mesh link connects a horizontally offset 16-unit stair");
+	}
+	{ // step links must still respect the horizontal and vertical climb limits
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(32, -256, 512, 256, 64);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 64 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: offset floors beyond step limits remain disconnected");
+	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
