@@ -1053,21 +1053,6 @@ namespace
 		float y0, y1;
 	};
 
-	struct DirectLinePoint
-	{
-		float t, x, z, y;
-		int poly;
-		bool forward;
-	};
-
-	struct DirectLineGroup
-	{
-		float dirX, dirZ;
-		std::vector<DirectLineRef> edges;
-		std::vector<DirectLinePoint> points;
-		DirectLineGroup() : dirX(0.0f), dirZ(0.0f) {}
-	};
-
 	struct DirectSplitPoint
 	{
 		float t, x, z;
@@ -1089,10 +1074,10 @@ namespace
 			uz = -uz;
 		}
 
-		const int qx = static_cast<int>(floorf(ux * 1048576.0f + 0.5f));
-		const int qz = static_cast<int>(floorf(uz * 1048576.0f + 0.5f));
-		dirX = static_cast<float>(qx) / 1048576.0f;
-		dirZ = static_cast<float>(qz) / 1048576.0f;
+		const int qx = static_cast<int>(floorf(ux * 4096.0f + 0.5f));
+		const int qz = static_cast<int>(floorf(uz * 4096.0f + 0.5f));
+		dirX = static_cast<float>(qx) / 4096.0f;
+		dirZ = static_cast<float>(qz) / 4096.0f;
 		const float quantizedLength = sqrtf(dirX * dirX + dirZ * dirZ);
 		if (quantizedLength > 0.001f)
 		{
@@ -1103,7 +1088,7 @@ namespace
 		DirectLineKey key;
 		key.dx = qx;
 		key.dz = qz;
-		key.offset = QuantizeDirect(-dirZ * a[0] + dirX * a[2]);
+		key.offset = static_cast<int>(floorf((-dirZ * a[0] + dirX * a[2]) * 4.0f + 0.5f));
 		return key;
 	}
 
@@ -1146,15 +1131,6 @@ namespace
 				ref.y0 = a[1];
 				ref.y1 = b[1];
 				group.edges.push_back(ref);
-
-				DirectLinePoint first;
-				first.t = ref.t0; first.x = a[0]; first.z = a[2]; first.y = a[1];
-				first.poly = static_cast<int>(poly); first.forward = forward;
-				group.points.push_back(first);
-				DirectLinePoint second;
-				second.t = ref.t1; second.x = b[0]; second.z = b[2]; second.y = b[1];
-				second.poly = static_cast<int>(poly); second.forward = forward;
-				group.points.push_back(second);
 			}
 		}
 
@@ -1166,42 +1142,65 @@ namespace
 			groupIt = lineGroups.begin(); groupIt != lineGroups.end(); ++groupIt)
 		{
 			DirectLineGroup &group = groupIt->second;
-			std::sort(group.points.begin(), group.points.end(),
-				[](const DirectLinePoint &a, const DirectLinePoint &b) { return a.t < b.t; });
-
 			for (size_t edgeIndex = 0; edgeIndex < group.edges.size(); edgeIndex++)
 			{
 				const DirectLineRef &edge = group.edges[edgeIndex];
+				const float edgeLow = fminf(edge.t0, edge.t1);
+				const float edgeHigh = fmaxf(edge.t0, edge.t1);
 				const float *edgeStart = &vertices[polygons[edge.poly].verts[edge.edge] * 3];
 				const float edgeOffset = -group.dirZ * edgeStart[0] + group.dirX * edgeStart[2];
-				const float low = fminf(edge.t0, edge.t1) + 0.0625f;
-				const float high = fmaxf(edge.t0, edge.t1) - 0.0625f;
-				if (high <= low)
-					continue;
 
-				std::vector<DirectLinePoint>::const_iterator point =
-					std::lower_bound(group.points.begin(), group.points.end(), low,
-						[](const DirectLinePoint &candidate, float value) { return candidate.t < value; });
-				for (; point != group.points.end() && point->t < high; ++point)
+				// Only an actually overlapping edge can introduce split points.
+				// Unrelated endpoints elsewhere on the same infinite line must not
+				// fragment this polygon.
+				for (size_t otherIndex = 0; otherIndex < group.edges.size(); otherIndex++)
 				{
-					if (point->poly == edge.poly || point->forward == edge.forward)
+					if (otherIndex == edgeIndex)
 						continue;
-					const float pointOffset = -group.dirZ * point->x + group.dirX * point->z;
-					if (fabsf(pointOffset - edgeOffset) > 0.0625f)
-						continue;
-
-					const float fraction = (point->t - edge.t0) / (edge.t1 - edge.t0);
-					if (fraction <= 0.0f || fraction >= 1.0f)
-						continue;
-					const float edgeY = edge.y0 + (edge.y1 - edge.y0) * fraction;
-					if (fabsf(edgeY - point->y) > MAX_CLIMB + 0.001f)
+					const DirectLineRef &other = group.edges[otherIndex];
+					if (other.poly == edge.poly || other.forward == edge.forward)
 						continue;
 
-					DirectSplitPoint split;
-					split.t = point->t;
-					split.x = point->x;
-					split.z = point->z;
-					splits[edge.poly][edge.edge].push_back(split);
+					const float overlapLow = fmaxf(edgeLow, fminf(other.t0, other.t1));
+					const float overlapHigh = fminf(edgeHigh, fmaxf(other.t0, other.t1));
+					if (overlapHigh - overlapLow <= 0.125f)
+						continue;
+
+					const float *otherStart = &vertices[polygons[other.poly].verts[other.edge] * 3];
+					const float *otherEnd = &vertices[polygons[other.poly].verts[
+						(other.edge + 1) % polygons[other.poly].verts.size()] * 3];
+					const float otherStartOffset = -group.dirZ * otherStart[0] + group.dirX * otherStart[2];
+					const float otherEndOffset = -group.dirZ * otherEnd[0] + group.dirX * otherEnd[2];
+					if (fabsf(otherStartOffset - edgeOffset) > 0.125f ||
+						fabsf(otherEndOffset - edgeOffset) > 0.125f)
+						continue;
+
+					const float otherT[2] = {
+						otherStart[0] * group.dirX + otherStart[2] * group.dirZ,
+						otherEnd[0] * group.dirX + otherEnd[2] * group.dirZ
+					};
+					const float otherY[2] = { otherStart[1], otherEnd[1] };
+					const float otherX[2] = { otherStart[0], otherEnd[0] };
+					const float otherZ[2] = { otherStart[2], otherEnd[2] };
+
+					for (int endpoint = 0; endpoint < 2; endpoint++)
+					{
+						const float t = otherT[endpoint];
+						if (t <= edgeLow + 0.0625f || t >= edgeHigh - 0.0625f)
+							continue;
+						const float fraction = (t - edge.t0) / (edge.t1 - edge.t0);
+						if (fraction <= 0.0f || fraction >= 1.0f)
+							continue;
+						const float edgeY = edge.y0 + (edge.y1 - edge.y0) * fraction;
+						if (fabsf(edgeY - otherY[endpoint]) > MAX_CLIMB + 0.001f)
+							continue;
+
+						DirectSplitPoint split;
+						split.t = t;
+						split.x = otherX[endpoint];
+						split.z = otherZ[endpoint];
+						splits[edge.poly][edge.edge].push_back(split);
+					}
 				}
 			}
 		}
@@ -1263,48 +1262,41 @@ namespace
 			}
 			else
 			{
-				float centre[3] = { 0.0f, 0.0f, 0.0f };
-				for (size_t corner = 0; corner < boundary.size(); corner++)
+				// Keep the outline clean: partition the convex boundary into the
+				// fewest practical convex pieces (up to six vertices each) instead
+				// of triangulating every boundary segment around a new centre.
+				size_t first = 1;
+				while (first < boundary.size() - 1)
 				{
-					const float *p = &vertices[boundary[corner] * 3];
-					centre[0] += p[0];
-					centre[1] += p[1];
-					centre[2] += p[2];
-				}
-				const float inverseCount = 1.0f / static_cast<float>(boundary.size());
-				centre[0] *= inverseCount;
-				centre[1] *= inverseCount;
-				centre[2] *= inverseCount;
-				const int centreIndex = static_cast<int>(vertices.size() / 3);
-				vertices.insert(vertices.end(), centre, centre + 3);
-
-				for (size_t edge = 0; edge < boundary.size(); edge++)
-				{
-					const float *c = &vertices[centreIndex * 3];
-					const float *a = &vertices[boundary[edge] * 3];
-					const float *b = &vertices[boundary[(edge + 1) % boundary.size()] * 3];
-					const float ab[3] = { a[0] - c[0], a[1] - c[1], a[2] - c[2] };
-					const float ac[3] = { b[0] - c[0], b[1] - c[1], b[2] - c[2] };
-					const float cross[3] = {
-						ab[1] * ac[2] - ab[2] * ac[1],
+					const size_t last = first + 4 < boundary.size() - 1 ?
+						first + 4 : boundary.size() - 1;
+					DirectPolygon piece;
+					piece.verts.push_back(boundary[0]);
+					for (size_t corner = first; corner <= last; corner++)
+						piece.verts.push_back(boundary[corner]);
+					memcpy(piece.normal, source.normal, sizeof(piece.normal));
+					piece.planeD = source.planeD;
+					piece.area = 0.0f;
+					const float *origin = &vertices[boundary[0] * 3];
+					for (size_t corner = first; corner < last; corner++)
+					{
+						const float *a = &vertices[boundary[corner] * 3];
+						const float *b = &vertices[boundary[corner + 1] * 3];
+						const float ab[3] = { a[0] - origin[0], a[1] - origin[1], a[2] - origin[2] };
+						const float ac[3] = { b[0] - origin[0], b[1] - origin[1], b[2] - origin[2] };
+						const float cross[3] = {
+							ab[1] * ac[2] - ab[2] * ac[1],
 						ab[2] * ac[0] - ab[0] * ac[2],
 						ab[0] * ac[1] - ab[1] * ac[0]
-					};
-					const float area = 0.5f * sqrtf(cross[0] * cross[0] +
-						cross[1] * cross[1] + cross[2] * cross[2]);
-					if (area <= 0.001f)
-						continue;
-
-					DirectPolygon triangle;
-					triangle.verts.push_back(centreIndex);
-					triangle.verts.push_back(boundary[edge]);
-					triangle.verts.push_back(boundary[(edge + 1) % boundary.size()]);
-					memcpy(triangle.normal, source.normal, sizeof(triangle.normal));
-					triangle.planeD = source.planeD;
-					triangle.area = area;
-					splitPolygons.push_back(triangle);
+						};
+						piece.area += 0.5f * sqrtf(cross[0] * cross[0] +
+							cross[1] * cross[1] + cross[2] * cross[2]);
+					}
+					if (piece.verts.size() >= 3 && piece.area > 0.001f)
+						splitPolygons.push_back(piece);
 					if (splitPolygons.size() >= 65534)
 						return false;
+					first = last;
 				}
 			}
 			if (splitPolygons.size() >= 65534)
