@@ -65,6 +65,7 @@ namespace
 		std::vector<int> tris;
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
+		std::unordered_set<int> buttonOwners;
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -753,6 +754,9 @@ namespace
 
 			if (directGeometry)
 			{
+				if (className == "func_button")
+					out.buttonOwners.insert(ownerId);
+
 				// Preserve the existing func_breakable contract.
 				if (isBreakable)
 				{
@@ -1438,6 +1442,7 @@ namespace
 	{
 		int v[3];
 		float area;
+		int ownerId;
 	};
 
 	struct DirectPolygon
@@ -1446,6 +1451,7 @@ namespace
 		float normal[3];
 		float planeD;
 		float area;
+		int ownerId;
 	};
 
 	// Remove only redundant collinear boundary vertices. This preserves the
@@ -1883,6 +1889,411 @@ namespace
 		}
 
 		output.insert(output.end(), pieces.begin(), pieces.end());
+		return true;
+	}
+
+
+	struct DirectFootprintPoint
+	{
+		float x, z;
+	};
+
+	float DirectFootprintSignedArea(const std::vector<DirectFootprintPoint> &polygon)
+	{
+		double area = 0.0;
+		for (size_t i = 0; i < polygon.size(); i++)
+		{
+			const DirectFootprintPoint &a = polygon[i];
+			const DirectFootprintPoint &b = polygon[(i + 1) % polygon.size()];
+			area += static_cast<double>(a.x) * b.z - static_cast<double>(b.x) * a.z;
+		}
+		return static_cast<float>(area * 0.5);
+	}
+
+	void AppendDirectFootprintPoint(std::vector<DirectFootprintPoint> &polygon,
+		const DirectFootprintPoint &point)
+	{
+		if (!polygon.empty())
+		{
+			const float dx = polygon.back().x - point.x;
+			const float dz = polygon.back().z - point.z;
+			if (dx * dx + dz * dz <= 0.00000001f)
+				return;
+		}
+		polygon.push_back(point);
+	}
+
+	void CleanDirectFootprint(std::vector<DirectFootprintPoint> &polygon)
+	{
+		if (polygon.size() > 1)
+		{
+			const float dx = polygon.front().x - polygon.back().x;
+			const float dz = polygon.front().z - polygon.back().z;
+			if (dx * dx + dz * dz <= 0.00000001f)
+				polygon.pop_back();
+		}
+
+		bool changed = true;
+		while (changed && polygon.size() > 3)
+		{
+			changed = false;
+			for (size_t i = 0; i < polygon.size(); i++)
+			{
+				const DirectFootprintPoint &a = polygon[(i + polygon.size() - 1) % polygon.size()];
+				const DirectFootprintPoint &b = polygon[i];
+				const DirectFootprintPoint &c = polygon[(i + 1) % polygon.size()];
+				const float abx = b.x - a.x, abz = b.z - a.z;
+				const float bcx = c.x - b.x, bcz = c.z - b.z;
+				const float cross = abx * bcz - abz * bcx;
+				const float dot = abx * bcx + abz * bcz;
+				const float scale = sqrtf((abx * abx + abz * abz) * (bcx * bcx + bcz * bcz));
+				if (fabsf(cross) <= 0.00001f * (scale + 1.0f) && dot >= -0.0001f)
+				{
+					polygon.erase(polygon.begin() + i);
+					changed = true;
+					break;
+				}
+			}
+		}
+
+		if (polygon.size() < 3 || fabsf(DirectFootprintSignedArea(polygon)) <= 0.001f)
+			polygon.clear();
+	}
+
+	void SplitDirectFootprintByHalfPlane(const std::vector<DirectFootprintPoint> &source,
+		float a, float b, float c, std::vector<DirectFootprintPoint> &positive,
+		std::vector<DirectFootprintPoint> &negative)
+	{
+		positive.clear();
+		negative.clear();
+		if (source.size() < 3)
+			return;
+
+		const float epsilon = 0.00001f;
+		for (size_t i = 0; i < source.size(); i++)
+		{
+			const DirectFootprintPoint &start = source[i];
+			const DirectFootprintPoint &end = source[(i + 1) % source.size()];
+			const float startDistance = a * start.x + b * start.z + c;
+			const float endDistance = a * end.x + b * end.z + c;
+
+			if (startDistance >= -epsilon)
+				AppendDirectFootprintPoint(positive, start);
+			if (startDistance <= epsilon)
+				AppendDirectFootprintPoint(negative, start);
+
+			if ((startDistance > epsilon && endDistance < -epsilon) ||
+				(startDistance < -epsilon && endDistance > epsilon))
+			{
+				const float fraction = startDistance / (startDistance - endDistance);
+				DirectFootprintPoint intersection = {
+					start.x + (end.x - start.x) * fraction,
+					start.z + (end.z - start.z) * fraction
+				};
+				AppendDirectFootprintPoint(positive, intersection);
+				AppendDirectFootprintPoint(negative, intersection);
+			}
+		}
+
+		CleanDirectFootprint(positive);
+		CleanDirectFootprint(negative);
+	}
+
+	void GetDirectPolygonFootprint(const DirectPolygon &polygon,
+		const std::vector<float> &vertices, std::vector<DirectFootprintPoint> &footprint)
+	{
+		footprint.clear();
+		footprint.reserve(polygon.verts.size());
+		for (size_t i = 0; i < polygon.verts.size(); i++)
+		{
+			const float *point = &vertices[polygon.verts[i] * 3];
+			DirectFootprintPoint projected = { point[0], point[2] };
+			footprint.push_back(projected);
+		}
+		CleanDirectFootprint(footprint);
+	}
+
+	float DirectPolygonHeightAt(const DirectPolygon &polygon, float x, float z)
+	{
+		if (fabsf(polygon.normal[1]) <= 0.000001f)
+			return 0.0f;
+		return (polygon.planeD - polygon.normal[0] * x -
+			polygon.normal[2] * z) / polygon.normal[1];
+	}
+
+	void PartitionDirectFootprintByPolygon(const std::vector<DirectFootprintPoint> &source,
+		const std::vector<DirectFootprintPoint> &clip,
+		std::vector<std::vector<DirectFootprintPoint> > &outside,
+		std::vector<DirectFootprintPoint> &overlap)
+	{
+		outside.clear();
+		overlap.clear();
+		if (source.size() < 3 || clip.size() < 3)
+			return;
+
+		const float clipArea = DirectFootprintSignedArea(clip);
+		if (fabsf(clipArea) <= 0.001f)
+			return;
+		const float orientation = clipArea > 0.0f ? 1.0f : -1.0f;
+		std::vector<DirectFootprintPoint> remaining = source;
+
+		for (size_t edge = 0; edge < clip.size() && remaining.size() >= 3; edge++)
+		{
+			const DirectFootprintPoint &a = clip[edge];
+			const DirectFootprintPoint &b = clip[(edge + 1) % clip.size()];
+			const float dx = b.x - a.x;
+			const float dz = b.z - a.z;
+			// Positive is the interior (left of a CCW edge, right of a CW edge).
+			const float lineA = -dz * orientation;
+			const float lineB = dx * orientation;
+			const float lineC = (dz * a.x - dx * a.z) * orientation;
+			std::vector<DirectFootprintPoint> inside, outsidePiece;
+			SplitDirectFootprintByHalfPlane(remaining, lineA, lineB, lineC,
+				inside, outsidePiece);
+			if (outsidePiece.size() >= 3)
+				outside.push_back(outsidePiece);
+			remaining.swap(inside);
+		}
+
+		if (remaining.size() >= 3)
+			overlap.swap(remaining);
+	}
+
+	bool ClipDirectFootprintToUpperSurface(const std::vector<DirectFootprintPoint> &overlap,
+		const DirectPolygon &source, const DirectPolygon &other, bool sourceIsButton,
+		std::vector<DirectFootprintPoint> &kept)
+	{
+		kept.clear();
+		if (overlap.size() < 3 ||
+			fabsf(source.normal[1]) <= 0.000001f ||
+			fabsf(other.normal[1]) <= 0.000001f)
+			return false;
+
+		const float sourceInvY = 1.0f / source.normal[1];
+		const float otherInvY = 1.0f / other.normal[1];
+		const float lineA = -source.normal[0] * sourceInvY + other.normal[0] * otherInvY;
+		const float lineB = -source.normal[2] * sourceInvY + other.normal[2] * otherInvY;
+		const float lineC = source.planeD * sourceInvY - other.planeD * otherInvY;
+
+		float minimum = FLT_MAX, maximum = -FLT_MAX;
+		for (size_t i = 0; i < overlap.size(); i++)
+		{
+			const float difference = lineA * overlap[i].x + lineB * overlap[i].z + lineC;
+			if (difference < minimum) minimum = difference;
+			if (difference > maximum) maximum = difference;
+		}
+
+		// Button owns exact ties. This avoids duplicate coplanar polygons and
+		// gives a deterministic result for a button flush with the floor bed.
+		if (sourceIsButton)
+		{
+			if (maximum < -0.001f)
+				return false;
+			if (minimum >= -0.001f)
+			{
+				kept = overlap;
+				return true;
+			}
+		}
+		else
+		{
+			if (maximum <= 0.001f)
+				return false;
+			if (minimum > 0.001f)
+			{
+				kept = overlap;
+				return true;
+			}
+		}
+
+		std::vector<DirectFootprintPoint> discarded;
+		SplitDirectFootprintByHalfPlane(overlap, lineA, lineB, lineC, kept, discarded);
+		return kept.size() >= 3;
+	}
+
+	void GetDirectFootprintBounds(const std::vector<DirectFootprintPoint> &footprint,
+		float &minX, float &minZ, float &maxX, float &maxZ)
+	{
+		minX = minZ = FLT_MAX;
+		maxX = maxZ = -FLT_MAX;
+		for (size_t i = 0; i < footprint.size(); i++)
+		{
+			if (footprint[i].x < minX) minX = footprint[i].x;
+			if (footprint[i].x > maxX) maxX = footprint[i].x;
+			if (footprint[i].z < minZ) minZ = footprint[i].z;
+			if (footprint[i].z > maxZ) maxZ = footprint[i].z;
+		}
+	}
+
+	bool AppendDirectUnionFragment(const DirectPolygon &source,
+		const std::vector<DirectFootprintPoint> &footprint, std::vector<float> &vertices,
+		std::unordered_map<DirectVertexKey, int, DirectVertexHash> &vertexLookup,
+		float vertexTolerance, std::vector<DirectPolygon> &output)
+	{
+		if (footprint.size() < 3)
+			return true;
+		std::vector<int> boundary;
+		boundary.reserve(footprint.size());
+		if (vertexTolerance < 0.001f)
+			vertexTolerance = 0.0625f;
+
+		for (size_t i = 0; i < footprint.size(); i++)
+		{
+			const float point[3] = {
+				footprint[i].x,
+				DirectPolygonHeightAt(source, footprint[i].x, footprint[i].z),
+				footprint[i].z
+			};
+			const DirectVertexKey key = {
+				static_cast<int>(floorf(point[0] / vertexTolerance + 0.5f)),
+				static_cast<int>(floorf(point[1] / vertexTolerance + 0.5f)),
+				static_cast<int>(floorf(point[2] / vertexTolerance + 0.5f))
+			};
+			std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
+				vertexLookup.find(key);
+			if (found != vertexLookup.end())
+				boundary.push_back(found->second);
+			else
+			{
+				const int index = static_cast<int>(vertices.size() / 3);
+				vertexLookup.insert(std::make_pair(key, index));
+				vertices.insert(vertices.end(), point, point + 3);
+				boundary.push_back(index);
+			}
+		}
+
+		RemoveCollinearDirectVertices(boundary, vertices);
+		if (boundary.size() < 3)
+			return true;
+		if (output.size() >= 65534)
+			return false;
+		return AppendConformingPolygonPieces(source, boundary, vertices, output);
+	}
+
+	// Boolean upper-surface union of func_button tops with worldspawn floors.
+	// Each source polygon is partitioned by the opposing polygon footprint and
+	// by the plane-equality line. Only the higher surface survives in overlap;
+	// all exposed polygon remainder is preserved. Both sides use the same
+	// analytic intersection, so their resulting cut edges coincide.
+	bool MergeButtonAndWorldspawnSurfaces(std::vector<DirectPolygon> &polygons,
+		std::vector<float> &vertices, const std::unordered_set<int> &buttonOwners,
+		std::unordered_map<DirectVertexKey, int, DirectVertexHash> &vertexLookup,
+		float vertexTolerance)
+	{
+		if (buttonOwners.empty() || polygons.empty())
+			return true;
+
+		const std::vector<DirectPolygon> original = polygons;
+		std::vector<std::vector<DirectFootprintPoint> > footprints(original.size());
+		std::vector<float> minX(original.size()), minZ(original.size());
+		std::vector<float> maxX(original.size()), maxZ(original.size());
+		std::vector<int> buttonPolygons, worldPolygons;
+		for (size_t poly = 0; poly < original.size(); poly++)
+		{
+			const bool isButton = buttonOwners.find(original[poly].ownerId) != buttonOwners.end();
+			if (isButton)
+				buttonPolygons.push_back(static_cast<int>(poly));
+			else if (original[poly].ownerId == 0)
+				worldPolygons.push_back(static_cast<int>(poly));
+			else
+				continue;
+
+			GetDirectPolygonFootprint(original[poly], vertices, footprints[poly]);
+			if (footprints[poly].size() < 3)
+				continue;
+			GetDirectFootprintBounds(footprints[poly], minX[poly], minZ[poly],
+				maxX[poly], maxZ[poly]);
+		}
+		if (buttonPolygons.empty() || worldPolygons.empty())
+			return true;
+
+		std::vector<DirectPolygon> result;
+		result.reserve(original.size() + 32);
+		for (size_t sourceIndex = 0; sourceIndex < original.size(); sourceIndex++)
+		{
+			const DirectPolygon &source = original[sourceIndex];
+			const bool sourceIsButton =
+				buttonOwners.find(source.ownerId) != buttonOwners.end();
+			const bool sourceIsWorld = source.ownerId == 0;
+			if ((!sourceIsButton && !sourceIsWorld) || footprints[sourceIndex].size() < 3)
+			{
+				result.push_back(source);
+				continue;
+			}
+
+			const std::vector<int> &opposing = sourceIsButton ? worldPolygons : buttonPolygons;
+			std::vector<std::vector<DirectFootprintPoint> > fragments(1);
+			fragments[0] = footprints[sourceIndex];
+			bool changed = false;
+
+			for (size_t otherIndex = 0; otherIndex < opposing.size() && !fragments.empty(); otherIndex++)
+			{
+				const int otherPolyIndex = opposing[otherIndex];
+				if (otherPolyIndex == static_cast<int>(sourceIndex) ||
+					footprints[otherPolyIndex].size() < 3 ||
+					maxX[sourceIndex] < minX[otherPolyIndex] ||
+					minX[sourceIndex] > maxX[otherPolyIndex] ||
+					maxZ[sourceIndex] < minZ[otherPolyIndex] ||
+					minZ[sourceIndex] > maxZ[otherPolyIndex])
+					continue;
+
+				const DirectPolygon &other = original[otherPolyIndex];
+				std::vector<std::vector<DirectFootprintPoint> > nextFragments;
+				for (size_t fragmentIndex = 0; fragmentIndex < fragments.size(); fragmentIndex++)
+				{
+					std::vector<std::vector<DirectFootprintPoint> > outside;
+					std::vector<DirectFootprintPoint> overlap, kept;
+					PartitionDirectFootprintByPolygon(fragments[fragmentIndex],
+						footprints[otherPolyIndex], outside, overlap);
+					if (overlap.size() < 3)
+					{
+						nextFragments.push_back(fragments[fragmentIndex]);
+						continue;
+					}
+
+					const float overlapArea = fabsf(DirectFootprintSignedArea(overlap));
+					const bool hasKept = ClipDirectFootprintToUpperSurface(overlap,
+						source, other, sourceIsButton, kept);
+					const float keptArea = hasKept ?
+						fabsf(DirectFootprintSignedArea(kept)) : 0.0f;
+					if (hasKept && keptArea >= overlapArea - 0.001f)
+					{
+						// This source is already the upper surface over the complete
+						// overlap; do not introduce an unnecessary polygon seam.
+						nextFragments.push_back(fragments[fragmentIndex]);
+						continue;
+					}
+
+					changed = true;
+					for (size_t outsideIndex = 0; outsideIndex < outside.size(); outsideIndex++)
+						nextFragments.push_back(outside[outsideIndex]);
+					if (hasKept)
+						nextFragments.push_back(kept);
+					if (nextFragments.size() > 8192)
+						return false;
+				}
+				fragments.swap(nextFragments);
+			}
+
+			if (!changed)
+			{
+				result.push_back(source);
+				continue;
+			}
+
+			for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+			{
+				if (!AppendDirectUnionFragment(source, fragments[fragment], vertices,
+					vertexLookup, vertexTolerance, result))
+					return false;
+			}
+			if (result.size() > 65534)
+				return false;
+		}
+
+		if (result.empty())
+			return false;
+		polygons.swap(result);
 		return true;
 	}
 
@@ -2438,6 +2849,12 @@ namespace
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
 				if (obstacle.ownerId == triangleOwner)
 					continue;
+				const bool buttonObstacle =
+					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
+				if (buttonObstacle &&
+					(a[1] > obstacle.maxZ + 0.5f || b[1] > obstacle.maxZ + 0.5f ||
+						c[1] > obstacle.maxZ + 0.5f))
+					continue; // A crossing ramp must be cut at its actual intersection, not by its triangle centroid.
 				const bool liesOnObstacleTop =
 					fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
 					fabsf(b[1] - obstacle.maxZ) <= 0.5f &&
@@ -2467,6 +2884,7 @@ namespace
 						&polygon[0], &polygon[corner * 3], &polygon[(corner + 1) * 3]
 					};
 					DirectTriangle output;
+					output.ownerId = triangleOwner;
 					const float edgeA[3] = {
 						points[1][0] - points[0][0],
 						points[1][1] - points[0][1],
@@ -2548,6 +2966,7 @@ namespace
 				continue;
 
 			DirectPolygon polygon;
+			polygon.ownerId = triangle.ownerId;
 			polygon.verts.assign(triangle.v, triangle.v + 3);
 			for (int axis = 0; axis < 3; axis++)
 				polygon.normal[axis] = cross[axis] / length;
@@ -2616,6 +3035,8 @@ namespace
 
 						const DirectPolygon &left = polygons[poly];
 						const DirectPolygon &right = polygons[otherRef.poly];
+						if (left.ownerId != right.ownerId)
+							continue;
 						const float normalDot = left.normal[0] * right.normal[0] +
 							left.normal[1] * right.normal[1] + left.normal[2] * right.normal[2];
 						if (normalDot < 0.99999f ||
@@ -2637,6 +3058,7 @@ namespace
 							continue;
 
 						DirectPolygon combined;
+						combined.ownerId = left.ownerId;
 						combined.verts.swap(boundary);
 						memcpy(combined.normal, left.normal, sizeof(combined.normal));
 						combined.planeD = left.planeD;
@@ -2663,6 +3085,10 @@ namespace
 
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
+
+		if (!MergeButtonAndWorldspawnSurfaces(polygons, vertices, geometry.buttonOwners,
+			vertexLookup, settings.bspVertexTolerance))
+			return Fail(error, errorSize, "direct generator: func_button/worldspawn surface union exceeded polygon limits or produced invalid geometry");
 
 		// Insert the endpoints of shorter shared edges into longer neighbours.
 		// When this pushes a polygon past Detour's six-vertex limit, cut it
@@ -2958,7 +3384,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 40;
+		const unsigned int version = 41;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2991,7 +3417,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 40 &&
+			magic == 0x4D4E5753 && version == 41 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 

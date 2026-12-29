@@ -71,6 +71,17 @@ struct Map
 		entityFace = false;
 	}
 
+	void RampX(float x0, float y0, float x1, float y1, float z0, float z1)
+	{
+		const float q[4][3] = {
+			{ x0, y0, z0 }, { x1, y0, z1 },
+			{ x1, y1, z1 }, { x0, y1, z0 }
+		};
+		const float slope = (z1 - z0) / (x1 - x0);
+		const float normalLength = sqrtf(slope * slope + 1.0f);
+		Face(q, -slope / normalLength, 0.0f, 1.0f / normalLength);
+	}
+
 	void BrushBox(float x0, float y0, float z0, float x1, float y1, float z1)
 	{
 		entityFace = true;
@@ -529,6 +540,41 @@ int main()
 			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
 			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
 	}
+
+	{ // func_button and a crossing worldspawn ramp become one upper walkable surface
+		Map m;
+		m.RampX(-256, -128, 256, 128, 48, 96);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonSide = { -32, 0, 100 };
+		const Point rampSide = { 32, 0, 100 };
+		const Point buriedRamp = { -32, 0, 66 };
+		const bool buttonSelected = built && mesh.VisitPolygonAtPoint(buttonSide, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
+		const bool rampSelected = built && mesh.VisitPolygonAtPoint(rampSide, info, 0) &&
+			fabsf(info.surfacePosition.z - 75.0f) < 0.1f;
+		Check(buttonSelected && rampSelected,
+			"direct BSP: button/ramp boolean union keeps the upper surface on either side of their intersection");
+
+		Check(built && !mesh.VisitPolygonAtPoint(buriedRamp, info, 0),
+			"direct BSP: lower ramp fragment is discarded beneath the button top");
+
+		const Point rampStart = { -160, 0, 57 };
+		const Point rampEnd = { 160, 0, 87 };
+		const int pathCount = Path(m, rampStart, rampEnd, p, partial, &settings);
+		Check(pathCount >= 2 && !partial,
+			"direct BSP: ramp path crosses the shared button/ramp intersection without a separate link");
+	}
+
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
 		platform.brushEntityClass = "func_plat";
