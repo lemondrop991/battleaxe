@@ -11,6 +11,11 @@ static char s_debugName[] = "npc_navmesh_debug";
 static char s_debugValue[] = "0";
 static cvar_t s_debugCvar = { s_debugName, s_debugValue, FCVAR_ARCHIVE };
 
+// Scales the amount of nearby navmesh geometry drawn by npc_navmesh_debug.
+static char s_debugDensityName[] = "npc_navmesh_debug_density";
+static char s_debugDensityValue[] = "1";
+static cvar_t s_debugDensityCvar = { s_debugDensityName, s_debugDensityValue, FCVAR_ARCHIVE };
+
 // Extra horizontal clearance from vertical walls, in GoldSrc units.
 // Decimal values are supported; open ledge edges are not eroded.
 static char s_standClearanceName[] = "npc_navmesh_stand_clearance";
@@ -174,8 +179,9 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d\n",
-		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d, debug_density %d/3\n",
+		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0,
+		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugDensityName), 1, 3));
 	if (s.generatorMode == 2)
 	{
 		ALERT(at_console, "[NavMesh] direct BSP: solid brush entities add walkable faces and clip floors through their occupied volumes; trigger-only breakables remain obstacles; damageable breakables are ignored. No hull filtering.\n");
@@ -298,6 +304,8 @@ void NavMeshReset(void)
 		CVAR_REGISTER(&s_cvar);
 	if (CVAR_GET_POINTER(s_debugName) == null)
 		CVAR_REGISTER(&s_debugCvar);
+	if (CVAR_GET_POINTER(s_debugDensityName) == null)
+		CVAR_REGISTER(&s_debugDensityCvar);
 	// Recast-only stand/crouch clearance cvars are archived and not registered.
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
@@ -687,7 +695,8 @@ void NavMeshFrame(void)
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
-		s_debugBeamsRemaining = NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE;
+		const int debugDensity = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugDensityName), 1, 3);
+		s_debugBeamsRemaining = NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE * debugDensity;
 
 		// Match ZBot bot_nav_edit: trace to the world hit, then find the nav
 		// polygon immediately beneath it. If none overlaps that point, find the
@@ -726,8 +735,9 @@ void NavMeshFrame(void)
 		};
 		DrawAimCross(cursorPoint, onNavMesh);
 		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f,
-			NAVMESH_DEBUG_MAX_CROUCH_POLYGONS, DrawCrouchOverlayPolygon);
-		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+			NAVMESH_DEBUG_MAX_CROUCH_POLYGONS * debugDensity, DrawCrouchOverlayPolygon);
+		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f,
+			NAVMESH_DEBUG_MAX_EDGES * debugDensity, DrawEdge);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
