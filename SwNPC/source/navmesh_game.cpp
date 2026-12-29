@@ -4,7 +4,7 @@
 swnav::NavMesh g_navMesh;
 
 static char s_cvarName[] = "npc_navmesh";
-static char s_cvarValue[] = "1";
+static char s_cvarValue[] = "2";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
 static char s_debugName[] = "npc_navmesh_debug";
@@ -47,6 +47,13 @@ NAVMESH_CVAR("npc_navmesh_detail_sample_max_error", "4", s_detailSampleMaxError)
 NAVMESH_CVAR("npc_navmesh_gap_fill_max_distance", "56", s_gapFillMaxDistance);
 NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCells);
 
+// Direct BSP generator tuning. Distances are GoldSrc world units.
+NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
+NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
+NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
+NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
+
 #undef NAVMESH_CVAR
 
 static char s_generateCommand[] = "npc_navmesh_generate";
@@ -54,18 +61,20 @@ static char s_settingsCommand[] = "npc_navmesh_settings";
 static char s_fastPresetCommand[] = "npc_navmesh_preset_fast";
 static char s_balancedPresetCommand[] = "npc_navmesh_preset_balanced";
 static char s_highPresetCommand[] = "npc_navmesh_preset_high";
+static char s_bspPrecisePresetCommand[] = "npc_navmesh_bsp_preset_precise";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
 static void PrintNavMeshSettings(void);
 static void ApplyFastNavMeshPreset(void);
 static void ApplyBalancedNavMeshPreset(void);
 static void ApplyHighNavMeshPreset(void);
+static void ApplyBspPrecisePreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
-static const int NAVMESH_DEBUG_MAX_EDGES = 24;
+static const int NAVMESH_DEBUG_MAX_EDGES = 96;
 static const int NAVMESH_TE_TEXTMESSAGE = 29;
 static int s_lastDebugPolygon = -2;
 static float s_nextDebugInfoTime = 0.0f;
@@ -119,6 +128,11 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.detailSampleMaxError = ClampNavMeshFloat(CVAR_GET_FLOAT(s_detailSampleMaxErrorName), 0.1f, 32.0f);
 	settings.gapFillMaxDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_gapFillMaxDistanceName), 0.0f, 128.0f);
 	settings.gapFillMaxSearchCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_gapFillMaxSearchCellsName), 1, 128);
+	settings.bspVertexTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspVertexToleranceName), 0.005f, 1.0f);
+	settings.bspEdgeTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspEdgeToleranceName), 0.03125f, 1.0f);
+	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
+	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
+	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
 	return settings;
 }
 
@@ -139,9 +153,17 @@ static void PrintNavMeshSettings(void)
 	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=Recast, 2=direct BSP floors), debug %d\n",
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	if (s.generatorMode == 2)
-		ALERT(at_console, "[NavMesh] direct BSP: original BSP face triangulation, collinear boundary reduction, convex polygons (max 6 verts), 17-unit step links; Recast raster/region/gap/overhang and stand/crouch clearance settings are ignored; GoldSrc hull traces validate.\n");
-	ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
-		s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
+	{
+		ALERT(at_console, "[NavMesh] direct BSP: trigger-only breakable footprints are clipped from floor faces; paths wrap around their expanded solid area. GoldSrc hull traces validate.\n");
+		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
+			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
+		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
+			s.bspMergePasses, s.bspMaxPolygonVertices);
+	}
+	else
+	{
+		ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
+			s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
 	ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
 		s.filterLedgeEdges);
 	ALERT(at_console, "[NavMesh] edge_support_overhang %.1f units (0=disabled)\n",
@@ -152,8 +174,9 @@ static void PrintNavMeshSettings(void)
 		s.regionMinArea, s.regionMergeArea, s.contourMaxError, s.contourMaxEdgeLength);
 	ALERT(at_console, "[NavMesh] detail_sample_distance %.1f (0=auto), detail_sample_max_error %.2f\n",
 		s.detailSampleDistance, s.detailSampleMaxError);
-	ALERT(at_console, "[NavMesh] gap_fill_max_distance %.1f, gap_fill_max_search_cells %d\n",
-		s.gapFillMaxDistance, s.gapFillMaxSearchCells);
+		ALERT(at_console, "[NavMesh] gap_fill_max_distance %.1f, gap_fill_max_search_cells %d\n",
+			s.gapFillMaxDistance, s.gapFillMaxSearchCells);
+	}
 }
 
 static void SetNavMeshPresetValue(const char *name, float value)
@@ -215,6 +238,17 @@ static void ApplyHighNavMeshPreset(void)
 	ALERT(at_console, "[NavMesh] High-quality preset applied. This costs more CPU/memory. Run npc_navmesh_generate to rebuild.\n");
 }
 
+
+static void ApplyBspPrecisePreset(void)
+{
+	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.03125f);
+	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
+	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
+	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
+	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
+	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
+}
+
 void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
@@ -228,28 +262,20 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
 
-	if (CVAR_GET_POINTER(s_cellSizeName) == null) CVAR_REGISTER(&s_cellSizeCvar);
-	if (CVAR_GET_POINTER(s_cellHeightName) == null) CVAR_REGISTER(&s_cellHeightCvar);
-	if (CVAR_GET_POINTER(s_maxGridCellsName) == null) CVAR_REGISTER(&s_maxGridCellsCvar);
-	if (CVAR_GET_POINTER(s_filterLedgeEdgesName) == null) CVAR_REGISTER(&s_filterLedgeEdgesCvar);
-	if (CVAR_GET_POINTER(s_edgeSupportOverhangName) == null) CVAR_REGISTER(&s_edgeSupportOverhangCvar);
-	if (CVAR_GET_POINTER(s_maxSlopeName) == null) CVAR_REGISTER(&s_maxSlopeCvar);
-	if (CVAR_GET_POINTER(s_regionMinAreaName) == null) CVAR_REGISTER(&s_regionMinAreaCvar);
-	if (CVAR_GET_POINTER(s_regionMergeAreaName) == null) CVAR_REGISTER(&s_regionMergeAreaCvar);
-	if (CVAR_GET_POINTER(s_contourMaxErrorName) == null) CVAR_REGISTER(&s_contourMaxErrorCvar);
-	if (CVAR_GET_POINTER(s_contourMaxEdgeLengthName) == null) CVAR_REGISTER(&s_contourMaxEdgeLengthCvar);
-	if (CVAR_GET_POINTER(s_detailSampleDistanceName) == null) CVAR_REGISTER(&s_detailSampleDistanceCvar);
-	if (CVAR_GET_POINTER(s_detailSampleMaxErrorName) == null) CVAR_REGISTER(&s_detailSampleMaxErrorCvar);
-	if (CVAR_GET_POINTER(s_gapFillMaxDistanceName) == null) CVAR_REGISTER(&s_gapFillMaxDistanceCvar);
-	if (CVAR_GET_POINTER(s_gapFillMaxSearchCellsName) == null) CVAR_REGISTER(&s_gapFillMaxSearchCellsCvar);
+	// Recast cvars remain in source for later reactivation, but are intentionally
+	// not registered in the console while NavMesh 2 is the active generator.
+	if (CVAR_GET_POINTER(s_bspVertexToleranceName) == null) CVAR_REGISTER(&s_bspVertexToleranceCvar);
+	if (CVAR_GET_POINTER(s_bspEdgeToleranceName) == null) CVAR_REGISTER(&s_bspEdgeToleranceCvar);
+	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
+	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
+	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
 
 	if (!s_commandsRegistered)
 	{
 		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
 		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
-		g_engfuncs.pfnAddServerCommand(s_fastPresetCommand, ApplyFastNavMeshPreset);
-		g_engfuncs.pfnAddServerCommand(s_balancedPresetCommand, ApplyBalancedNavMeshPreset);
-		g_engfuncs.pfnAddServerCommand(s_highPresetCommand, ApplyHighNavMeshPreset);
+		// Legacy Recast presets stay implemented but are not exposed as console commands.
+		g_engfuncs.pfnAddServerCommand(s_bspPrecisePresetCommand, ApplyBspPrecisePreset);
 		s_commandsRegistered = true;
 	}
 
@@ -458,8 +484,8 @@ static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
 	g_engfuncs.pfnMessageBegin(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, null, g_hostEntity);
 	g_engfuncs.pfnWriteByte(NAVMESH_TE_TEXTMESSAGE);
 	g_engfuncs.pfnWriteByte(3); // Dedicated debug channel.
-	g_engfuncs.pfnWriteShort(164); // X = 0.02.
-	g_engfuncs.pfnWriteShort(410); // Y = 0.05.
+	g_engfuncs.pfnWriteShort(820); // X = 0.10.
+	g_engfuncs.pfnWriteShort(820); // Y = 0.10.
 	g_engfuncs.pfnWriteByte(0); // Fade in/out.
 	g_engfuncs.pfnWriteByte(onPolygon ? 170 : 255);
 	g_engfuncs.pfnWriteByte(onPolygon ? 255 : 110);
@@ -566,7 +592,7 @@ void NavMeshFrame(void)
 		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 
-		g_navMesh.VisitEdgesNear(centre, 240.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+		g_navMesh.VisitEdgesNear(centre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		swnav::PolygonDebugInfo polygonInfo;
 		const bool onNavMesh = g_navMesh.VisitPolygonAtPoint(
 			centre, polygonInfo, DrawSelectedPolygonEdge);

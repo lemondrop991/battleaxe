@@ -49,10 +49,17 @@ namespace
 	struct TexInfo { float vecs[2][4]; int mipTex, flags; };
 	struct Model { float mins[3], maxs[3], origin[3]; int headNode[4]; int visLeafs, firstFace, numFaces; };
 
+	struct DirectObstacle
+	{
+		std::vector<float> footprint; // GoldSrc XY pairs, counter-clockwise.
+		float minZ, maxZ;
+	};
+
 	struct Geometry
 	{
 		std::vector<float> verts; // Recast coordinates (Y up)
 		std::vector<int> tris;
+		std::vector<DirectObstacle> directObstacles;
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -226,6 +233,120 @@ namespace
 		}
 	}
 
+
+	struct ObstaclePoint
+	{
+		float x, y;
+	};
+
+	float ObstacleCross(const ObstaclePoint &a, const ObstaclePoint &b, const ObstaclePoint &c)
+	{
+		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+	}
+
+	// Trigger-only breakables are blockers, not walkable BSP surfaces. Build a
+	// convex XY footprint from every transformed brush vertex; the direct
+	// generator clips floor triangles against this solid volume later.
+	void AddBreakableObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
+		const float *offset, const float *angles, Geometry &out)
+	{
+		int numModels, numFaces, numVerts, numEdges, numSurfEdges;
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
+		const Face *faces = LumpData<Face>(bsp, header, LUMP_FACES, numFaces);
+		const float *verts = reinterpret_cast<const float *>(bsp + header.lumps[LUMP_VERTEXES].offset);
+		numVerts = header.lumps[LUMP_VERTEXES].length / 12;
+		const Edge *edges = LumpData<Edge>(bsp, header, LUMP_EDGES, numEdges);
+		const int *surfEdges = LumpData<int>(bsp, header, LUMP_SURFEDGES, numSurfEdges);
+		if (modelIndex < 0 || modelIndex >= numModels)
+			return;
+
+		const Model &model = models[modelIndex];
+		std::vector<ObstaclePoint> points;
+		float minZ = FLT_MAX, maxZ = -FLT_MAX;
+		for (int f = model.firstFace; f < model.firstFace + model.numFaces; f++)
+		{
+			if (f < 0 || f >= numFaces)
+				continue;
+			const Face &face = faces[f];
+			for (int e = 0; e < face.numEdges; e++)
+			{
+				const int surf = face.firstEdge + e;
+				if (surf < 0 || surf >= numSurfEdges)
+					break;
+				const int edge = surfEdges[surf] >= 0 ? surfEdges[surf] : -surfEdges[surf];
+				if (edge < 0 || edge >= numEdges)
+					break;
+				const int vertex = edges[edge].v[surfEdges[surf] >= 0 ? 0 : 1];
+				if (vertex < 0 || vertex >= numVerts)
+					break;
+
+				const float local[3] = { verts[vertex * 3], verts[vertex * 3 + 1], verts[vertex * 3 + 2] };
+				float transformed[3];
+				if (angles)
+					RotateGoldVector(local, angles, transformed);
+				else
+					memcpy(transformed, local, sizeof(transformed));
+				const float x = transformed[0] + offset[0];
+				const float y = transformed[1] + offset[1];
+				const float z = transformed[2] + offset[2];
+				ObstaclePoint point = { x, y };
+				points.push_back(point);
+				if (z < minZ) minZ = z;
+				if (z > maxZ) maxZ = z;
+			}
+		}
+
+		if (points.size() < 4 || maxZ - minZ < 1.0f)
+			return;
+
+		std::sort(points.begin(), points.end(), [](const ObstaclePoint &a, const ObstaclePoint &b)
+		{
+			return a.x < b.x || (a.x == b.x && a.y < b.y);
+		});
+		std::vector<ObstaclePoint> unique;
+		unique.reserve(points.size());
+		for (size_t i = 0; i < points.size(); i++)
+		{
+			if (unique.empty() || fabsf(points[i].x - unique.back().x) > 0.001f ||
+				fabsf(points[i].y - unique.back().y) > 0.001f)
+				unique.push_back(points[i]);
+		}
+		if (unique.size() < 3)
+			return;
+
+		std::vector<ObstaclePoint> hull;
+		for (size_t i = 0; i < unique.size(); i++)
+		{
+			while (hull.size() >= 2 &&
+				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], unique[i]) <= 0.001f)
+				hull.pop_back();
+			hull.push_back(unique[i]);
+		}
+		const size_t lowerSize = hull.size();
+		for (size_t i = unique.size() - 1; i > 0; i--)
+		{
+			const ObstaclePoint &point = unique[i - 1];
+			while (hull.size() > lowerSize &&
+				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], point) <= 0.001f)
+				hull.pop_back();
+			hull.push_back(point);
+		}
+		if (hull.size() > 1)
+			hull.pop_back();
+		if (hull.size() < 3)
+			return;
+
+		DirectObstacle obstacle;
+		obstacle.minZ = minZ;
+		obstacle.maxZ = maxZ;
+		for (size_t i = 0; i < hull.size(); i++)
+		{
+			obstacle.footprint.push_back(hull[i].x);
+			obstacle.footprint.push_back(hull[i].y);
+		}
+		out.directObstacles.push_back(obstacle);
+	}
+
 	bool NextQuoted(const char *&p, const char *end, std::string &out)
 	{
 		while (p < end && *p != '"' && *p != '}')
@@ -299,7 +420,12 @@ namespace
 				(className == "func_wall" || className == "func_wall_toggle" ||
 					className == "func_button" || triggerOnlyBreakable);
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
-				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
+			{
+				if (directGeometry && triggerOnlyBreakable)
+					AddBreakableObstacle(bsp, header, atoi(model.c_str() + 1), origin, angles, out);
+				else
+					AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
+			}
 		}
 	}
 
@@ -866,11 +992,13 @@ namespace
 			settings.cellHeight, settings.maxSlope, settings.edgeSupportOverhang,
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
-			settings.gapFillMaxDistance
+			settings.gapFillMaxDistance, settings.bspVertexTolerance,
+			settings.bspEdgeTolerance, settings.bspObstaclePadding
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
-			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells
+			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells,
+			settings.bspMergePasses, settings.bspMaxPolygonVertices
 		};
 		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
 		for (size_t i = 0; i < sizeof(floats); i++)
@@ -1138,11 +1266,11 @@ namespace
 	}
 
 	void AddDirectSplitPoint(std::vector<DirectSplitPoint> &points, float parameter,
-		const float *position)
+		const float *position, float tolerance)
 	{
 		for (size_t i = 0; i < points.size(); i++)
 		{
-			if (fabsf(points[i].t - parameter) <= 0.0625f)
+			if (fabsf(points[i].t - parameter) <= tolerance)
 				return;
 		}
 		DirectSplitPoint point;
@@ -1394,8 +1522,11 @@ namespace
 	// the polygon is cut across an interior diagonal only if the resulting
 	// boundary would exceed Detour's six-vertex polygon limit.
 	bool ConformDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices)
+		std::vector<float> &vertices, float edgeTolerance)
 	{
+		if (edgeTolerance < 0.03125f) edgeTolerance = 0.03125f;
+		if (edgeTolerance > 1.0f) edgeTolerance = 1.0f;
+		const int offsetSearch = static_cast<int>(ceilf(edgeTolerance * 8.0f));
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
 
@@ -1410,7 +1541,7 @@ namespace
 				const DirectLineKey key = MakeDirectLineKey(a, b, forward, dirX, dirZ);
 				const float t0 = DirectLineParameter(a, dirX, dirZ);
 				const float t1 = DirectLineParameter(b, dirX, dirZ);
-				if (fabsf(t1 - t0) <= 0.125f)
+				if (fabsf(t1 - t0) <= edgeTolerance)
 					continue;
 
 				DirectLineGroup &group = groups[key];
@@ -1442,7 +1573,7 @@ namespace
 			{
 				const DirectLineRef &left = group.edges[i];
 
-				for (int offsetDelta = -1; offsetDelta <= 1; offsetDelta++)
+				for (int offsetDelta = -offsetSearch; offsetDelta <= offsetSearch; offsetDelta++)
 				{
 					DirectLineKey otherKey = groupKey;
 					otherKey.offset += offsetDelta;
@@ -1477,7 +1608,7 @@ namespace
 						const float rightHigh = fmaxf(right.t0, right.t1);
 						const float overlapLow = fmaxf(leftLow, rightLow);
 						const float overlapHigh = fminf(leftHigh, rightHigh);
-						if (overlapHigh - overlapLow <= 0.125f)
+						if (overlapHigh - overlapLow <= edgeTolerance)
 							continue;
 
 						const float *leftA = &vertices[polygons[leftEdge.poly].verts[leftEdge.edge] * 3];
@@ -1490,10 +1621,10 @@ namespace
 						const float leftOffsetB = DirectLineOffset(leftB, group.dirX, group.dirZ);
 						const float rightOffsetA = DirectLineOffset(rightA, group.dirX, group.dirZ);
 						const float rightOffsetB = DirectLineOffset(rightB, group.dirX, group.dirZ);
-						if (fabsf(leftOffsetA - leftOffsetB) > 0.125f ||
-							fabsf(rightOffsetA - rightOffsetB) > 0.125f ||
+						if (fabsf(leftOffsetA - leftOffsetB) > edgeTolerance ||
+							fabsf(rightOffsetA - rightOffsetB) > edgeTolerance ||
 							fabsf((leftOffsetA + leftOffsetB) -
-								(rightOffsetA + rightOffsetB)) > 0.25f)
+								(rightOffsetA + rightOffsetB)) > edgeTolerance * 2.0f)
 							continue;
 
 						float leftLowPoint[3], leftHighPoint[3];
@@ -1514,12 +1645,12 @@ namespace
 						for (int endpoint = 0; endpoint < 2; endpoint++)
 						{
 							const float t = rightParameters[endpoint];
-							if (t <= leftLow + 0.0625f || t >= leftHigh - 0.0625f)
+							if (t <= leftLow + edgeTolerance * 0.5f || t >= leftHigh - edgeTolerance * 0.5f)
 								continue;
 							float localPoint[3];
 							DirectEdgePointAt(leftEdge, t, polygons, vertices, localPoint);
 							if (fabsf(localPoint[1] - rightPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
-								AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge], t, rightPositions[endpoint]);
+								AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge], t, rightPositions[endpoint], edgeTolerance * 0.5f);
 						}
 
 						const float leftParameters[2] = { leftEdge.t0, leftEdge.t1 };
@@ -1527,12 +1658,12 @@ namespace
 						for (int endpoint = 0; endpoint < 2; endpoint++)
 						{
 							const float t = leftParameters[endpoint];
-							if (t <= rightLow + 0.0625f || t >= rightHigh - 0.0625f)
+							if (t <= rightLow + edgeTolerance * 0.5f || t >= rightHigh - edgeTolerance * 0.5f)
 								continue;
 							float localPoint[3];
 							DirectEdgePointAt(right, t, polygons, vertices, localPoint);
 							if (fabsf(localPoint[1] - leftPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
-								AddDirectSplitPoint(splits[right.poly][right.edge], t, leftPositions[endpoint]);
+								AddDirectSplitPoint(splits[right.poly][right.edge], t, leftPositions[endpoint], edgeTolerance * 0.5f);
 						}
 					}
 				}
@@ -1571,7 +1702,7 @@ namespace
 				for (size_t split = 0; split < edgeSplits.size(); split++)
 				{
 					const DirectSplitPoint &point = edgeSplits[split];
-					if (fabsf(point.t - t0) <= 0.0625f || fabsf(point.t - t1) <= 0.0625f)
+					if (fabsf(point.t - t0) <= edgeTolerance * 0.5f || fabsf(point.t - t1) <= edgeTolerance * 0.5f)
 						continue;
 					const float fraction = (point.t - t0) / (t1 - t0);
 					if (fraction <= 0.0f || fraction >= 1.0f)
@@ -1608,7 +1739,133 @@ namespace
 		return true;
 	}
 
-	bool BuildDirectNavData(const Geometry &geometry, float maxSlope,
+
+	float DirectClipAreaXZ(const std::vector<float> &polygon)
+	{
+		double area = 0.0;
+		const size_t count = polygon.size() / 3;
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t next = (i + 1) % count;
+			area += static_cast<double>(polygon[i * 3]) * polygon[next * 3 + 2] -
+				static_cast<double>(polygon[next * 3]) * polygon[i * 3 + 2];
+		}
+		return static_cast<float>(fabs(area) * 0.5);
+	}
+
+	void AppendClipPoint(std::vector<float> &polygon, const float *point)
+	{
+		if (polygon.size() >= 3)
+		{
+			const size_t last = polygon.size() - 3;
+			const float dx = polygon[last] - point[0];
+			const float dy = polygon[last + 1] - point[1];
+			const float dz = polygon[last + 2] - point[2];
+			if (dx * dx + dy * dy + dz * dz <= 0.0000001f)
+				return;
+		}
+		polygon.insert(polygon.end(), point, point + 3);
+	}
+
+	void ClipDirectPolygonHalfPlane(const std::vector<float> &source,
+		float ax, float ay, float bx, float by, float orientation,
+		float padding, bool keepInside, std::vector<float> &output)
+	{
+		output.clear();
+		const size_t count = source.size() / 3;
+		if (count < 3)
+			return;
+		const float edgeX = bx - ax, edgeY = by - ay;
+		const float edgeLength = sqrtf(edgeX * edgeX + edgeY * edgeY);
+		if (edgeLength <= 0.0001f)
+		{
+			output = source;
+			return;
+		}
+		auto distance = [&](const float *point)
+		{
+			return orientation * (edgeX * (point[2] - ay) - edgeY * (point[0] - ax)) +
+				padding * edgeLength;
+		};
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t previous = (i + count - 1) % count;
+			const float *a = &source[previous * 3];
+			const float *b = &source[i * 3];
+			const float da = distance(a), db = distance(b);
+			const bool aInside = keepInside ? da >= -0.0001f : da <= 0.0001f;
+			const bool bInside = keepInside ? db >= -0.0001f : db <= 0.0001f;
+			if (aInside != bInside)
+			{
+				const float denominator = da - db;
+				if (fabsf(denominator) > 0.000001f)
+				{
+					const float t = da / denominator;
+					float intersection[3];
+					for (int axis = 0; axis < 3; axis++)
+						intersection[axis] = a[axis] + (b[axis] - a[axis]) * t;
+					AppendClipPoint(output, intersection);
+				}
+			}
+			if (bInside)
+				AppendClipPoint(output, b);
+		}
+		if (output.size() >= 9)
+		{
+			const size_t last = output.size() - 3;
+			const float dx = output[0] - output[last];
+			const float dy = output[1] - output[last + 1];
+			const float dz = output[2] - output[last + 2];
+			if (dx * dx + dy * dy + dz * dz <= 0.0000001f)
+				output.resize(last);
+		}
+		if (output.size() < 9 || DirectClipAreaXZ(output) <= 0.001f)
+			output.clear();
+	}
+
+	// Subtract one convex brush footprint from one convex floor fragment. The
+	// outside fragments are retained in disjoint strips; the final inside
+	// fragment is discarded, leaving a true hole that paths must go around.
+	void SubtractDirectObstacle(const std::vector<float> &source,
+		const DirectObstacle &obstacle, float padding,
+		std::vector<std::vector<float> > &outsideFragments)
+	{
+		std::vector<float> inside = source;
+		double signedArea = 0.0;
+		const size_t count = obstacle.footprint.size() / 2;
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t next = (i + 1) % count;
+			signedArea += static_cast<double>(obstacle.footprint[i * 2]) *
+				obstacle.footprint[next * 2 + 1] -
+				static_cast<double>(obstacle.footprint[next * 2]) *
+				obstacle.footprint[i * 2 + 1];
+		}
+		if (count < 3 || fabs(signedArea) <= 0.001)
+		{
+			outsideFragments.push_back(source);
+			return;
+		}
+		const float orientation = signedArea > 0.0 ? 1.0f : -1.0f;
+		for (size_t edge = 0; edge < count && !inside.empty(); edge++)
+		{
+			const size_t next = (edge + 1) % count;
+			const float ax = obstacle.footprint[edge * 2];
+			const float ay = obstacle.footprint[edge * 2 + 1];
+			const float bx = obstacle.footprint[next * 2];
+			const float by = obstacle.footprint[next * 2 + 1];
+			std::vector<float> inPart, outPart;
+			ClipDirectPolygonHalfPlane(inside, ax, ay, bx, by, orientation,
+				padding, true, inPart);
+			ClipDirectPolygonHalfPlane(inside, ax, ay, bx, by, orientation,
+				padding, false, outPart);
+			if (!outPart.empty())
+				outsideFragments.push_back(outPart);
+			inside.swap(inPart);
+		}
+	}
+
+	bool BuildDirectNavData(const Geometry &geometry, const swnav::BuildSettings &settings,
 		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
 	{
 		if (navDataOut) *navDataOut = 0;
@@ -1616,7 +1873,7 @@ namespace
 		if (!navDataOut || !navSizeOut || geometry.verts.empty() || geometry.tris.empty())
 			return Fail(error, errorSize, "direct generator: no BSP geometry");
 
-		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		const float slopeCosine = cosf(settings.maxSlope * 0.01745329251994329577f);
 		std::vector<float> vertices;
 		std::vector<DirectTriangle> triangles;
 		std::unordered_map<DirectVertexKey, int, DirectVertexHash> vertexLookup;
@@ -1647,36 +1904,73 @@ namespace
 				normal[1] * normal[1] + normal[2] * normal[2]);
 			if (normalLength <= 0.001f || normal[1] / normalLength < slopeCosine)
 				continue;
-
-			const float area = normalLength * 0.5f;
-			if (area < 0.0005f)
+			if (normalLength * 0.5f < 0.0005f)
 				continue;
 
-			DirectTriangle output;
-			output.area = area;
-			for (int corner = 0; corner < 3; corner++)
+			std::vector<std::vector<float> > fragments(1);
+			fragments[0].insert(fragments[0].end(), a, a + 3);
+			fragments[0].insert(fragments[0].end(), b, b + 3);
+			fragments[0].insert(fragments[0].end(), c, c + 3);
+
+			const float floorHeight = (a[1] + b[1] + c[1]) / 3.0f;
+			for (size_t obstacleIndex = 0;
+				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
+				obstacleIndex++)
 			{
-				const float *p = &geometry.verts[source[corner] * 3];
-				const DirectVertexKey key = {
-					QuantizeDirect(p[0]), QuantizeDirect(p[1]), QuantizeDirect(p[2])
-				};
-				std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
-					vertexLookup.find(key);
-				if (found != vertexLookup.end())
-					output.v[corner] = found->second;
-				else
+				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
+				if (floorHeight < obstacle.minZ - 0.5f ||
+					floorHeight > obstacle.maxZ + 0.5f)
+					continue;
+
+				std::vector<std::vector<float> > trimmed;
+				for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+					SubtractDirectObstacle(fragments[fragment], obstacle,
+						settings.bspObstaclePadding, trimmed);
+				fragments.swap(trimmed);
+			}
+
+			for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+			{
+				const std::vector<float> &polygon = fragments[fragment];
+				const size_t vertexTotal = polygon.size() / 3;
+				if (vertexTotal < 3)
+					continue;
+				for (size_t corner = 1; corner + 1 < vertexTotal; corner++)
 				{
-					const int index = static_cast<int>(vertices.size() / 3);
-					vertexLookup.insert(std::make_pair(key, index));
-					vertices.insert(vertices.end(), p, p + 3);
-					output.v[corner] = index;
+					const float *points[3] = {
+						&polygon[0], &polygon[corner * 3], &polygon[(corner + 1) * 3]
+					};
+					DirectTriangle output;
+					output.area = normalLength * 0.5f;
+					for (int vertex = 0; vertex < 3; vertex++)
+					{
+						const float *point = points[vertex];
+						const float tolerance = settings.bspVertexTolerance > 0.001f ?
+							settings.bspVertexTolerance : 0.0625f;
+						const DirectVertexKey key = {
+							static_cast<int>(floorf(point[0] / tolerance + 0.5f)),
+							static_cast<int>(floorf(point[1] / tolerance + 0.5f)),
+							static_cast<int>(floorf(point[2] / tolerance + 0.5f))
+						};
+						std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
+							vertexLookup.find(key);
+						if (found != vertexLookup.end())
+							output.v[vertex] = found->second;
+						else
+						{
+							const int index = static_cast<int>(vertices.size() / 3);
+							vertexLookup.insert(std::make_pair(key, index));
+							vertices.insert(vertices.end(), point, point + 3);
+							output.v[vertex] = index;
+						}
+					}
+					if (output.v[0] == output.v[1] || output.v[1] == output.v[2] ||
+						output.v[2] == output.v[0])
+						continue;
+					triangles.push_back(output);
 				}
 			}
-			if (output.v[0] == output.v[1] || output.v[1] == output.v[2] || output.v[2] == output.v[0])
-				continue;
-			triangles.push_back(output);
 		}
-
 		if (triangles.empty())
 			return Fail(error, errorSize, "direct generator: no upward-facing walkable BSP faces");
 
@@ -1719,7 +2013,7 @@ namespace
 			polygons.push_back(polygon);
 		}
 
-		for (int pass = 0; pass < 12; pass++)
+		for (int pass = 0; pass < settings.bspMergePasses; pass++)
 		{
 			std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> mergeEdges;
 			mergeEdges.reserve(polygons.size() * 2);
@@ -1795,7 +2089,7 @@ namespace
 						for (size_t step = 1; step + 1 < right.verts.size(); step++)
 							boundary.push_back(right.verts[(otherRef.edge + step + 1) % right.verts.size()]);
 						RemoveCollinearDirectVertices(boundary, vertices);
-						if (boundary.size() > 6 || !IsConvexDirectPolygon(boundary, vertices))
+						if (boundary.size() > settings.bspMaxPolygonVertices || !IsConvexDirectPolygon(boundary, vertices))
 							continue;
 
 						DirectPolygon combined;
@@ -1830,7 +2124,7 @@ namespace
 		// When this pushes a polygon past Detour's six-vertex limit, cut it
 		// across balanced interior diagonals so every shared edge has a matching
 		// segment and each resulting polygon remains convex.
-		if (!ConformDirectPolygonEdges(polygons, vertices))
+		if (!ConformDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance))
 			return Fail(error, errorSize, "direct generator: could not conform partial BSP edges into valid convex polygons");
 		if (polygons.size() > 60000)
 			return Fail(error, errorSize, "direct generator: conforming BSP edges exceeds Detour's single-tile polygon limit");
@@ -2238,7 +2532,7 @@ namespace swnav
 		{
 			unsigned char *navData = 0;
 			int navSize = 0;
-			if (!BuildDirectNavData(geometry, settings.maxSlope,
+			if (!BuildDirectNavData(geometry, settings,
 				&navData, &navSize, error, errorSize))
 				return false;
 

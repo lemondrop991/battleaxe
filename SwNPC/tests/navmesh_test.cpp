@@ -66,6 +66,24 @@ struct Map
 		entityFace = false;
 	}
 
+	void BrushBox(float x0, float y0, float z0, float x1, float y1, float z1)
+	{
+		entityFace = true;
+		const float top[4][3] = { { x0,y0,z1 }, { x1,y0,z1 }, { x1,y1,z1 }, { x0,y1,z1 } };
+		const float bottom[4][3] = { { x0,y0,z0 }, { x0,y1,z0 }, { x1,y1,z0 }, { x1,y0,z0 } };
+		const float left[4][3] = { { x0,y0,z0 }, { x0,y0,z1 }, { x0,y1,z1 }, { x0,y1,z0 } };
+		const float right[4][3] = { { x1,y0,z0 }, { x1,y1,z0 }, { x1,y1,z1 }, { x1,y0,z1 } };
+		const float front[4][3] = { { x0,y0,z0 }, { x1,y0,z0 }, { x1,y0,z1 }, { x0,y0,z1 } };
+		const float back[4][3] = { { x0,y1,z0 }, { x0,y1,z1 }, { x1,y1,z1 }, { x1,y1,z0 } };
+		Face(top, 0, 0, 1);
+		Face(bottom, 0, 0, -1);
+		Face(left, -1, 0, 0);
+		Face(right, 1, 0, 0);
+		Face(front, 0, -1, 0);
+		Face(back, 0, 1, 0);
+		entityFace = false;
+	}
+
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
@@ -277,6 +295,22 @@ int main()
 			"direct BSP: large coplanar floor simplifies to at most 128 polygons");
 	}
 
+	{ // direct BSP polygon vertex limit controls coplanar merge density
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		NavMesh fineMesh, mergedMesh;
+		swnav::BuildSettings fine, merged;
+		fine.generatorMode = merged.generatorMode = 2;
+		fine.bspMaxPolygonVertices = 3;
+		merged.bspMaxPolygonVertices = 6;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool fineBuilt = fineMesh.Build(bsp.data(), static_cast<int>(bsp.size()), fine, error, sizeof(error));
+		const bool mergedBuilt = mergedMesh.Build(bsp.data(), static_cast<int>(bsp.size()), merged, error, sizeof(error));
+		Check(fineBuilt && mergedBuilt && fineMesh.PolyCount() >= mergedMesh.PolyCount(),
+			"direct BSP: max polygon vertices tunes polygon simplification");
+	}
+
 	{ // direct BSP geometry: open floor is triangulated without Recast rasterization
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
@@ -320,19 +354,32 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: func_wall_toggle walkable brush faces are included");
 	}
-	{ // trigger-only breakables are treated as static world geometry
+	{ // trigger-only breakables become solid navmesh holes and paths wrap around them
 		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(-512, -256, 512, 256, 0);
 		m.brushEntityClass = "func_breakable";
 		m.brushEntitySpawnFlags = 1; // SF_BREAK_TRIGGER_ONLY.
-		m.EntityFloor(0, -256, 512, 256, 0);
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
+		settings.bspObstaclePadding = 16.0f;
 		const Point low = { -400, 0, 0 };
 		const Point high = { 400, 0, 0 };
 		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: trigger-only func_breakable is included like worldspawn");
+		bool wrapsAround = false;
+		for (int i = 1; i + 1 < n; i++)
+			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
+		Check(n >= 3 && !partial && wrapsAround,
+			"direct BSP: trigger-only func_breakable footprint is removed and path wraps around");
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point insideBreakable = { 0, 0, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
+			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
 	}
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
 		Map m;

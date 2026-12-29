@@ -50,12 +50,21 @@ namespace swnav
 		float gapFillMaxDistance;
 		int gapFillMaxSearchCells;
 
+		// Direct BSP generator controls. All distances are GoldSrc units.
+		float bspVertexTolerance; // Weld source vertices within this distance.
+		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
+		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear.
+		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
+		int bspMaxPolygonVertices; // 3..6; lower values keep the mesh more finely divided.
+
 		BuildSettings(void) :
 			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
 			maxGridCells(2000000), regionMinArea(0), regionMergeArea(0),
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
-			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28) {}
+			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
+			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f),
+			bspMergePasses(12), bspMaxPolygonVertices(6) {}
 	};
 
 	class NavMesh
