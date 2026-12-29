@@ -24,6 +24,8 @@ struct Map
 	std::string brushEntityClass;
 	std::string brushEntityAngle;
 	int brushEntitySpawnFlags = 0;
+	bool worldSolidOnPositiveX = false;
+	float worldSolidSplitX = 0.0f;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
 	{
@@ -101,6 +103,12 @@ struct Map
 		entityFace = false;
 	}
 
+	void WorldSolidOnPositiveX(float splitX)
+	{
+		worldSolidOnPositiveX = true;
+		worldSolidSplitX = splitX;
+	}
+
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
@@ -148,6 +156,22 @@ struct Map
 			entities += "\"spawnflags\" \"" + spawnFlags + "\"\n}\n";
 		}
 
+		std::vector<char> nodes, leaves;
+		if (worldSolidOnPositiveX)
+		{
+			const int planeIndex = static_cast<int>(planes.size() / 5);
+			const float splitPlane[5] = { 1.0f, 0.0f, 0.0f, worldSolidSplitX, 0.0f };
+			planes.insert(planes.end(), splitPlane, splitPlane + 5);
+			int node[6] = { planeIndex, -2, -1, 0, 0, 0 };
+			nodes.resize(24, 0);
+			memcpy(&nodes[0], &node[0], sizeof(node));
+			leaves.resize(56, 0);
+			const int emptyContents = -1, solidContents = -2;
+			memcpy(&leaves[0], &emptyContents, sizeof(emptyContents));
+			memcpy(&leaves[28], &solidContents, sizeof(solidContents));
+			models[9] = 0; // world model hull-0 headnode.
+		}
+
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
 		const int version = 30;
 		memcpy(&out[0], &version, 4);
@@ -163,6 +187,8 @@ struct Map
 		};
 		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
+		if (!nodes.empty()) lump(5, nodes.data(), nodes.size());
+		if (!leaves.empty()) lump(10, leaves.data(), leaves.size());
 		lump(3, verts.data(), verts.size() * 4);
 		lump(7, faces.data(), faces.size());
 		lump(12, edges.data(), edges.size() * 2);
@@ -350,42 +376,6 @@ int main()
 			"direct BSP: max polygon vertices tunes polygon simplification");
 	}
 
-	{ // direct BSP inset defaults to zero and pulls only the outer perimeter inward
-		Map m;
-		m.Floor(-64, -64, 64, 64, 0);
-		NavMesh originalMesh, insetMesh;
-		swnav::BuildSettings originalSettings, insetSettings;
-		originalSettings.generatorMode = insetSettings.generatorMode = 2;
-		insetSettings.bspInset = 8.0f;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool originalBuilt = originalMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			originalSettings, error, sizeof(error));
-		const bool insetBuilt = insetMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			insetSettings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point nearOriginalEdge = { 60, 0, 0 };
-		const Point nearInsetEdge = { 55, 0, 0 };
-		Check(originalSettings.bspInset == 0.0f && originalBuilt &&
-			originalMesh.VisitPolygonAtPoint(nearOriginalEdge, info, 0) &&
-			insetBuilt && insetMesh.VisitPolygonAtPoint(nearInsetEdge, info, 0) &&
-			!insetMesh.VisitPolygonAtPoint(nearOriginalEdge, info, 0),
-			"direct BSP: inset defaults to zero and shrinks the exterior floor boundary");
-	}
-	{ // direct BSP inset does not break connected polygons across a walkable step
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.WallX(0, -256, 256, 0, 16, -1);
-		m.Floor(0, -256, 512, 256, 16);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		settings.bspInset = 8.0f;
-		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 16 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: inset preserves shared walkable step portals");
-	}
 	{ // direct BSP geometry: open floor is triangulated without Recast rasterization
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
@@ -462,6 +452,26 @@ int main()
 		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
 			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
 			"direct BSP: func_button model bounds synthesize a missing top floor face");
+	}
+	{ // button bounds fallback is sculpted by intersecting worldspawn solid geometry
+		Map m;
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		m.WorldSolidOnPositiveX(0.0f);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point clearTop = { -32, 0, 72 };
+		const Point worldWallTop = { 32, 0, 72 };
+		Check(built && mesh.VisitPolygonAtPoint(clearTop, info, 0) &&
+			!mesh.VisitPolygonAtPoint(worldWallTop, info, 0),
+			"direct BSP: synthesized func_button top is sculpted around worldspawn walls");
 	}
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;

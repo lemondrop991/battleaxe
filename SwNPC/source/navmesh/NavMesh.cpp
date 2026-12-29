@@ -38,12 +38,15 @@ namespace
 	const int MAX_PATH_POLYS = 4096;
 
 	// ---- BSP version 30 ------------------------------------------------------
-	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_TEXINFO = 6,
-		LUMP_FACES = 7, LUMP_EDGES = 12, LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
+	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
+		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_LEAFS = 10, LUMP_EDGES = 12,
+		LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
 
 	struct Lump { int offset, length; };
 	struct Header { int version; Lump lumps[LUMP_COUNT]; };
 	struct Plane { float normal[3]; float dist; int type; };
+	struct Node { int plane; short children[2]; short mins[3], maxs[3]; unsigned short firstFace, numFaces; };
+	struct Leaf { int contents, visofs; short mins[3], maxs[3]; unsigned short firstMarkSurface, numMarkSurfaces; unsigned char ambient[4]; };
 	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
 	struct Edge { unsigned short v[2]; };
 	struct TexInfo { float vecs[2][4]; int mipTex, flags; };
@@ -236,6 +239,39 @@ namespace
 		}
 	}
 
+
+	bool PointInWorldSolid(const unsigned char *bsp, const Header &header, const float *point)
+	{
+		int nodeCount = 0, leafCount = 0, planeCount = 0, modelCount = 0;
+		const Node *nodes = LumpData<Node>(bsp, header, LUMP_NODES, nodeCount);
+		const Leaf *leaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, leafCount);
+		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+		if (modelCount <= 0 || nodeCount <= 0 || leafCount <= 0 || planeCount <= 0)
+			return false;
+
+		int child = models[0].headNode[0];
+		int remaining = nodeCount + 1;
+		while (child >= 0 && remaining-- > 0)
+		{
+			if (child >= nodeCount)
+				return false;
+			const Node &node = nodes[child];
+			if (node.plane < 0 || node.plane >= planeCount)
+				return false;
+
+			const Plane &plane = planes[node.plane];
+			const float distance = point[0] * plane.normal[0] +
+				point[1] * plane.normal[1] + point[2] * plane.normal[2] - plane.dist;
+			child = node.children[distance >= 0.0f ? 0 : 1];
+		}
+		if (child >= 0 || remaining < 0)
+			return false;
+
+		const int leafIndex = -1 - child;
+		return leafIndex >= 0 && leafIndex < leafCount && leaves[leafIndex].contents == -2;
+	}
+
 	void AddButtonBoundsFloor(const unsigned char *bsp, const Header &header,
 		int modelIndex, const float *offset, int ownerId, Geometry &out)
 	{
@@ -279,28 +315,115 @@ namespace
 		if (hasTopFace)
 			return;
 
-		const float gold[4][3] = {
-			{ offset[0] + model.mins[0], offset[1] + model.mins[1], top },
-			{ offset[0] + model.maxs[0], offset[1] + model.mins[1], top },
-			{ offset[0] + model.maxs[0], offset[1] + model.maxs[1], top },
-			{ offset[0] + model.mins[0], offset[1] + model.maxs[1], top }
+		const float minsX = model.mins[0], maxsX = model.maxs[0];
+		const float minsY = model.mins[1], maxsY = model.maxs[1];
+		const float width = maxsX - minsX, depth = maxsY - minsY;
+
+		// Most buttons need no synthetic clipping: keep the original single quad
+		// unless world hull 0 reports solid geometry above the top. When there is
+		// an intersection, tessellate this fallback surface and omit solid cells.
+		// Separate func_* brush entities are clipped by their DirectObstacle data.
+		const float targetCellSize = 2.0f;
+		const float maxCells = 12000.0f;
+		float cellSize = targetCellSize;
+		if ((width / cellSize) * (depth / cellSize) > maxCells)
+			cellSize = sqrtf(width * depth / maxCells);
+		const int columns = static_cast<int>(ceilf(width / cellSize));
+		const int rows = static_cast<int>(ceilf(depth / cellSize));
+		if (columns <= 0 || rows <= 0 || static_cast<long long>(columns) * rows > 20000)
+			return;
+
+		std::vector<unsigned char> walkableCells(static_cast<size_t>(columns) * rows, 1);
+		bool foundWorldIntersection = false;
+		const float sampleFractions[5][2] = {
+			{ 0.50f, 0.50f }, { 0.25f, 0.25f }, { 0.75f, 0.25f },
+			{ 0.75f, 0.75f }, { 0.25f, 0.75f }
 		};
-		const int base = static_cast<int>(out.verts.size() / 3);
-		for (int i = 0; i < 4; i++)
+		for (int row = 0; row < rows; row++)
 		{
-			float point[3];
-			ToRecast(gold[i], point);
-			out.verts.insert(out.verts.end(), point, point + 3);
+			const float y0 = minsY + depth * row / rows;
+			const float y1 = minsY + depth * (row + 1) / rows;
+			for (int column = 0; column < columns; column++)
+			{
+				const float x0 = minsX + width * column / columns;
+				const float x1 = minsX + width * (column + 1) / columns;
+				bool blocked = false;
+				for (int sample = 0; sample < 5 && !blocked; sample++)
+				{
+					const float point[3] = {
+						offset[0] + x0 + (x1 - x0) * sampleFractions[sample][0],
+						offset[1] + y0 + (y1 - y0) * sampleFractions[sample][1],
+						top + 1.0f
+					};
+					blocked = PointInWorldSolid(bsp, header, point);
+				}
+				if (blocked)
+				{
+					walkableCells[static_cast<size_t>(row) * columns + column] = 0;
+					foundWorldIntersection = true;
+				}
+			}
 		}
 
-		out.tris.push_back(base);
-		out.tris.push_back(base + 1);
-		out.tris.push_back(base + 2);
-		out.triOwners.push_back(ownerId);
-		out.tris.push_back(base);
-		out.tris.push_back(base + 2);
-		out.tris.push_back(base + 3);
-		out.triOwners.push_back(ownerId);
+		if (!foundWorldIntersection)
+		{
+			const float gold[4][3] = {
+				{ offset[0] + minsX, offset[1] + minsY, top },
+				{ offset[0] + maxsX, offset[1] + minsY, top },
+				{ offset[0] + maxsX, offset[1] + maxsY, top },
+				{ offset[0] + minsX, offset[1] + maxsY, top }
+			};
+			const int base = static_cast<int>(out.verts.size() / 3);
+			for (int i = 0; i < 4; i++)
+			{
+				float point[3];
+				ToRecast(gold[i], point);
+				out.verts.insert(out.verts.end(), point, point + 3);
+			}
+			out.tris.push_back(base);
+			out.tris.push_back(base + 1);
+			out.tris.push_back(base + 2);
+			out.triOwners.push_back(ownerId);
+			out.tris.push_back(base);
+			out.tris.push_back(base + 2);
+			out.tris.push_back(base + 3);
+			out.triOwners.push_back(ownerId);
+			return;
+		}
+
+		for (int row = 0; row < rows; row++)
+		{
+			const float y0 = minsY + depth * row / rows;
+			const float y1 = minsY + depth * (row + 1) / rows;
+			for (int column = 0; column < columns; column++)
+			{
+				if (!walkableCells[static_cast<size_t>(row) * columns + column])
+					continue;
+				const float x0 = minsX + width * column / columns;
+				const float x1 = minsX + width * (column + 1) / columns;
+				const float gold[4][3] = {
+					{ offset[0] + x0, offset[1] + y0, top },
+					{ offset[0] + x1, offset[1] + y0, top },
+					{ offset[0] + x1, offset[1] + y1, top },
+					{ offset[0] + x0, offset[1] + y1, top }
+				};
+				const int base = static_cast<int>(out.verts.size() / 3);
+				for (int i = 0; i < 4; i++)
+				{
+					float point[3];
+					ToRecast(gold[i], point);
+					out.verts.insert(out.verts.end(), point, point + 3);
+				}
+				out.tris.push_back(base);
+				out.tris.push_back(base + 1);
+				out.tris.push_back(base + 2);
+				out.triOwners.push_back(ownerId);
+				out.tris.push_back(base);
+				out.tris.push_back(base + 2);
+				out.tris.push_back(base + 3);
+				out.triOwners.push_back(ownerId);
+			}
+		}
 	}
 
 
@@ -1113,7 +1236,7 @@ namespace
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance, settings.bspVertexTolerance,
-			settings.bspEdgeTolerance, settings.bspObstaclePadding, settings.bspInset
+			settings.bspEdgeTolerance, settings.bspObstaclePadding
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
@@ -1986,124 +2109,6 @@ namespace
 	}
 
 
-	// Move only unshared polygon boundaries inward. Vertices are offset once
-	// globally, so polygons that share a vertex continue to share it and their
-	// internal portals remain connected.
-	void ApplyDirectNavMeshInset(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices, const std::vector<std::vector<int> > &neighbours,
-		float inset, std::vector<unsigned char> &validPolygons)
-	{
-		validPolygons.assign(polygons.size(), 1);
-		if (inset <= 0.001f || polygons.empty())
-			return;
-
-		struct InsetAccumulator
-		{
-			float normalX, normalZ, gradientX, gradientZ;
-			int samples;
-			InsetAccumulator() : normalX(0.0f), normalZ(0.0f),
-				gradientX(0.0f), gradientZ(0.0f), samples(0) {}
-		};
-
-		std::vector<InsetAccumulator> accumulated(vertices.size() / 3);
-		for (size_t poly = 0; poly < polygons.size(); poly++)
-		{
-			const DirectPolygon &polygon = polygons[poly];
-			if (polygon.verts.size() < 3 || poly >= neighbours.size() ||
-				neighbours[poly].size() != polygon.verts.size())
-				continue;
-
-			double signedArea = 0.0;
-			for (size_t edge = 0; edge < polygon.verts.size(); edge++)
-			{
-				const float *a = &vertices[polygon.verts[edge] * 3];
-				const float *b = &vertices[polygon.verts[(edge + 1) % polygon.verts.size()] * 3];
-				signedArea += static_cast<double>(a[0]) * b[2] -
-					static_cast<double>(b[0]) * a[2];
-			}
-			if (fabs(signedArea) <= 0.001)
-				continue;
-
-			const bool positiveWinding = signedArea > 0.0;
-			const float gradientX = fabsf(polygon.normal[1]) > 0.001f ?
-				-polygon.normal[0] / polygon.normal[1] : 0.0f;
-			const float gradientZ = fabsf(polygon.normal[1]) > 0.001f ?
-				-polygon.normal[2] / polygon.normal[1] : 0.0f;
-
-			for (size_t edge = 0; edge < polygon.verts.size(); edge++)
-			{
-				if (neighbours[poly][edge] >= 0)
-					continue;
-
-				const int from = polygon.verts[edge];
-				const int to = polygon.verts[(edge + 1) % polygon.verts.size()];
-				if (from < 0 || to < 0 ||
-					static_cast<size_t>(from) >= accumulated.size() ||
-					static_cast<size_t>(to) >= accumulated.size())
-					continue;
-
-				const float *a = &vertices[from * 3];
-				const float *b = &vertices[to * 3];
-				const float edgeX = b[0] - a[0];
-				const float edgeZ = b[2] - a[2];
-				const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
-				if (edgeLength <= 0.001f)
-					continue;
-
-				// For positive XZ winding the interior is to the left;
-				// upward-facing GoldSrc polygons normally use negative winding.
-				const float inwardX = (positiveWinding ? -edgeZ : edgeZ) / edgeLength;
-				const float inwardZ = (positiveWinding ? edgeX : -edgeX) / edgeLength;
-				const int endpoints[2] = { from, to };
-				for (int endpoint = 0; endpoint < 2; endpoint++)
-				{
-					InsetAccumulator &entry = accumulated[endpoints[endpoint]];
-					entry.normalX += inwardX;
-					entry.normalZ += inwardZ;
-					entry.gradientX += gradientX;
-					entry.gradientZ += gradientZ;
-					entry.samples++;
-				}
-			}
-		}
-
-		for (size_t vertex = 0; vertex < accumulated.size(); vertex++)
-		{
-			const InsetAccumulator &entry = accumulated[vertex];
-			if (entry.samples <= 0)
-				continue;
-
-			const float normalLength = sqrtf(entry.normalX * entry.normalX +
-				entry.normalZ * entry.normalZ);
-			if (normalLength <= 0.001f)
-				continue;
-
-			// Intersect the shifted boundary directions with a bounded miter.
-			// Straight edges move by exactly inset; ordinary corners use the
-			// expected diagonal miter without allowing extreme spikes.
-			const float miterLength = fminf(inset * 4.0f,
-				inset * static_cast<float>(entry.samples) / normalLength);
-			const float moveX = entry.normalX / normalLength * miterLength;
-			const float moveZ = entry.normalZ / normalLength * miterLength;
-			const float averageGradientX = entry.gradientX / entry.samples;
-			const float averageGradientZ = entry.gradientZ / entry.samples;
-			vertices[vertex * 3] += moveX;
-			vertices[vertex * 3 + 1] += averageGradientX * moveX + averageGradientZ * moveZ;
-			vertices[vertex * 3 + 2] += moveZ;
-		}
-
-		for (size_t poly = 0; poly < polygons.size(); poly++)
-		{
-			polygons[poly].area = DirectPolygonArea(polygons[poly].verts, vertices);
-			if (polygons[poly].area <= 0.001f ||
-				!IsConvexDirectPolygon(polygons[poly].verts, vertices))
-			{
-				polygons[poly].area = 0.0f;
-				validPolygons[poly] = 0;
-			}
-		}
-	}
-
 	bool BuildDirectNavData(const Geometry &geometry, const swnav::BuildSettings &settings,
 		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
 	{
@@ -2452,10 +2457,6 @@ namespace
 			}
 		}
 
-		// Inset only the free perimeter edges; connected polygon edges remain intact.
-		std::vector<unsigned char> validPolygons;
-		ApplyDirectNavMeshInset(polygons, vertices, neighbours, settings.bspInset, validPolygons);
-
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
@@ -2677,7 +2678,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 38;
+		const unsigned int version = 39;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2710,7 +2711,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 38 &&
+			magic == 0x4D4E5753 && version == 39 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
