@@ -1168,7 +1168,9 @@ namespace
 	{
 		const float MAX_STEP_HORIZONTAL = 17.0f;
 		const float MIN_OVERLAP_LENGTH = 8.0f;
-		const int MAX_OFFSET_BUCKETS = static_cast<int>(ceilf(MAX_STEP_HORIZONTAL * 4.0f));
+		const float HORIZONTAL_TOLERANCE = 0.25f;
+		const int MAX_OFFSET_BUCKETS = static_cast<int>(ceilf(
+			(MAX_STEP_HORIZONTAL + HORIZONTAL_TOLERANCE) * 4.0f));
 
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
@@ -1237,12 +1239,6 @@ namespace
 							neighbours[left.poly][left.edge] == right.poly)
 							continue;
 
-						const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
-						const float horizontalGap = fabsf(DirectLineOffset(rightA,
-							group.dirX, group.dirZ) - leftOffset);
-						if (horizontalGap > MAX_STEP_HORIZONTAL + 0.25f)
-							continue;
-
 						const float rightLow = fminf(right.t0, right.t1);
 						const float rightHigh = fmaxf(right.t0, right.t1);
 						const float overlapLow = fmaxf(leftLow, rightLow);
@@ -1251,18 +1247,34 @@ namespace
 						if (overlapLength < MIN_OVERLAP_LENGTH)
 							continue;
 
-						const float leftY0 = DirectEdgeHeightAt(left, overlapLow);
-						const float leftY1 = DirectEdgeHeightAt(left, overlapHigh);
-						const float rightY0 = DirectEdgeHeightAt(right, overlapLow);
-						const float rightY1 = DirectEdgeHeightAt(right, overlapHigh);
-						const float verticalGap = fmaxf(fabsf(leftY0 - rightY0),
-							fabsf(leftY1 - rightY1));
+						// Compare actual 3D edge positions at both ends of the overlap.
+						// This rejects near-parallel lines which only appear close at one
+						// endpoint because their direction quantization matched.
+						float leftLowPoint[3], leftHighPoint[3];
+						float rightLowPoint[3], rightHighPoint[3];
+						DirectEdgePointAt(left, overlapLow, polygons, vertices, leftLowPoint);
+						DirectEdgePointAt(left, overlapHigh, polygons, vertices, leftHighPoint);
+						DirectEdgePointAt(right, overlapLow, polygons, vertices, rightLowPoint);
+						DirectEdgePointAt(right, overlapHigh, polygons, vertices, rightHighPoint);
+						const float lowDX = leftLowPoint[0] - rightLowPoint[0];
+						const float lowDZ = leftLowPoint[2] - rightLowPoint[2];
+						const float highDX = leftHighPoint[0] - rightHighPoint[0];
+						const float highDZ = leftHighPoint[2] - rightHighPoint[2];
+						const float horizontalGap = fmaxf(
+							sqrtf(lowDX * lowDX + lowDZ * lowDZ),
+							sqrtf(highDX * highDX + highDZ * highDZ));
+						if (horizontalGap > MAX_STEP_HORIZONTAL + HORIZONTAL_TOLERANCE)
+							continue;
+
+						const float verticalGap = fmaxf(
+							fabsf(leftLowPoint[1] - rightLowPoint[1]),
+							fabsf(leftHighPoint[1] - rightHighPoint[1]));
 						if (verticalGap > MAX_CLIMB + 0.001f)
 							continue;
 						// Do not bridge an ordinary same-height gap/wall. Horizontal
 						// displacement is accepted for actual step-height transitions.
-						if (horizontalGap > 1.0f && verticalGap < 1.0f)
-							continue;
+					if (horizontalGap > 1.0f && verticalGap < 1.0f)
+						continue;
 
 						const int firstPoly = left.poly < right.poly ? left.poly : right.poly;
 						const int secondPoly = left.poly < right.poly ? right.poly : left.poly;
