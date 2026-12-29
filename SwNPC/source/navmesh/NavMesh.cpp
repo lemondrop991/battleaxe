@@ -394,6 +394,7 @@ namespace
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
 			float angles[3] = { 0.0f, 0.0f, 0.0f };
 			int spawnFlags = 0;
+			bool hasAnglesKey = false;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
 				if (key == "classname")
@@ -403,9 +404,16 @@ namespace
 				else if (key == "origin")
 					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
 				else if (key == "angles")
-					sscanf_s(value.c_str(), "%f %f %f", &angles[0], &angles[1], &angles[2]);
+				{
+					hasAnglesKey = sscanf_s(value.c_str(), "%f %f %f",
+						&angles[0], &angles[1], &angles[2]) == 3;
+				}
 				else if (key == "angle")
 				{
+					// GoldSrc uses "angle" as a mover direction (for example,
+					// -1 means upward for func_button), not as brush rotation.
+					// Keep the legacy value for Recast below, but direct BSP
+					// geometry does not apply it as a model transform.
 					const float angle = static_cast<float>(atof(value.c_str()));
 					if (angle == -1.0f) angles[0] = -90.0f;
 					else if (angle == -2.0f) angles[0] = 90.0f;
@@ -421,6 +429,8 @@ namespace
 				isBreakable && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
 			const int modelIndex = hasBrushModel ? atoi(model.c_str() + 1) : -1;
 			const int ownerId = nextOwnerId++;
+			const float *directBrushAngles =
+				(directGeometry && hasAnglesKey && className == "func_pendulum") ? angles : 0;
 
 			if (!hasBrushModel)
 				continue;
@@ -431,7 +441,7 @@ namespace
 				if (isBreakable)
 				{
 					if (triggerOnlyBreakable)
-						AddBrushObstacle(bsp, header, modelIndex, origin, angles, ownerId, out);
+						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 					continue; // Damageable breakables are ignored entirely.
 				}
 
@@ -455,8 +465,8 @@ namespace
 				// conveyors, rotating brushes, walls and custom func_* models)
 				// contribute walkable faces and block floors through their solid
 				// volume. Their own faces are exempt from their obstacle.
-				AddModel(bsp, header, modelIndex, origin, out, angles, ownerId);
-				AddBrushObstacle(bsp, header, modelIndex, origin, angles, ownerId, out);
+				AddModel(bsp, header, modelIndex, origin, out, directBrushAngles, ownerId);
+				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 			}
 			else
 			{
@@ -2473,7 +2483,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 35;
+		const unsigned int version = 36;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2506,7 +2516,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 35 &&
+			magic == 0x4D4E5753 && version == 36 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
