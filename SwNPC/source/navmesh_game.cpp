@@ -334,11 +334,21 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
 
-	if (!forceBuild && g_navMesh.Load(navPath, settings))
+	if (!forceBuild)
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
-			navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
-			settings.standClearance, settings.crouchClearance);
+		if (g_navMesh.Load(navPath, settings))
+		{
+			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
+				navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
+				settings.standClearance, settings.crouchClearance);
+			return;
+		}
+
+		// Keep startup free of expensive BSP/Recast generation. Existing cache files
+		// still load automatically; a missing or stale cache is rebuilt only when an
+		// administrator explicitly runs npc_navmesh_generate.
+		LogToFile("[NavMesh] No usable cached mesh at %s; automatic generation is disabled", navPath);
+		ALERT(at_console, "[NavMesh] No usable cached mesh. Run npc_navmesh_generate to build manually.\\n");
 		return;
 	}
 
