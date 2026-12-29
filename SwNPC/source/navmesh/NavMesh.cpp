@@ -1673,13 +1673,18 @@ namespace
 
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
-		if (polygons.size() > 24000)
-			return Fail(error, errorSize, "direct generator: simplified mesh exceeds 24000 polygons; reduce source geometry or adjust map");
 
-		// Connect exact opposing BSP edge segments. Store the neighbour's
-		// zero-based polygon index: dtCreateNavMeshData adds Detour's +1 encoding.
-		// Partial and offset boundaries are connected separately through
-		// bidirectional off-mesh step links, without changing ground polygons.
+		// Insert the endpoints of shorter shared edges into longer neighbours.
+		// When this pushes a polygon past Detour's six-vertex limit, cut it
+		// across balanced interior diagonals so every shared edge has a matching
+		// segment and each resulting polygon remains convex.
+		if (!ConformDirectPolygonEdges(polygons, vertices))
+			return Fail(error, errorSize, "direct generator: could not conform partial BSP edges into valid convex polygons");
+		if (polygons.size() > 60000)
+			return Fail(error, errorSize, "direct generator: conforming BSP edges exceeds Detour's single-tile polygon limit");
+
+		// Each conforming edge now matches its neighbour exactly. Store the
+		// neighbour's zero-based polygon index: dtCreateNavMeshData adds +1.
 		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
 		edgeMap.reserve(polygons.size() * 2);
 		for (size_t poly = 0; poly < polygons.size(); poly++)
@@ -1740,17 +1745,6 @@ namespace
 			}
 		}
 
-		// Add true point-to-point links for adjacent stair/curb edges that are
-		// horizontally offset but still within the GoldSrc step limits.
-		std::vector<DirectStepConnection> stepConnections;
-		BuildDirectStepConnections(polygons, vertices, neighbours, stepConnections);
-		std::vector<std::vector<int> > stepNeighbours(polygons.size());
-		for (size_t i = 0; i < stepConnections.size(); i++)
-		{
-			stepNeighbours[stepConnections[i].polyA].push_back(stepConnections[i].polyB);
-			stepNeighbours[stepConnections[i].polyB].push_back(stepConnections[i].polyA);
-		}
-
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
@@ -1771,15 +1765,6 @@ namespace
 				for (size_t edge = 0; edge < neighbours[poly].size(); edge++)
 				{
 					const int next = neighbours[poly][edge];
-					if (next >= 0 && !visited[next])
-					{
-						visited[next] = 1;
-						stack.push_back(next);
-					}
-				}
-				for (size_t link = 0; link < stepNeighbours[poly].size(); link++)
-				{
-					const int next = stepNeighbours[poly][link];
 					if (next >= 0 && !visited[next])
 					{
 						visited[next] = 1;
@@ -1822,26 +1807,6 @@ namespace
 			return Fail(error, errorSize, "direct generator: all floor geometry was below the minimum island area");
 		if (keptPolygons.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
 			return Fail(error, errorSize, "direct generator: simplified map exceeds Detour's single-tile 65535 polygon/vertex limit");
-
-		std::vector<float> offMeshVerts;
-		std::vector<float> offMeshRadii;
-		std::vector<unsigned short> offMeshFlags;
-		std::vector<unsigned char> offMeshAreas;
-		std::vector<unsigned char> offMeshDirs;
-		for (size_t i = 0; i < stepConnections.size(); i++)
-		{
-			const DirectStepConnection &connection = stepConnections[i];
-			if (polyRemap[connection.polyA] < 0 || polyRemap[connection.polyB] < 0)
-				continue;
-			offMeshVerts.insert(offMeshVerts.end(), connection.start, connection.start + 3);
-			offMeshVerts.insert(offMeshVerts.end(), connection.end, connection.end + 3);
-			offMeshRadii.push_back(2.0f);
-			offMeshFlags.push_back(1);
-			offMeshAreas.push_back(AREA_STAND);
-			offMeshDirs.push_back(DT_OFFMESH_CON_BIDIR);
-		}
-		if (keptPolygons.size() + offMeshFlags.size() >= 0xffff)
-			return Fail(error, errorSize, "direct generator: ground and step connections exceed Detour's single-tile polygon limit");
 
 		const int nvp = 6;
 		const int polyCount = static_cast<int>(keptPolygons.size());
@@ -1915,12 +1880,6 @@ namespace
 		params.polyFlags = &flags[0];
 		params.polyCount = polyCount;
 		params.nvp = nvp;
-		params.offMeshConVerts = offMeshVerts.empty() ? 0 : &offMeshVerts[0];
-		params.offMeshConRad = offMeshRadii.empty() ? 0 : &offMeshRadii[0];
-		params.offMeshConFlags = offMeshFlags.empty() ? 0 : &offMeshFlags[0];
-		params.offMeshConAreas = offMeshAreas.empty() ? 0 : &offMeshAreas[0];
-		params.offMeshConDir = offMeshDirs.empty() ? 0 : &offMeshDirs[0];
-		params.offMeshConCount = static_cast<int>(offMeshFlags.size());
 		params.walkableHeight = CROUCH_HEIGHT;
 		params.walkableRadius = 0.0f;
 		params.walkableClimb = MAX_CLIMB;
