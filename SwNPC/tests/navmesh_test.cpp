@@ -552,6 +552,53 @@ int main()
 		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
 			"direct BSP debug: cursor one unit outside an edge does not snap onto the polygon");
 	}
+	{ // debug cursor intersects the exact navmesh surface along the camera ray
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		swnav::PolygonDebugInfo info;
+		polygonEdgeCount = 0;
+		const Point rayStart = { -400, 0, 128 };
+		const Point rayEnd = { -400, 0, -128 };
+		const bool selected = built && mesh.VisitPolygonAlongRay(
+			rayStart, rayEnd, info, CountPolygonEdge);
+		Check(selected && fabsf(info.surfacePosition.x - rayStart.x) < 0.01f &&
+			fabsf(info.surfacePosition.y - rayStart.y) < 0.01f &&
+			fabsf(info.surfacePosition.z) < 0.5f &&
+			polygonEdgeCount == info.vertexCount,
+			"direct BSP debug: camera ray intersects and outlines the exact polygon surface");
+
+		const Point blockedEnd = { -400, 0, 8 };
+		Check(built && !mesh.VisitPolygonAlongRay(rayStart, blockedEnd, info, 0),
+			"direct BSP debug: a ray ending before the floor cannot select it");
+	}
+	{ // a ray through an empty gap must not select either adjacent floor
+		Map m;
+		m.Floor(-512, -256, -64, 256, 0);
+		m.Floor(64, -256, 512, 256, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		swnav::PolygonDebugInfo info;
+		const Point rayStart = { 0, 0, 128 };
+		const Point rayEnd = { 0, 0, -128 };
+		Check(built && !mesh.VisitPolygonAlongRay(rayStart, rayEnd, info, 0),
+			"direct BSP debug: camera ray through a horizontal gap selects no polygon");
+	}
 	{ // debug inspection rejects empty space instead of snapping to nearby floors
 		Map m;
 		m.Floor(-512, -256, -64, 256, 0);

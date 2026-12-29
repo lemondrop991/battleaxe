@@ -585,25 +585,31 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
-		// Preserve the exact traced horizontal position. If the trace endpoint
-		// is vertically inside geometry, the inspector lifts only its displayed
-		// cursor to the floor polygon directly beneath the same X/Y location.
+		// The engine trace supplies the first collision point (occlusion limit).
+		// Intersect the camera ray with actual navmesh polygon triangles instead
+		// of projecting that point vertically or asking Detour for a nearest poly.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
 		TraceResult tr;
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
-		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid;
+		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid && !tr.fAllSolid;
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 
 		g_navMesh.VisitEdgesNear(centre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		swnav::PolygonDebugInfo polygonInfo;
-		// Only project walkable-facing trace hits. This prevents a wall hit from
-		// selecting a floor polygon hidden underneath it.
-		const bool walkableSurfaceHit = traceHit && tr.vecPlaneNormal[2] >= 0.5f;
-		const bool onNavMesh = walkableSurfaceHit && g_navMesh.VisitPolygonAtPoint(
-			centre, polygonInfo, DrawSelectedPolygonEdge);
+		bool onNavMesh = false;
+		if (traceHit)
+		{
+			const Vector rayEnd = tr.vecEndPos + gpGlobals->v_forward * 2.0f;
+			const swnav::Point rayStart = { eye.x, eye.y, eye.z };
+			const swnav::Point rayFinish = { rayEnd.x, rayEnd.y, rayEnd.z };
+			// A two-unit allowance accommodates Detour vertex quantization while
+			// keeping polygons behind a wall or other collision out of selection.
+			onNavMesh = g_navMesh.VisitPolygonAlongRay(
+				rayStart, rayFinish, polygonInfo, DrawSelectedPolygonEdge);
+		}
 		const Vector cursorPoint = onNavMesh ?
 			Vector(polygonInfo.surfacePosition.x, polygonInfo.surfacePosition.y,
 				polygonInfo.surfacePosition.z) : aimPoint;

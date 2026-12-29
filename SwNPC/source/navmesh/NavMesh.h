@@ -106,6 +106,9 @@ namespace swnav
 		// Only succeeds when the point's X/Y projection is actually over an active
 		// polygon. It never substitutes a nearby polygon across an empty gap.
 		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
+		// Selects only an active polygon directly intersected by the supplied ray segment.
+		bool VisitPolygonAlongRay(const Point &start, const Point &end,
+			PolygonDebugInfo &info, EdgeVisitor visit) const;
 
 	private:
 		NavMesh(const NavMesh &);
