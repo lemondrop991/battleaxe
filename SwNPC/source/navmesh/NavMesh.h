@@ -26,6 +26,7 @@ namespace swnav
 		int vertexCount;
 		int connectedPolygons;
 		bool crouch;
+		Point surfacePosition; // Exact horizontal cursor position projected vertically onto this polygon.
 	};
 
 	// Legacy Recast generation controls. Kept in the API but not registered

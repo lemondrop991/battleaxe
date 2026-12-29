@@ -2936,7 +2936,10 @@ namespace swnav
 		const float gold[3] = { position.x, position.y, position.z };
 		float query[3], nearest[3], closest[3];
 		ToRecast(gold, query);
-		const float extents[3] = { 2.0f, 24.0f, 2.0f };
+		// Search vertically through geometry, but keep the horizontal query tight.
+		// closestPointOnPoly(overPoly) below still rejects every point outside the
+		// polygon footprint, so this is a vertical correction, not nearest snapping.
+		const float extents[3] = { 2.0f, 128.0f, 2.0f };
 		const dtQueryFilter filter;
 		dtPolyRef sourceRef = 0;
 		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
@@ -2945,7 +2948,7 @@ namespace swnav
 
 		bool overPoly = false;
 		if (dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, &overPoly)) ||
-			!overPoly || fabsf(closest[1] - query[1]) > 8.0f)
+			!overPoly || fabsf(closest[1] - query[1]) > 128.0f)
 			return false;
 
 		const dtMeshTile *sourceTile = 0;
@@ -2959,6 +2962,7 @@ namespace swnav
 		info.vertexCount = sourcePoly->vertCount;
 		info.connectedPolygons = 0;
 		info.crouch = sourcePoly->getArea() == AREA_CROUCH;
+		info.surfacePosition = ToGold(closest);
 
 		// Count unique active ground polygons, not raw Detour links (a pair can
 		// share more than one edge after BSP conforming and polygon splitting).

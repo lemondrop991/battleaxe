@@ -540,6 +540,12 @@ int main()
 		const bool selected = built && mesh.VisitPolygonAtPoint(low, info, CountPolygonEdge);
 		Check(selected && polygonEdgeCount == info.vertexCount && info.connectedPolygons == 1,
 			"direct BSP debug: hovered polygon exposes its edges and connected neighbour count");
+
+		const Point belowFloor = { -400, 0, -64 };
+		const bool recovered = built && mesh.VisitPolygonAtPoint(belowFloor, info, 0);
+		Check(recovered && fabsf(info.surfacePosition.z) < 0.5f,
+			"direct BSP debug: cursor below the floor projects vertically back onto the same polygon");
+
 		const Point justOutside = { -400, 257, 0 };
 		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
 			"direct BSP debug: cursor one unit outside an edge does not snap onto the polygon");
@@ -559,6 +565,9 @@ int main()
 		const Point emptyGap = { 0, 0, 0 };
 		Check(built && !mesh.VisitPolygonAtPoint(emptyGap, info, 0),
 			"direct BSP debug: an empty gap is not assigned to the nearest polygon");
+		const Point belowGap = { 0, 0, -64 };
+		Check(built && !mesh.VisitPolygonAtPoint(belowGap, info, 0),
+			"direct BSP debug: vertical correction never snaps across an empty horizontal gap");
 	}
 	{ // polygon hover reports its actual boundary and unique connected polygon count
 		Map m;

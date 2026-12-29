@@ -592,14 +592,21 @@ void NavMeshFrame(void)
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
 		TraceResult tr;
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
-		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
+		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid;
+		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 
 		g_navMesh.VisitEdgesNear(centre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		swnav::PolygonDebugInfo polygonInfo;
-		const bool onNavMesh = g_navMesh.VisitPolygonAtPoint(
+		// Only project walkable-facing trace hits. This prevents a wall hit from
+		// selecting a floor polygon hidden underneath it.
+		const bool walkableSurfaceHit = traceHit && tr.vecPlaneNormal[2] >= 0.5f;
+		const bool onNavMesh = walkableSurfaceHit && g_navMesh.VisitPolygonAtPoint(
 			centre, polygonInfo, DrawSelectedPolygonEdge);
-		DrawAimCross(aimPoint, onNavMesh);
+		const Vector cursorPoint = onNavMesh ?
+			Vector(polygonInfo.surfacePosition.x, polygonInfo.surfacePosition.y,
+				polygonInfo.surfacePosition.z) : aimPoint;
+		DrawAimCross(cursorPoint, onNavMesh);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
