@@ -1052,7 +1052,6 @@ namespace
 		int poly, edge;
 		bool forward;
 		float t0, t1;
-		float y0, y1;
 	};
 
 	struct DirectLineGroup
@@ -1102,12 +1101,6 @@ namespace
 	float DirectLineParameter(const float *point, float dirX, float dirZ)
 	{
 		return point[0] * dirX + point[2] * dirZ;
-	}
-
-	float DirectEdgeHeightAt(const DirectLineRef &edge, float parameter)
-	{
-		const float fraction = (parameter - edge.t0) / (edge.t1 - edge.t0);
-		return edge.y0 + (edge.y1 - edge.y0) * fraction;
 	}
 
 	void DirectEdgePointAt(const DirectLineRef &edge, float parameter,
@@ -1187,8 +1180,6 @@ namespace
 				ref.forward = forward;
 				ref.t0 = DirectLineParameter(a, dirX, dirZ);
 				ref.t1 = DirectLineParameter(b, dirX, dirZ);
-				ref.y0 = a[1];
-				ref.y1 = b[1];
 				group.edges.push_back(ref);
 			}
 		}
@@ -1258,7 +1249,7 @@ namespace
 							continue;
 						// Do not bridge an ordinary same-height gap/wall. Horizontal
 						// displacement is accepted for actual step-height transitions.
-					if (horizontalGap > 1.0f && verticalGap < 1.0f)
+						if (horizontalGap > 1.0f && verticalGap < 1.0f)
 						continue;
 
 						const int firstPoly = left.poly < right.poly ? left.poly : right.poly;
