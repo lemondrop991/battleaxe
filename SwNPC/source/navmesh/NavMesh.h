@@ -26,7 +26,7 @@ namespace swnav
 		int vertexCount;
 		int connectedPolygons;
 		bool crouch;
-		Point surfacePosition; // Exact horizontal cursor position projected vertically onto this polygon.
+		Point surfacePosition; // Exact engine trace hit point used for polygon selection.
 	};
 
 	// Legacy Recast generation controls. Kept in the API but not registered
@@ -103,12 +103,9 @@ namespace swnav
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
-		// Only succeeds when the point's X/Y projection is actually over an active
-		// polygon. It never substitutes a nearby polygon across an empty gap.
+		// Tests the engine's world-trace hit point against the nearby active polygon.
+		// No vertical projection or nearest-polygon fallback is performed.
 		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
-		// Selects only an active polygon directly intersected by the supplied ray segment.
-		bool VisitPolygonAlongRay(const Point &start, const Point &end,
-			PolygonDebugInfo &info, EdgeVisitor visit) const;
 
 	private:
 		NavMesh(const NavMesh &);

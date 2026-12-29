@@ -2927,6 +2927,9 @@ namespace swnav
 	// Select only a polygon whose projected surface contains the exact cursor
 	// point. closestPointOnPoly's overPoly result rejects nearest polygons found
 	// across gaps, so debug mode can distinguish empty space from walkable floor.
+	// The caller supplies the engine's exact world-trace hit point. Only select
+	// a polygon immediately around that point; never project through geometry
+	// or snap across a gap to a nearby polygon.
 	bool NavMesh::VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info,
 		EdgeVisitor visit) const
 	{
@@ -2936,24 +2939,25 @@ namespace swnav
 		const float gold[3] = { position.x, position.y, position.z };
 		float query[3], nearest[3], closest[3];
 		ToRecast(gold, query);
-		// Search vertically through geometry, but keep the horizontal query tight.
-		// closestPointOnPoly(overPoly) below still rejects every point outside the
-		// polygon footprint, so this is a vertical correction, not nearest snapping.
-		const float extents[3] = { 2.0f, 128.0f, 2.0f };
+
+		// Small tolerances only account for BSP/Detour quantization at the hit.
+		const float extents[3] = { 2.0f, 4.0f, 2.0f };
 		const dtQueryFilter filter;
 		dtPolyRef sourceRef = 0;
-		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
-			!sourceRef)
+		if (dtStatusFailed(m_query->findNearestPoly(
+			query, extents, &filter, &sourceRef, nearest)) || !sourceRef)
 			return false;
 
 		bool overPoly = false;
-		if (dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, &overPoly)) ||
-			!overPoly || fabsf(closest[1] - query[1]) > 128.0f)
+		if (dtStatusFailed(m_query->closestPointOnPoly(
+			sourceRef, query, closest, &overPoly)) ||
+			!overPoly || fabsf(closest[1] - query[1]) > 4.0f)
 			return false;
 
 		const dtMeshTile *sourceTile = 0;
 		const dtPoly *sourcePoly = 0;
-		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &sourceTile, &sourcePoly)) ||
+		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(
+			sourceRef, &sourceTile, &sourcePoly)) ||
 			!sourceTile || !sourcePoly || sourcePoly->flags == 0 ||
 			sourcePoly->getType() != DT_POLYTYPE_GROUND)
 			return false;
@@ -2962,13 +2966,13 @@ namespace swnav
 		info.vertexCount = sourcePoly->vertCount;
 		info.connectedPolygons = 0;
 		info.crouch = sourcePoly->getArea() == AREA_CROUCH;
-		info.surfacePosition = ToGold(closest);
+		info.surfacePosition = position;
 
-		// Count unique active ground polygons, not raw Detour links (a pair can
-		// share more than one edge after BSP conforming and polygon splitting).
+		// Count unique active ground polygons, not raw Detour links.
 		std::vector<dtPolyRef> connected;
 		for (unsigned int linkIndex = sourcePoly->firstLink;
-			linkIndex != DT_NULL_LINK && linkIndex < static_cast<unsigned int>(sourceTile->header->maxLinkCount);
+			linkIndex != DT_NULL_LINK &&
+			linkIndex < static_cast<unsigned int>(sourceTile->header->maxLinkCount);
 			linkIndex = sourceTile->links[linkIndex].next)
 		{
 			const dtLink &link = sourceTile->links[linkIndex];
@@ -2976,7 +2980,8 @@ namespace swnav
 				continue;
 			const dtMeshTile *targetTile = 0;
 			const dtPoly *targetPoly = 0;
-			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
+			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(
+				link.ref, &targetTile, &targetPoly)) ||
 				!targetTile || !targetPoly || targetPoly->flags == 0 ||
 				targetPoly->getType() != DT_POLYTYPE_GROUND)
 				continue;
@@ -2993,150 +2998,6 @@ namespace swnav
 				const int b = sourcePoly->verts[(edge + 1) % sourcePoly->vertCount];
 				visit(ToGold(&sourceTile->verts[a * 3]),
 					ToGold(&sourceTile->verts[b * 3]), info.crouch);
-			}
-		}
-		return true;
-	}
-
-
-	// Intersect the camera ray with the actual active Detour polygon surfaces.
-	// Unlike nearest-poly projection, this cannot select a polygon below or
-	// beside the point the player is looking at: the returned point lies on
-	// the ray segment itself.
-	bool NavMesh::VisitPolygonAlongRay(const Point &start, const Point &end,
-		PolygonDebugInfo &info, EdgeVisitor visit) const
-	{
-		if (!IsLoaded())
-			return false;
-
-		const float goldStart[3] = { start.x, start.y, start.z };
-		const float goldEnd[3] = { end.x, end.y, end.z };
-		float rayStart[3], rayEnd[3];
-		ToRecast(goldStart, rayStart);
-		ToRecast(goldEnd, rayEnd);
-
-		const float direction[3] = {
-			rayEnd[0] - rayStart[0],
-			rayEnd[1] - rayStart[1],
-			rayEnd[2] - rayStart[2]
-		};
-		const float rayLengthSquared = direction[0] * direction[0] +
-			direction[1] * direction[1] + direction[2] * direction[2];
-		if (rayLengthSquared < 0.000001f)
-			return false;
-
-		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
-		if (!tile || !tile->header || !tile->verts || !tile->polys)
-			return false;
-
-		float nearestT = FLT_MAX;
-		float hitPosition[3] = { 0.0f, 0.0f, 0.0f };
-		int hitPolyIndex = -1;
-
-		// Moller-Trumbore segment/triangle intersection. Detour ground
-		// polygons are convex, so a fan from vertex zero covers the surface.
-		// Test both windings because the debug ray may approach either side.
-		for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
-		{
-			const dtPoly &poly = tile->polys[polyIndex];
-			if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND ||
-				poly.vertCount < 3)
-				continue;
-
-			const float *v0 = &tile->verts[poly.verts[0] * 3];
-			for (int corner = 1; corner + 1 < poly.vertCount; corner++)
-			{
-				const float *v1 = &tile->verts[poly.verts[corner] * 3];
-				const float *v2 = &tile->verts[poly.verts[corner + 1] * 3];
-				const float edge1[3] = {
-					v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]
-				};
-				const float edge2[3] = {
-					v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]
-				};
-				const float pvec[3] = {
-					direction[1] * edge2[2] - direction[2] * edge2[1],
-					direction[2] * edge2[0] - direction[0] * edge2[2],
-					direction[0] * edge2[1] - direction[1] * edge2[0]
-				};
-				const float determinant = edge1[0] * pvec[0] +
-					edge1[1] * pvec[1] + edge1[2] * pvec[2];
-				if (fabsf(determinant) < 0.000001f)
-					continue;
-
-				const float inverseDeterminant = 1.0f / determinant;
-				const float tvec[3] = {
-					rayStart[0] - v0[0],
-					rayStart[1] - v0[1],
-					rayStart[2] - v0[2]
-				};
-				const float u = (tvec[0] * pvec[0] + tvec[1] * pvec[1] +
-					tvec[2] * pvec[2]) * inverseDeterminant;
-				if (u < -0.0001f || u > 1.0001f)
-					continue;
-
-				const float qvec[3] = {
-					tvec[1] * edge1[2] - tvec[2] * edge1[1],
-					tvec[2] * edge1[0] - tvec[0] * edge1[2],
-					tvec[0] * edge1[1] - tvec[1] * edge1[0]
-				};
-				const float v = (direction[0] * qvec[0] + direction[1] * qvec[1] +
-					direction[2] * qvec[2]) * inverseDeterminant;
-				if (v < -0.0001f || u + v > 1.0001f)
-					continue;
-
-				const float t = (edge2[0] * qvec[0] + edge2[1] * qvec[1] +
-					edge2[2] * qvec[2]) * inverseDeterminant;
-				if (t < 0.0f || t > 1.0001f || t >= nearestT)
-					continue;
-
-				nearestT = t;
-				hitPolyIndex = polyIndex;
-				hitPosition[0] = rayStart[0] + direction[0] * t;
-				hitPosition[1] = rayStart[1] + direction[1] * t;
-				hitPosition[2] = rayStart[2] + direction[2] * t;
-			}
-		}
-
-		if (hitPolyIndex < 0)
-			return false;
-
-		const dtPoly &sourcePoly = tile->polys[hitPolyIndex];
-		info.polygonIndex = hitPolyIndex;
-		info.vertexCount = sourcePoly.vertCount;
-		info.connectedPolygons = 0;
-		info.crouch = sourcePoly.getArea() == AREA_CROUCH;
-		info.surfacePosition = ToGold(hitPosition);
-
-		// Count unique active ground polygons, not raw Detour links.
-		std::vector<dtPolyRef> connected;
-		for (unsigned int linkIndex = sourcePoly.firstLink;
-			linkIndex != DT_NULL_LINK &&
-			linkIndex < static_cast<unsigned int>(tile->header->maxLinkCount);
-			linkIndex = tile->links[linkIndex].next)
-		{
-			const dtLink &link = tile->links[linkIndex];
-			if (!link.ref)
-				continue;
-			const dtMeshTile *targetTile = 0;
-			const dtPoly *targetPoly = 0;
-			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
-				!targetTile || !targetPoly || targetPoly->flags == 0 ||
-				targetPoly->getType() != DT_POLYTYPE_GROUND)
-				continue;
-			if (std::find(connected.begin(), connected.end(), link.ref) == connected.end())
-				connected.push_back(link.ref);
-		}
-		info.connectedPolygons = static_cast<int>(connected.size());
-
-		if (visit)
-		{
-			for (int edge = 0; edge < sourcePoly.vertCount; edge++)
-			{
-				const int a = sourcePoly.verts[edge];
-				const int b = sourcePoly.verts[(edge + 1) % sourcePoly.vertCount];
-				visit(ToGold(&tile->verts[a * 3]),
-					ToGold(&tile->verts[b * 3]), info.crouch);
 			}
 		}
 		return true;

@@ -523,7 +523,7 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: partial edge matching never connects across a 64-unit ledge");
 	}
-	{ // debug cursor selects only the polygon actually under its exact point
+	{ // the world-trace hit point selects its polygon without any recovery
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(0, -64, 512, 64, 0);
@@ -534,53 +534,28 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		polygonEdgeCount = 0;
-		const Point low = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonAtPoint(low, info, CountPolygonEdge);
-		Check(selected && polygonEdgeCount == info.vertexCount && info.connectedPolygons == 1,
-			"direct BSP debug: hovered polygon exposes its edges and connected neighbour count");
-
-		const Point belowFloor = { -400, 0, -64 };
-		const bool recovered = built && mesh.VisitPolygonAtPoint(belowFloor, info, 0);
-		Check(recovered && fabsf(info.surfacePosition.x - belowFloor.x) < 0.01f &&
-			fabsf(info.surfacePosition.y - belowFloor.y) < 0.01f &&
-			fabsf(info.surfacePosition.z) < 0.5f,
-			"direct BSP debug: cursor below the floor projects vertically without changing horizontal position");
+		const Point worldHit = { -400, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonAtPoint(
+			worldHit, info, CountPolygonEdge);
+		Check(selected && polygonEdgeCount == info.vertexCount &&
+			info.connectedPolygons == 1 &&
+			fabsf(info.surfacePosition.x - worldHit.x) < 0.01f &&
+			fabsf(info.surfacePosition.y - worldHit.y) < 0.01f &&
+			fabsf(info.surfacePosition.z - worldHit.z) < 0.01f,
+			"direct BSP debug: exact world hit highlights polygon and reports connections");
 
 		const Point justOutside = { -400, 257, 0 };
 		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
-			"direct BSP debug: cursor one unit outside an edge does not snap onto the polygon");
+			"direct BSP debug: world hit outside polygon does not snap onto it");
+		const Point belowFloor = { -400, 0, -64 };
+		Check(built && !mesh.VisitPolygonAtPoint(belowFloor, info, 0),
+			"direct BSP debug: world hit below floor does not project vertically onto it");
 	}
-	{ // debug cursor intersects the exact navmesh surface along the camera ray
-		Map m;
-		m.Floor(-512, -256, 512, 256, 0);
-		NavMesh mesh;
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		if (built)
-			mesh.Classify(AllowTestFloor, 0);
-		swnav::PolygonDebugInfo info;
-		polygonEdgeCount = 0;
-		const Point rayStart = { -400, 0, 128 };
-		const Point rayEnd = { -400, 0, -128 };
-		const bool selected = built && mesh.VisitPolygonAlongRay(
-			rayStart, rayEnd, info, CountPolygonEdge);
-		Check(selected && fabsf(info.surfacePosition.x - rayStart.x) < 0.01f &&
-			fabsf(info.surfacePosition.y - rayStart.y) < 0.01f &&
-			fabsf(info.surfacePosition.z) < 0.5f &&
-			polygonEdgeCount == info.vertexCount,
-			"direct BSP debug: camera ray intersects and outlines the exact polygon surface");
-
-		const Point blockedEnd = { -400, 0, 8 };
-		Check(built && !mesh.VisitPolygonAlongRay(rayStart, blockedEnd, info, 0),
-			"direct BSP debug: a ray ending before the floor cannot select it");
-	}
-	{ // a ray through an empty gap must not select either adjacent floor
+	{ // exact world hit in an empty gap selects no nearby polygon
 		Map m;
 		m.Floor(-512, -256, -64, 256, 0);
 		m.Floor(64, -256, 512, 256, 0);
@@ -594,49 +569,9 @@ int main()
 		if (built)
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
-		const Point rayStart = { 0, 0, 128 };
-		const Point rayEnd = { 0, 0, -128 };
-		Check(built && !mesh.VisitPolygonAlongRay(rayStart, rayEnd, info, 0),
-			"direct BSP debug: camera ray through a horizontal gap selects no polygon");
-	}
-	{ // debug inspection rejects empty space instead of snapping to nearby floors
-		Map m;
-		m.Floor(-512, -256, -64, 256, 0);
-		m.Floor(64, -256, 512, 256, 0);
-		NavMesh mesh;
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point emptyGap = { 0, 0, 0 };
-		Check(built && !mesh.VisitPolygonAtPoint(emptyGap, info, 0),
-			"direct BSP debug: an empty gap is not assigned to the nearest polygon");
-		const Point belowGap = { 0, 0, -64 };
-		Check(built && !mesh.VisitPolygonAtPoint(belowGap, info, 0),
-			"direct BSP debug: vertical correction never snaps across an empty horizontal gap");
-	}
-	{ // polygon hover reports its actual boundary and unique connected polygon count
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(0, -64, 512, 64, 0);
-		NavMesh mesh;
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		polygonEdgeCount = 0;
-		const Point inside = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonAtPoint(inside, info, CountPolygonEdge);
-		Check(selected && info.vertexCount == polygonEdgeCount && info.vertexCount >= 3,
-			"direct BSP debug: selected polygon reports and visits all of its edges");
-		Check(selected && info.connectedPolygons == 1,
-			"direct BSP debug: hover info counts the connected neighbouring polygon");
+		const Point gapHit = { 0, 0, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(gapHit, info, 0),
+			"direct BSP debug: world hit in an empty gap selects no polygon");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
