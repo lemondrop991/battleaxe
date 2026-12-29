@@ -1322,8 +1322,8 @@ namespace
 			for (size_t i = 0; i < group.edges.size(); i++)
 			{
 				const DirectLineRef &left = group.edges[i];
-				const float leftLow = fminf(left.t0, left.t1);
-				const float leftHigh = fmaxf(left.t0, left.t1);
+				const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
+				const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
 
 				for (int offsetDelta = -1; offsetDelta <= 1; offsetDelta++)
 				{
@@ -1337,22 +1337,33 @@ namespace
 					const DirectLineGroup &otherGroup = otherIt->second;
 					for (size_t j = 0; j < otherGroup.edges.size(); j++)
 					{
-						const DirectLineRef &right = otherGroup.edges[j];
-						// Process each polygon-edge pair once, and only where
-						// the two boundaries run in opposite directions.
-						if (left.poly >= right.poly || left.forward == right.forward)
+						DirectLineRef right = otherGroup.edges[j];
+						DirectLineRef orderedLeft = left;
+						// Canonicalize by polygon id, not by hash-bucket iteration
+						// order. Edges in adjacent offset buckets can be visited in
+						// either order because the groups use an unordered_map.
+						if (orderedLeft.poly == right.poly)
 							continue;
+						if (orderedLeft.poly > right.poly)
+						{
+							const DirectLineRef swap = orderedLeft;
+							orderedLeft = right;
+							right = swap;
+						}
+					const DirectLineRef &leftEdge = orderedLeft;
+					if (leftEdge.forward == right.forward)
+						continue;
 
-						const float rightLow = fminf(right.t0, right.t1);
+					const float rightLow = fminf(right.t0, right.t1);
 						const float rightHigh = fmaxf(right.t0, right.t1);
 						const float overlapLow = fmaxf(leftLow, rightLow);
 						const float overlapHigh = fminf(leftHigh, rightHigh);
 						if (overlapHigh - overlapLow <= 0.125f)
 							continue;
 
-						const float *leftA = &vertices[polygons[left.poly].verts[left.edge] * 3];
-						const float *leftB = &vertices[polygons[left.poly].verts[
-							(left.edge + 1) % polygons[left.poly].verts.size()] * 3];
+						const float *leftA = &vertices[polygons[leftEdge.poly].verts[leftEdge.edge] * 3];
+						const float *leftB = &vertices[polygons[leftEdge.poly].verts[
+							(leftEdge.edge + 1) % polygons[leftEdge.poly].verts.size()] * 3];
 						const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
 						const float *rightB = &vertices[polygons[right.poly].verts[
 							(right.edge + 1) % polygons[right.poly].verts.size()] * 3];
@@ -1389,10 +1400,10 @@ namespace
 							float localPoint[3];
 							DirectEdgePointAt(left, t, polygons, vertices, localPoint);
 							if (fabsf(localPoint[1] - rightPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
-								AddDirectSplitPoint(splits[left.poly][left.edge], t, rightPositions[endpoint]);
+								AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge], t, rightPositions[endpoint]);
 						}
 
-						const float leftParameters[2] = { left.t0, left.t1 };
+						const float leftParameters[2] = { leftEdge.t0, leftEdge.t1 };
 						const float *leftPositions[2] = { leftA, leftB };
 						for (int endpoint = 0; endpoint < 2; endpoint++)
 						{
