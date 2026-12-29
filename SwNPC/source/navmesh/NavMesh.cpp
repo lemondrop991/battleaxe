@@ -1209,7 +1209,13 @@ namespace
 					for (size_t j = firstRight; j < otherGroup.edges.size(); j++)
 					{
 						const DirectLineRef &right = otherGroup.edges[j];
-						if (left.poly == right.poly || left.forward == right.forward)
+						if (left.poly == right.poly)
+							continue;
+						// For offset lines, the lower-offset edge must face toward
+						// the higher-offset neighbour. Same-line partial boundaries
+						// may have either winding, but must oppose one another.
+						if ((offsetDelta == 0 && left.forward == right.forward) ||
+							(offsetDelta > 0 && (!left.forward || right.forward)))
 							continue;
 						if (left.edge < static_cast<int>(neighbours[left.poly].size()) &&
 							neighbours[left.poly][left.edge] == right.poly)
