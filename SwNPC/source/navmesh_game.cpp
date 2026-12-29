@@ -500,12 +500,14 @@ static bool GetNavMeshDebugGroundPosition(const Vector &position, Vector &ground
 	if (layerCount == 0)
 		return false;
 
-	int selectedLayer = 0;
+	int selectedLayer = layerCount - 1;
 	for (int i = 0; i + 1 < layerCount; i++)
 	{
 		if (layerHeights[i + 1] - layerHeights[i] >= 36.0f)
+		{
+			selectedLayer = i;
 			break;
-		selectedLayer = i + 1;
+		}
 	}
 
 	ground = Vector(position.x, position.y, layerHeights[selectedLayer]);
