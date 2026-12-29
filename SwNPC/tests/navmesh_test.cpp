@@ -335,6 +335,18 @@ int main()
 		Check(built && mesh.PolyCount() == 2,
 			"direct BSP: one partial edge match keeps the original two floor polygons");
 	}
+	{ // partially shared edges in adjacent line buckets still conform
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0.12f, -64, 512, 64, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: partial edge matches across adjacent line quantization buckets");
+	}
 	{ // one long edge is conformed to several smaller stepped neighbours
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
