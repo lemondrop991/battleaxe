@@ -567,8 +567,9 @@ int main()
 			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
 		const bool rampWins = built && mesh.VisitPolygonAtPoint(rampSide, info, 0) &&
 			fabsf(info.surfacePosition.z - 75.0f) < 0.1f;
-		Check(buttonWins && rampWins && !mesh.VisitPolygonAtPoint(buriedRamp, info, 0) &&
-			mesh.PolyCount() <= 32,
+		const bool buriedRampReplaced = built && mesh.VisitPolygonAtPoint(buriedRamp, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
+		Check(buttonWins && rampWins && buriedRampReplaced && mesh.PolyCount() <= 32,
 			"direct BSP: button/ramp overlay keeps the upper surface without fragmenting the deck");
 
 		const Point rampStart = { -160, 0, 57 };
