@@ -25,7 +25,9 @@ struct Map
 	std::string brushEntityAngle;
 	int brushEntitySpawnFlags = 0;
 	bool worldSolidOnPositiveX = false;
-	float worldSolidSplitX = 0.0f;
+	float worldSolidNormalX = 1.0f;
+	float worldSolidNormalY = 0.0f;
+	float worldSolidPlaneDist = 0.0f;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
 	{
@@ -103,10 +105,17 @@ struct Map
 		entityFace = false;
 	}
 
-	void WorldSolidOnPositiveX(float splitX)
+	void WorldSolidOnPlane(float normalX, float normalY, float planeDist)
 	{
 		worldSolidOnPositiveX = true;
-		worldSolidSplitX = splitX;
+		worldSolidNormalX = normalX;
+		worldSolidNormalY = normalY;
+		worldSolidPlaneDist = planeDist;
+	}
+
+	void WorldSolidOnPositiveX(float splitX)
+	{
+		WorldSolidOnPlane(1.0f, 0.0f, splitX);
 	}
 
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
@@ -160,7 +169,9 @@ struct Map
 		if (worldSolidOnPositiveX)
 		{
 			const int planeIndex = static_cast<int>(planes.size() / 5);
-			const float splitPlane[5] = { 1.0f, 0.0f, 0.0f, worldSolidSplitX, 0.0f };
+			const float splitPlane[5] = {
+				worldSolidNormalX, worldSolidNormalY, 0.0f, worldSolidPlaneDist, 0.0f
+			};
 			planes.insert(planes.end(), splitPlane, splitPlane + 5);
 			int node[6] = { planeIndex, -2, -1, 0, 0, 0 };
 			nodes.resize(24, 0);
@@ -472,6 +483,51 @@ int main()
 		Check(built && mesh.VisitPolygonAtPoint(clearTop, info, 0) &&
 			!mesh.VisitPolygonAtPoint(worldWallTop, info, 0),
 			"direct BSP: synthesized func_button top is sculpted around worldspawn walls");
+	}
+	{ // a diagonal world BSP cut stays polygonal instead of becoming a staircase grid
+		Map m;
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		const float diagonal = 0.70710678f;
+		m.WorldSolidOnPlane(diagonal, diagonal, 0.0f);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point clearTop = { -32, -32, 72 };
+		const Point solidTop = { 32, 32, 72 };
+		Check(built && mesh.PolyCount() <= 2 &&
+			mesh.VisitPolygonAtPoint(clearTop, info, 0) &&
+			!mesh.VisitPolygonAtPoint(solidTop, info, 0),
+			"direct BSP: diagonal func_button clipping remains exact and low-density");
+	}
+	{ // a near-coincident button/worldspawn seam links without requiring identical vertices
+		Map m;
+		m.Floor(64.1f, -64.0f, 256.0f, 64.0f, 72.0f);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point low = { 0, 0, 72 };
+		const Point high = { 180, 0, 72 };
+		bool partial = false;
+		int pathCount = 0;
+		pathCount = Path(m, low, high, p, partial, &settings);
+		Check(built && pathCount >= 2 && !partial &&
+			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
+			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
 	}
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;

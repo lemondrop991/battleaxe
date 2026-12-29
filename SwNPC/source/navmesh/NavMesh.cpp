@@ -240,36 +240,226 @@ namespace
 	}
 
 
-	bool PointInWorldSolid(const unsigned char *bsp, const Header &header, const float *point)
+	struct ButtonClipPoint
 	{
-		int nodeCount = 0, leafCount = 0, planeCount = 0, modelCount = 0;
-		const Node *nodes = LumpData<Node>(bsp, header, LUMP_NODES, nodeCount);
-		const Leaf *leaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, leafCount);
-		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
-		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
-		if (modelCount <= 0 || nodeCount <= 0 || leafCount <= 0 || planeCount <= 0)
+		float x, y;
+	};
+
+	float ButtonClipSignedArea(const std::vector<ButtonClipPoint> &polygon)
+	{
+		double area = 0.0;
+		for (size_t i = 0; i < polygon.size(); i++)
+		{
+			const ButtonClipPoint &a = polygon[i];
+			const ButtonClipPoint &b = polygon[(i + 1) % polygon.size()];
+			area += static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
+		}
+		return static_cast<float>(area * 0.5);
+	}
+
+	void AppendButtonClipPoint(std::vector<ButtonClipPoint> &polygon, const ButtonClipPoint &point)
+	{
+		if (!polygon.empty())
+		{
+			const ButtonClipPoint &last = polygon.back();
+			const float dx = last.x - point.x, dy = last.y - point.y;
+			if (dx * dx + dy * dy <= 0.00000001f)
+				return;
+		}
+		polygon.push_back(point);
+	}
+
+	void CleanButtonClipPolygon(std::vector<ButtonClipPoint> &polygon)
+	{
+		if (polygon.size() > 1)
+		{
+			const ButtonClipPoint &first = polygon.front();
+			const ButtonClipPoint &last = polygon.back();
+			const float dx = first.x - last.x, dy = first.y - last.y;
+			if (dx * dx + dy * dy <= 0.00000001f)
+				polygon.pop_back();
+		}
+
+		bool changed = true;
+		while (changed && polygon.size() > 3)
+		{
+			changed = false;
+			for (size_t i = 0; i < polygon.size(); i++)
+			{
+				const ButtonClipPoint &a = polygon[(i + polygon.size() - 1) % polygon.size()];
+				const ButtonClipPoint &b = polygon[i];
+				const ButtonClipPoint &c = polygon[(i + 1) % polygon.size()];
+				const float abx = b.x - a.x, aby = b.y - a.y;
+				const float bcx = c.x - b.x, bcy = c.y - b.y;
+				const float cross = abx * bcy - aby * bcx;
+				const float dot = abx * bcx + aby * bcy;
+				const float scale = sqrtf((abx * abx + aby * aby) * (bcx * bcx + bcy * bcy));
+				if (fabsf(cross) <= 0.00001f * (scale + 1.0f) && dot >= -0.0001f)
+				{
+					polygon.erase(polygon.begin() + i);
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+
+	void ClipButtonPolygonToNodePlane(const std::vector<ButtonClipPoint> &source,
+		const Plane &plane, float top, bool keepFront, std::vector<ButtonClipPoint> &output)
+	{
+		output.clear();
+		if (source.size() < 3)
+			return;
+
+		for (size_t i = 0; i < source.size(); i++)
+		{
+			const ButtonClipPoint &a = source[i];
+			const ButtonClipPoint &b = source[(i + 1) % source.size()];
+			const float distanceA = a.x * plane.normal[0] + a.y * plane.normal[1] +
+				top * plane.normal[2] - plane.dist;
+			const float distanceB = b.x * plane.normal[0] + b.y * plane.normal[1] +
+				top * plane.normal[2] - plane.dist;
+			const bool insideA = keepFront ? distanceA >= 0.0f : distanceA <= 0.0f;
+			const bool insideB = keepFront ? distanceB >= 0.0f : distanceB <= 0.0f;
+
+			if (insideA != insideB)
+			{
+				const float denominator = distanceA - distanceB;
+				if (fabsf(denominator) > 0.000001f)
+				{
+					const float fraction = distanceA / denominator;
+					ButtonClipPoint intersection = {
+						a.x + (b.x - a.x) * fraction,
+						a.y + (b.y - a.y) * fraction
+					};
+					AppendButtonClipPoint(output, intersection);
+				}
+			}
+			if (insideB)
+				AppendButtonClipPoint(output, b);
+		}
+
+		CleanButtonClipPolygon(output);
+		if (output.size() < 3 || fabsf(ButtonClipSignedArea(output)) <= 0.001f)
+			output.clear();
+	}
+
+	struct ButtonClipWork
+	{
+		int child;
+		int depth;
+		std::vector<ButtonClipPoint> polygon;
+	};
+
+	// Walk the actual world hull-0 BSP tree. Each node plane clips the button's
+	// top footprint into exact front/back polygons; solid leaves are discarded.
+	// Unlike point-sampled cells, this preserves diagonal and oblique boundaries.
+	bool ClipButtonBoundsAgainstWorld(const Node *nodes, int nodeCount,
+		const Leaf *leaves, int leafCount, const Plane *planes, int planeCount,
+		int worldHeadNode, float top, const std::vector<ButtonClipPoint> &bounds,
+		std::vector<std::vector<ButtonClipPoint> > &walkable)
+	{
+		if (!leaves || leafCount <= 0 || bounds.size() < 3)
 			return false;
 
-		int child = models[0].headNode[0];
-		int remaining = nodeCount + 1;
-		while (child >= 0 && remaining-- > 0)
+		const int MAX_CLIP_VISITS = 100000;
+		const size_t MAX_CLIP_FRAGMENTS = 8192;
+		std::vector<ButtonClipWork> pending;
+		ButtonClipWork first;
+		first.child = worldHeadNode;
+		first.depth = 0;
+		first.polygon = bounds;
+		pending.push_back(first);
+
+		int visits = 0;
+		while (!pending.empty())
 		{
-			if (child >= nodeCount)
+			ButtonClipWork work;
+			work.child = pending.back().child;
+			work.depth = pending.back().depth;
+			work.polygon.swap(pending.back().polygon);
+			pending.pop_back();
+
+			if (++visits > MAX_CLIP_VISITS || work.depth > nodeCount + 1)
 				return false;
-			const Node &node = nodes[child];
+			if (work.polygon.size() < 3)
+				continue;
+
+			if (work.child < 0)
+			{
+				const int leafIndex = -1 - work.child;
+				if (leafIndex < 0 || leafIndex >= leafCount)
+					return false;
+				if (leaves[leafIndex].contents != -2 &&
+					fabsf(ButtonClipSignedArea(work.polygon)) > 0.001f)
+				{
+					if (walkable.size() >= MAX_CLIP_FRAGMENTS)
+						return false;
+					walkable.push_back(work.polygon);
+				}
+				continue;
+			}
+
+			if (!nodes || work.child >= nodeCount || !planes)
+				return false;
+			const Node &node = nodes[work.child];
 			if (node.plane < 0 || node.plane >= planeCount)
 				return false;
-
 			const Plane &plane = planes[node.plane];
-			const float distance = point[0] * plane.normal[0] +
-				point[1] * plane.normal[1] + point[2] * plane.normal[2] - plane.dist;
-			child = node.children[distance >= 0.0f ? 0 : 1];
-		}
-		if (child >= 0 || remaining < 0)
-			return false;
 
-		const int leafIndex = -1 - child;
-		return leafIndex >= 0 && leafIndex < leafCount && leaves[leafIndex].contents == -2;
+			float minimumDistance = FLT_MAX;
+			float maximumDistance = -FLT_MAX;
+			for (size_t i = 0; i < work.polygon.size(); i++)
+			{
+				const ButtonClipPoint &point = work.polygon[i];
+				const float distance = point.x * plane.normal[0] +
+					point.y * plane.normal[1] + top * plane.normal[2] - plane.dist;
+				if (distance < minimumDistance) minimumDistance = distance;
+				if (distance > maximumDistance) maximumDistance = distance;
+			}
+
+			if (minimumDistance >= -0.0001f)
+			{
+				ButtonClipWork next;
+				next.child = node.children[0];
+				next.depth = work.depth + 1;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else if (maximumDistance <= 0.0001f)
+			{
+				ButtonClipWork next;
+				next.child = node.children[1];
+				next.depth = work.depth + 1;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else
+			{
+				std::vector<ButtonClipPoint> front, back;
+				ClipButtonPolygonToNodePlane(work.polygon, plane, top, true, front);
+				ClipButtonPolygonToNodePlane(work.polygon, plane, top, false, back);
+				if (!front.empty())
+				{
+					ButtonClipWork next;
+					next.child = node.children[0];
+					next.depth = work.depth + 1;
+					next.polygon.swap(front);
+					pending.push_back(next);
+				}
+				if (!back.empty())
+				{
+					ButtonClipWork next;
+					next.child = node.children[1];
+					next.depth = work.depth + 1;
+					next.polygon.swap(back);
+					pending.push_back(next);
+				}
+			}
+			if (pending.size() + walkable.size() > MAX_CLIP_FRAGMENTS)
+				return false;
+		}
+		return true;
 	}
 
 	void AddButtonBoundsFloor(const unsigned char *bsp, const Header &header,
@@ -317,109 +507,46 @@ namespace
 
 		const float minsX = model.mins[0], maxsX = model.maxs[0];
 		const float minsY = model.mins[1], maxsY = model.maxs[1];
+		std::vector<ButtonClipPoint> bounds;
+		bounds.push_back(ButtonClipPoint{ minsX + offset[0], minsY + offset[1] });
+		bounds.push_back(ButtonClipPoint{ maxsX + offset[0], minsY + offset[1] });
+		bounds.push_back(ButtonClipPoint{ maxsX + offset[0], maxsY + offset[1] });
+		bounds.push_back(ButtonClipPoint{ minsX + offset[0], maxsY + offset[1] });
 
-		// Most buttons need no synthetic clipping: keep the original single quad
-		// unless world hull 0 reports solid geometry above the top. When there is
-		// an intersection, tessellate this fallback surface and omit solid cells.
-		// Separate func_* brush entities are clipped by their DirectObstacle data.
-		const float targetCellSize = 2.0f;
-		const float maxCells = 12000.0f;
-		float cellSize = targetCellSize;
-		if ((width / cellSize) * (depth / cellSize) > maxCells)
-			cellSize = sqrtf(width * depth / maxCells);
-		const int columns = static_cast<int>(ceilf(width / cellSize));
-		const int rows = static_cast<int>(ceilf(depth / cellSize));
-		if (columns <= 0 || rows <= 0 || static_cast<long long>(columns) * rows > 20000)
-			return;
+		std::vector<std::vector<ButtonClipPoint> > walkable;
+		int nodeCount = 0, leafCount = 0, planeCount = 0, worldModelCount = 0;
+		const Node *nodes = LumpData<Node>(bsp, header, LUMP_NODES, nodeCount);
+		const Leaf *leaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, leafCount);
+		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
+		const Model *worldModels = LumpData<Model>(bsp, header, LUMP_MODELS, worldModelCount);
+		const bool clippedByWorld = worldModelCount > 0 && leafCount > 0 &&
+			ClipButtonBoundsAgainstWorld(nodes, nodeCount, leaves, leafCount, planes,
+				planeCount, worldModels[0].headNode[0], top, bounds, walkable);
+		if (!clippedByWorld)
+			walkable.push_back(bounds); // Keep the fallback walkable if the BSP tree is absent or malformed.
 
-		std::vector<unsigned char> walkableCells(static_cast<size_t>(columns) * rows, 1);
-		bool foundWorldIntersection = false;
-		const float sampleFractions[5][2] = {
-			{ 0.50f, 0.50f }, { 0.25f, 0.25f }, { 0.75f, 0.25f },
-			{ 0.75f, 0.75f }, { 0.25f, 0.75f }
-		};
-		for (int row = 0; row < rows; row++)
+		for (size_t fragment = 0; fragment < walkable.size(); fragment++)
 		{
-			const float y0 = minsY + depth * row / rows;
-			const float y1 = minsY + depth * (row + 1) / rows;
-			for (int column = 0; column < columns; column++)
-			{
-				const float x0 = minsX + width * column / columns;
-				const float x1 = minsX + width * (column + 1) / columns;
-				bool blocked = false;
-				for (int sample = 0; sample < 5 && !blocked; sample++)
-				{
-					const float point[3] = {
-						offset[0] + x0 + (x1 - x0) * sampleFractions[sample][0],
-						offset[1] + y0 + (y1 - y0) * sampleFractions[sample][1],
-						top + 1.0f
-					};
-					blocked = PointInWorldSolid(bsp, header, point);
-				}
-				if (blocked)
-				{
-					walkableCells[static_cast<size_t>(row) * columns + column] = 0;
-					foundWorldIntersection = true;
-				}
-			}
-		}
+			std::vector<ButtonClipPoint> polygon = walkable[fragment];
+			CleanButtonClipPolygon(polygon);
+			if (polygon.size() < 3)
+				continue;
+			if (ButtonClipSignedArea(polygon) < 0.0f)
+				std::reverse(polygon.begin(), polygon.end());
 
-		if (!foundWorldIntersection)
-		{
-			const float gold[4][3] = {
-				{ offset[0] + minsX, offset[1] + minsY, top },
-				{ offset[0] + maxsX, offset[1] + minsY, top },
-				{ offset[0] + maxsX, offset[1] + maxsY, top },
-				{ offset[0] + minsX, offset[1] + maxsY, top }
-			};
 			const int base = static_cast<int>(out.verts.size() / 3);
-			for (int i = 0; i < 4; i++)
+			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
 			{
+				const float gold[3] = { polygon[vertex].x, polygon[vertex].y, top };
 				float point[3];
-				ToRecast(gold[i], point);
+				ToRecast(gold, point);
 				out.verts.insert(out.verts.end(), point, point + 3);
 			}
-			out.tris.push_back(base);
-			out.tris.push_back(base + 1);
-			out.tris.push_back(base + 2);
-			out.triOwners.push_back(ownerId);
-			out.tris.push_back(base);
-			out.tris.push_back(base + 2);
-			out.tris.push_back(base + 3);
-			out.triOwners.push_back(ownerId);
-			return;
-		}
-
-		for (int row = 0; row < rows; row++)
-		{
-			const float y0 = minsY + depth * row / rows;
-			const float y1 = minsY + depth * (row + 1) / rows;
-			for (int column = 0; column < columns; column++)
+			for (size_t corner = 1; corner + 1 < polygon.size(); corner++)
 			{
-				if (!walkableCells[static_cast<size_t>(row) * columns + column])
-					continue;
-				const float x0 = minsX + width * column / columns;
-				const float x1 = minsX + width * (column + 1) / columns;
-				const float gold[4][3] = {
-					{ offset[0] + x0, offset[1] + y0, top },
-					{ offset[0] + x1, offset[1] + y0, top },
-					{ offset[0] + x1, offset[1] + y1, top },
-					{ offset[0] + x0, offset[1] + y1, top }
-				};
-				const int base = static_cast<int>(out.verts.size() / 3);
-				for (int i = 0; i < 4; i++)
-				{
-					float point[3];
-					ToRecast(gold[i], point);
-					out.verts.insert(out.verts.end(), point, point + 3);
-				}
 				out.tris.push_back(base);
-				out.tris.push_back(base + 1);
-				out.tris.push_back(base + 2);
-				out.triOwners.push_back(ownerId);
-				out.tris.push_back(base);
-				out.tris.push_back(base + 2);
-				out.tris.push_back(base + 3);
+				out.tris.push_back(base + static_cast<int>(corner));
+				out.tris.push_back(base + static_cast<int>(corner + 1));
 				out.triOwners.push_back(ownerId);
 			}
 		}
@@ -1467,10 +1594,10 @@ namespace
 
 		// High precision keeps long BSP edges on the same line bucket without
 		// accumulating a visible perpendicular drift.
-		const int qx = static_cast<int>(floorf(ux * 8192.0f + 0.5f));
-		const int qz = static_cast<int>(floorf(uz * 8192.0f + 0.5f));
-		dirX = static_cast<float>(qx) / 8192.0f;
-		dirZ = static_cast<float>(qz) / 8192.0f;
+		const int qx = static_cast<int>(floorf(ux * 2048.0f + 0.5f));
+		const int qz = static_cast<int>(floorf(uz * 2048.0f + 0.5f));
+		dirX = static_cast<float>(qx) / 2048.0f;
+		dirZ = static_cast<float>(qz) / 2048.0f;
 		const float quantizedLength = sqrtf(dirX * dirX + dirZ * dirZ);
 		if (quantizedLength > 0.001f)
 		{
@@ -1982,6 +2109,151 @@ namespace
 	}
 
 
+	struct NearDirectEdgeCandidate
+	{
+		int leftPoly, leftEdge;
+		int rightPoly, rightEdge;
+		float error;
+	};
+
+	// A final adjacency pass bridges small BSP seams whose edges are almost,
+	// but not bit-for-bit, coincident. Detour portals use the source edge, so
+	// exact shared vertex coordinates are not required for the link itself.
+	void LinkNearDirectPolygonEdges(const std::vector<DirectPolygon> &polygons,
+		const std::vector<float> &vertices, float edgeTolerance,
+		std::vector<std::vector<int> > &neighbours)
+	{
+		if (edgeTolerance < 0.03125f) edgeTolerance = 0.03125f;
+		if (edgeTolerance > 1.0f) edgeTolerance = 1.0f;
+		const int offsetSearch = static_cast<int>(ceilf(edgeTolerance * 8.0f)) + 1;
+		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
+		groups.reserve(polygons.size() * 2);
+
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+			{
+				const float *a = &vertices[polygons[poly].verts[edge] * 3];
+				const float *b = &vertices[polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()] * 3];
+				bool forward = false;
+				float dirX = 0.0f, dirZ = 0.0f;
+				const DirectLineKey key = MakeDirectLineKey(a, b, forward, dirX, dirZ);
+				const float t0 = DirectLineParameter(a, dirX, dirZ);
+				const float t1 = DirectLineParameter(b, dirX, dirZ);
+				if (fabsf(t1 - t0) <= 0.25f)
+					continue;
+
+				DirectLineGroup &group = groups[key];
+				if (group.edges.empty())
+				{
+					group.dirX = dirX;
+					group.dirZ = dirZ;
+				}
+				DirectLineRef ref;
+				ref.poly = static_cast<int>(poly);
+				ref.edge = static_cast<int>(edge);
+				ref.forward = forward;
+				ref.t0 = t0;
+				ref.t1 = t1;
+				group.edges.push_back(ref);
+			}
+		}
+
+		std::vector<NearDirectEdgeCandidate> candidates;
+		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+			groupIt = groups.begin(); groupIt != groups.end(); ++groupIt)
+		{
+			const DirectLineKey &groupKey = groupIt->first;
+			const DirectLineGroup &group = groupIt->second;
+			for (size_t i = 0; i < group.edges.size(); i++)
+			{
+				const DirectLineRef &left = group.edges[i];
+				for (int offsetDelta = -offsetSearch; offsetDelta <= offsetSearch; offsetDelta++)
+				{
+					DirectLineKey otherKey = groupKey;
+					otherKey.offset += offsetDelta;
+					if (otherKey.offset < groupKey.offset)
+						continue; // Visit each pair of offset buckets only once.
+					std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+						otherIt = groups.find(otherKey);
+					if (otherIt == groups.end())
+						continue;
+					const DirectLineGroup &otherGroup = otherIt->second;
+					for (size_t j = 0; j < otherGroup.edges.size(); j++)
+					{
+						const DirectLineRef &right = otherGroup.edges[j];
+						if (left.poly == right.poly || left.forward == right.forward ||
+							(neighbours[left.poly][left.edge] >= 0) ||
+							(neighbours[right.poly][right.edge] >= 0))
+							continue;
+						if (otherKey.offset == groupKey.offset && left.poly > right.poly)
+							continue;
+
+						const float leftLow = fminf(left.t0, left.t1);
+						const float leftHigh = fmaxf(left.t0, left.t1);
+						const float rightLow = fminf(right.t0, right.t1);
+						const float rightHigh = fmaxf(right.t0, right.t1);
+						const float overlapLow = fmaxf(leftLow, rightLow);
+						const float overlapHigh = fminf(leftHigh, rightHigh);
+						if (overlapHigh - overlapLow < 0.5f)
+							continue;
+
+						const std::vector<int> &leftVerts = polygons[left.poly].verts;
+					const std::vector<int> &rightVerts = polygons[right.poly].verts;
+					const float *leftA = &vertices[leftVerts[left.edge] * 3];
+					const float *leftB = &vertices[leftVerts[(left.edge + 1) % leftVerts.size()] * 3];
+					const float *rightA = &vertices[rightVerts[right.edge] * 3];
+					const float *rightB = &vertices[rightVerts[(right.edge + 1) % rightVerts.size()] * 3];
+					const float leftOffsetA = DirectLineOffset(leftA, group.dirX, group.dirZ);
+					const float leftOffsetB = DirectLineOffset(leftB, group.dirX, group.dirZ);
+					const float rightOffsetA = DirectLineOffset(rightA, group.dirX, group.dirZ);
+					const float rightOffsetB = DirectLineOffset(rightB, group.dirX, group.dirZ);
+					const float lateralGap = fmaxf(fabsf(leftOffsetA - rightOffsetA),
+						fabsf(leftOffsetB - rightOffsetB));
+					if (lateralGap > edgeTolerance + 0.001f)
+						continue;
+
+					float leftLowPoint[3], leftHighPoint[3], rightLowPoint[3], rightHighPoint[3];
+					DirectEdgePointAt(left, overlapLow, polygons, vertices, leftLowPoint);
+					DirectEdgePointAt(left, overlapHigh, polygons, vertices, leftHighPoint);
+					DirectEdgePointAt(right, overlapLow, polygons, vertices, rightLowPoint);
+					DirectEdgePointAt(right, overlapHigh, polygons, vertices, rightHighPoint);
+					const float lowHeightGap = fabsf(leftLowPoint[1] - rightLowPoint[1]);
+					const float highHeightGap = fabsf(leftHighPoint[1] - rightHighPoint[1]);
+					if (lowHeightGap > MAX_CLIMB + 0.001f || highHeightGap > MAX_CLIMB + 0.001f)
+						continue;
+
+					NearDirectEdgeCandidate candidate;
+					candidate.leftPoly = left.poly;
+					candidate.leftEdge = left.edge;
+					candidate.rightPoly = right.poly;
+					candidate.rightEdge = right.edge;
+					candidate.error = lateralGap + fmaxf(lowHeightGap, highHeightGap) * 0.001f;
+					candidates.push_back(candidate);
+					if (candidates.size() > 250000)
+						break;
+				}
+				if (candidates.size() > 250000)
+					break;
+			}
+			if (candidates.size() > 250000)
+				break;
+		}
+
+		std::sort(candidates.begin(), candidates.end(),
+			[](const NearDirectEdgeCandidate &a, const NearDirectEdgeCandidate &b)
+			{ return a.error < b.error; });
+		for (size_t i = 0; i < candidates.size(); i++)
+		{
+			const NearDirectEdgeCandidate &candidate = candidates[i];
+			if (neighbours[candidate.leftPoly][candidate.leftEdge] >= 0 ||
+				neighbours[candidate.rightPoly][candidate.rightEdge] >= 0)
+				continue;
+			neighbours[candidate.leftPoly][candidate.leftEdge] = candidate.rightPoly;
+			neighbours[candidate.rightPoly][candidate.rightEdge] = candidate.leftPoly;
+		}
+	}
+
 	float DirectClipAreaXZ(const std::vector<float> &polygon)
 	{
 		double area = 0.0;
@@ -2164,6 +2436,12 @@ namespace
 			{
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
 				if (obstacle.ownerId == triangleOwner)
+					continue;
+				const bool liesOnObstacleTop =
+					fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
+					fabsf(b[1] - obstacle.maxZ) <= 0.5f &&
+					fabsf(c[1] - obstacle.maxZ) <= 0.5f;
+				if (liesOnObstacleTop)
 					continue;
 				if (floorHeight < obstacle.minZ - 0.5f ||
 					floorHeight > obstacle.maxZ + 0.5f)
@@ -2456,6 +2734,10 @@ namespace
 			}
 		}
 
+		// Then bridge small near-coincident edge seams (for example, button tops
+		// meeting worldspawn floors whose BSP vertices differ by a fraction).
+		LinkNearDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance, neighbours);
+
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
@@ -2675,7 +2957,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 39;
+		const unsigned int version = 40;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2708,7 +2990,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 39 &&
+			magic == 0x4D4E5753 && version == 40 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
