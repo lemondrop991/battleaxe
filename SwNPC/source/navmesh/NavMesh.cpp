@@ -2238,6 +2238,7 @@ namespace
 			}
 			if (candidates.size() > 250000)
 				break;
+			}
 		}
 
 		std::sort(candidates.begin(), candidates.end(),
