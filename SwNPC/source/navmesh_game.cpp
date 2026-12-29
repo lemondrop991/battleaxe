@@ -86,7 +86,7 @@ static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam tr
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
 static const int NAVMESH_DEBUG_MAX_EDGES = 8;
 static const int NAVMESH_DEBUG_MAX_CROUCH_POLYGONS = 2;
-static const int NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE = 12;
+static const int NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE = 16;
 static int s_debugBeamsRemaining = 0;
 
 static bool ConsumeNavMeshDebugBeam(void)
@@ -725,9 +725,9 @@ void NavMeshFrame(void)
 			cursorPoint.x, cursorPoint.y, cursorPoint.z
 		};
 		DrawAimCross(cursorPoint, onNavMesh);
-		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f,
 			NAVMESH_DEBUG_MAX_CROUCH_POLYGONS, DrawCrouchOverlayPolygon);
+		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
