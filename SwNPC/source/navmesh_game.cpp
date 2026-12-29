@@ -585,8 +585,9 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
-		// Keep the cursor at the exact BSP trace point. The selected polygon
-		// inspector uses point-in-polygon containment, not nearest-poly snapping.
+		// Preserve the exact traced horizontal position. If the trace endpoint
+		// is vertically inside geometry, the inspector lifts only its displayed
+		// cursor to the floor polygon directly beneath the same X/Y location.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;

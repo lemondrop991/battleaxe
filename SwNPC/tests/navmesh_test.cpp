@@ -543,8 +543,10 @@ int main()
 
 		const Point belowFloor = { -400, 0, -64 };
 		const bool recovered = built && mesh.VisitPolygonAtPoint(belowFloor, info, 0);
-		Check(recovered && fabsf(info.surfacePosition.z) < 0.5f,
-			"direct BSP debug: cursor below the floor projects vertically back onto the same polygon");
+		Check(recovered && fabsf(info.surfacePosition.x - belowFloor.x) < 0.01f &&
+			fabsf(info.surfacePosition.y - belowFloor.y) < 0.01f &&
+			fabsf(info.surfacePosition.z) < 0.5f,
+			"direct BSP debug: cursor below the floor projects vertically without changing horizontal position");
 
 		const Point justOutside = { -400, 257, 0 };
 		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
