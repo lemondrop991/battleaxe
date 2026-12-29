@@ -105,6 +105,17 @@ struct Map
 		entityFace = false;
 	}
 
+	void RampX(float x0, float y0, float x1, float y1, float z0, float z1)
+	{
+		const float q[4][3] = {
+			{ x0, y0, z0 }, { x1, y0, z1 },
+			{ x1, y1, z1 }, { x0, y1, z0 }
+		};
+		const float slope = (z1 - z0) / (x1 - x0);
+		const float normalLength = sqrtf(slope * slope + 1.0f);
+		Face(q, -slope / normalLength, 0.0f, 1.0f / normalLength);
+	}
+
 	void WorldSolidOnPlane(float normalX, float normalY, float planeDist)
 	{
 		worldSolidOnPositiveX = true;
@@ -529,6 +540,49 @@ int main()
 			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
 			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
 	}
+
+	{ // a long func_button edge stitches to multiple shorter worldspawn ramp edges
+		Map m;
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		// The ramp is trimmed by the button's solid footprint and 16-unit
+		// obstacle padding, leaving two shorter worldspawn edges at x=80.
+		m.RampX(80, -64, 256, 0, 58, 72);
+		m.RampX(80, 0, 256, 64, 58, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspMergePasses = 0; // Keep the two worldspawn edge segments distinct.
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point button = { 0, -32, 72 };
+		const Point ramp = { 180, -32, 58.0f + (100.0f / 176.0f) * 14.0f };
+		const int pathCount = Path(m, ramp, button, p, partial, &settings);
+		swnav::PolygonDebugInfo info;
+		Check(built && pathCount >= 2 && !partial &&
+			mesh.VisitPolygonAtPoint(button, info, 0) && info.connectedPolygons > 0,
+			"direct BSP: func_button stitches its long edge to multiple shorter worldspawn ramp edges");
+	}
+	{ // button stitching never bridges a gap beyond the GoldSrc climb limit
+		Map m;
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		m.RampX(80, -64, 256, 0, 30, 70);
+		m.RampX(80, 0, 256, 64, 30, 70);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspMergePasses = 0;
+		const Point button = { 0, -32, 72 };
+		const Point ramp = { 180, -32, 30.0f + (100.0f / 176.0f) * 40.0f };
+		const int pathCount = Path(m, ramp, button, p, partial, &settings);
+		Check(pathCount == 0 || partial,
+			"direct BSP: func_button stitching rejects a ramp edge above MAX_CLIMB");
+	}
+
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
 		platform.brushEntityClass = "func_plat";
