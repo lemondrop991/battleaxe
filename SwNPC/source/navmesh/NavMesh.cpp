@@ -53,12 +53,14 @@ namespace
 	{
 		std::vector<float> footprint; // Recast XZ pairs; orientation is checked during clipping.
 		float minZ, maxZ;
+		int ownerId;
 	};
 
 	struct Geometry
 	{
 		std::vector<float> verts; // Recast coordinates (Y up)
 		std::vector<int> tris;
+		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
 	};
 
@@ -138,7 +140,7 @@ namespace
 	}
 
 	void AddModel(const unsigned char *bsp, const Header &header, int modelIndex,
-		const float *offset, Geometry &out, const float *angles = 0)
+		const float *offset, Geometry &out, const float *angles = 0, int ownerId = 0)
 	{
 		int numModels, numFaces, numPlanes, numVerts, numEdges, numSurfEdges, numTexInfo;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -229,6 +231,7 @@ namespace
 				out.tris.push_back(a);
 				out.tris.push_back(b);
 				out.tris.push_back(c);
+				out.triOwners.push_back(ownerId);
 			}
 		}
 	}
@@ -244,11 +247,12 @@ namespace
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 	}
 
-	// Trigger-only breakables are blockers, not walkable BSP surfaces. Build a
-	// convex XY footprint from every transformed brush vertex; the direct
-	// generator clips floor triangles against this solid volume later.
-	void AddBreakableObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
-		const float *offset, const float *angles, Geometry &out)
+	// Solid brush entities occupy collision volume as well as exposing walkable
+	// top faces. Build a convex XY footprint so direct BSP generation clips
+	// other floors passing through the solid volume. The owner's own faces
+	// remain walkable and are exempt from their own obstacle.
+	void AddBrushObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
+		const float *offset, const float *angles, int ownerId, Geometry &out)
 	{
 		int numModels, numFaces, numVerts, numEdges, numSurfEdges;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -340,6 +344,7 @@ namespace
 		DirectObstacle obstacle;
 		obstacle.minZ = minZ;
 		obstacle.maxZ = maxZ;
+		obstacle.ownerId = ownerId;
 		for (size_t i = 0; i < hull.size(); i++)
 		{
 			obstacle.footprint.push_back(hull[i].x);
@@ -367,24 +372,22 @@ namespace
 		return true;
 	}
 
-	// Include static brush models that occupy geometry in the map's initial
-	// state. Trigger-only breakables become solid direct-generator obstacles;
-	// damageable breakables are excluded from navigation geometry.
-	// Moving doors, platforms, trains and rotating brushes remain excluded.
+	// Include solid brush-model entities as BSP geometry at their map-start
+	// transform, just like worldspawn. Non-solid trigger volumes are ignored.
+	// func_breakable keeps its special behavior: trigger-only becomes an
+	// obstacle, while damageable breakables are excluded entirely.
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
 		bool directGeometry)
 	{
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
-
+		int nextOwnerId = 1;
 		while (p < end)
 		{
 			while (p < end && *p != '{')
 				p++;
-
 			if (p >= end)
 				break;
-
 			p++;
 
 			std::string key, value, className, model;
@@ -404,33 +407,70 @@ namespace
 				else if (key == "angle")
 				{
 					const float angle = static_cast<float>(atof(value.c_str()));
-					if (angle == -1.0f) angles[0] = -90.0f; // GoldSrc special up direction.
-					else if (angle == -2.0f) angles[0] = 90.0f; // GoldSrc special down direction.
+					if (angle == -1.0f) angles[0] = -90.0f;
+					else if (angle == -2.0f) angles[0] = 90.0f;
 					else angles[1] = angle;
 				}
 				else if (key == "spawnflags")
 					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
 
+			const bool hasBrushModel = model.size() > 1 && model[0] == '*';
+			const bool isBreakable = className == "func_breakable";
 			const bool triggerOnlyBreakable =
-				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
-			const bool staticBrush = directGeometry ?
-				(className == "func_wall" || className == "func_wall_toggle" ||
-					className == "func_button" || className == "func_conveyor" ||
-					triggerOnlyBreakable) :
-				(className == "func_wall" || className == "func_wall_toggle" ||
-					className == "func_button" || triggerOnlyBreakable);
-			if (model.size() > 1 && model[0] == '*' && staticBrush)
+				isBreakable && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
+			const int modelIndex = hasBrushModel ? atoi(model.c_str() + 1) : -1;
+			const int ownerId = nextOwnerId++;
+
+			if (!hasBrushModel)
+				continue;
+
+			if (directGeometry)
 			{
-				if (directGeometry && triggerOnlyBreakable)
-					AddBreakableObstacle(bsp, header, atoi(model.c_str() + 1), origin, angles, out);
-				else
-					AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
+				// Preserve the existing func_breakable contract.
+				if (isBreakable)
+				{
+					if (triggerOnlyBreakable)
+						AddBrushObstacle(bsp, header, modelIndex, origin, angles, ownerId, out);
+					continue; // Damageable breakables are ignored entirely.
+				}
+
+				// Trigger volumes and known non-solid brush entities are not floors.
+				if (className == "worldspawn" ||
+					className.compare(0, 8, "trigger_") == 0 ||
+					className == "func_illusionary" ||
+					className == "func_water" ||
+					className == "func_ladder" ||
+					className == "func_areaportal" ||
+					className == "func_bomb_target" ||
+					className == "func_buyzone" ||
+					className == "func_escapezone" ||
+					className == "func_hostage_rescue" ||
+					className == "func_vip_safetyzone" ||
+					className == "func_recharge" ||
+					className == "func_healthcharger")
+					continue;
+
+				// Remaining brush models (buttons, doors, platforms, trains,
+				// conveyors, rotating brushes, walls and custom func_* models)
+				// contribute walkable faces and block floors through their solid
+				// volume. Their own faces are exempt from their obstacle.
+				AddModel(bsp, header, modelIndex, origin, out, angles, ownerId);
+				AddBrushObstacle(bsp, header, modelIndex, origin, angles, ownerId, out);
+			}
+			else
+			{
+				// Keep legacy Recast entity selection unchanged.
+				const bool legacyBrush =
+					className == "func_wall" || className == "func_wall_toggle" ||
+					className == "func_button" || triggerOnlyBreakable;
+				if (legacyBrush)
+					AddModel(bsp, header, modelIndex, origin, out, angles, ownerId);
 			}
 		}
 	}
 
-	struct GapFill
+	struct GapFill	struct GapFill
 	{
 		int x, z;
 		unsigned short floor;
@@ -994,14 +1034,12 @@ namespace
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance, settings.bspVertexTolerance,
-			settings.bspEdgeTolerance, settings.bspObstaclePadding,
-			settings.bspHullFloorOffset
+			settings.bspEdgeTolerance, settings.bspObstaclePadding
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
 			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells,
-			settings.bspMergePasses, settings.bspMaxPolygonVertices,
-			settings.bspStandHull, settings.bspCrouchHull
+			settings.bspMergePasses, settings.bspMaxPolygonVertices
 		};
 		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
 		for (size_t i = 0; i < sizeof(floats); i++)
@@ -1916,11 +1954,15 @@ namespace
 			fragments[0].insert(fragments[0].end(), c, c + 3);
 
 			const float floorHeight = (a[1] + b[1] + c[1]) / 3.0f;
+			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
+				geometry.triOwners[tri / 3] : 0;
 			for (size_t obstacleIndex = 0;
 				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
 				obstacleIndex++)
 			{
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
+				if (obstacle.ownerId == triangleOwner)
+					continue;
 				if (floorHeight < obstacle.minZ - 0.5f ||
 					floorHeight > obstacle.maxZ + 0.5f)
 					continue;
@@ -2280,7 +2322,7 @@ namespace
 		const int vertexCount = static_cast<int>(keptVertices.size() / 3);
 		std::vector<unsigned short> polys(polyCount * nvp * 2, 0xffff);
 		std::vector<unsigned char> areas(polyCount, AREA_STAND);
-		std::vector<unsigned short> flags(polyCount, 0);
+		std::vector<unsigned short> flags(polyCount, 1);
 		for (size_t oldPoly = 0; oldPoly < polygons.size(); oldPoly++)
 		{
 			const int newPoly = polyRemap[oldPoly];
@@ -2431,7 +2473,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 34;
+		const unsigned int version = 35;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2464,7 +2506,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 34 &&
+			magic == 0x4D4E5753 && version == 35 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -3159,114 +3201,7 @@ namespace swnav
 		return removed;
 	}
 
-	int NavMesh::ClassifyBatch(PointClassifier classifier, int startPoly, int maxPolys,
-		int *removedCount, int *crouchCount)
-	{
-		if (removedCount) *removedCount = 0;
-		if (crouchCount) *crouchCount = 0;
-		if (!IsLoaded() || !classifier || maxPolys <= 0)
-			return startPoly;
-
-		const dtMeshTile *tile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
-		const dtPolyRef base = m_mesh->getPolyRefBase(tile);
-		int removed = 0;
-		const int totalPolys = tile->header->polyCount;
-		if (startPoly < 0) startPoly = 0;
-		if (startPoly > totalPolys) startPoly = totalPolys;
-		int endPoly = startPoly + maxPolys;
-		if (endPoly > totalPolys) endPoly = totalPolys;
-		for (int i = startPoly; i < endPoly; i++)
-		{
-			float centre[3], onSurface[3];
-			PolyCentre(tile, &tile->polys[i], centre);
-			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
-				dtVcopy(centre, onSurface);
-
-			// GoldSrc hulls remain axis-aligned on ramps. Pass the slope factor
-			// separately so the game-side classifier can scale it to the selected
-			// standing or crouching hull's horizontal footprint.
-			const dtPoly &poly = tile->polys[i];
-			// Sum a fan over the whole polygon instead of assuming the first
-			// three vertices are non-collinear. BSP faces can contain collinear
-			// edge points after convex merging.
-			const float *origin = &tile->verts[poly.verts[0] * 3];
-			float normalX = 0.0f, normalY = 0.0f, normalZ = 0.0f;
-			for (int fan = 1; fan + 1 < poly.vertCount; fan++)
-			{
-				const float *b = &tile->verts[poly.verts[fan] * 3];
-				const float *c = &tile->verts[poly.verts[fan + 1] * 3];
-				const float ab[3] = { b[0] - origin[0], b[1] - origin[1], b[2] - origin[2] };
-				const float ac[3] = { c[0] - origin[0], c[1] - origin[1], c[2] - origin[2] };
-				normalX += ab[1] * ac[2] - ab[2] * ac[1];
-				normalY += ab[2] * ac[0] - ab[0] * ac[2];
-				normalZ += ab[0] * ac[1] - ab[1] * ac[0];
-			}
-			if (normalY < 0.0f)
-			{
-				normalX = -normalX;
-				normalY = -normalY;
-				normalZ = -normalZ;
-			}
-			const float supportLiftScale = normalY > 0.001f ?
-				(fabsf(normalX) + fabsf(normalZ)) / normalY : 0.0f;
-
-			// Collision-test the polygon's centre against the selected hull.
-			unsigned char area = classifier(ToGold(centre), supportLiftScale);
-			if (area != AREA_STAND && area != AREA_CROUCH)
-			{
-				m_mesh->setPolyFlags(base | i, 0);
-				removed++;
-				continue;
-			}
-
-			// Classify the polygon by its surface centre. Rejecting an entire
-			// large BSP face because one arbitrary interior probe touches a clip
-			// brush removes otherwise valid floor regions. Runtime hull movement
-			// remains responsible for local collision response.
-
-			if (area == 0)
-			{
-				m_mesh->setPolyFlags(base | i, 0);
-				removed++;
-			}
-			else
-			{
-				m_mesh->setPolyArea(base | i, area);
-				m_mesh->setPolyFlags(base | i, 1);
-				if (area == AREA_CROUCH && crouchCount)
-					(*crouchCount)++;
-			}
-		}
-		if (removedCount) *removedCount = removed;
-		return endPoly;
-	}
-
-	int NavMesh::Classify(PointClassifier classifier, int *crouchCount)
-	{
-		if (crouchCount)
-			*crouchCount = 0;
-		int cursor = 0;
-		int totalRemoved = 0;
-		int totalCrouch = 0;
-		const int totalPolys = PolyCount();
-		while (cursor < totalPolys)
-		{
-			int removed = 0;
-			int crouch = 0;
-			const int next = ClassifyBatch(classifier, cursor, 512, &removed, &crouch);
-			if (next <= cursor)
-				break;
-			cursor = next;
-			totalRemoved += removed;
-			totalCrouch += crouch;
-		}
-		if (crouchCount)
-			*crouchCount = totalCrouch;
-		return totalRemoved;
-	}
-
-
-	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
+	void NavMesh::VisitEdgesNear	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
 	{
 		if (!IsLoaded() || !visit || radius < 0.0f || maxEdges <= 0)
 			return;

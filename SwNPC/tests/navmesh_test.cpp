@@ -137,14 +137,7 @@ struct Map
 	}
 };
 
-static unsigned char AllowTestFloor(const Point &floor, float supportLift)
-{
-	(void)floor;
-	(void)supportLift;
-	return 1; // stand
-}
-
-static int failures = 0;
+static int failures = 0;static int failures = 0;
 
 static void Check(bool ok, const char *what)
 {
@@ -193,7 +186,6 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 	}
 
 	if (settings && settings->generatorMode == 2)
-		mesh.Classify(AllowTestFloor, 0); // Offline tests have no GoldSrc collision engine.
 
 	return mesh.FindPath(a, b, points, 32, 0.0f, &partial);
 }
@@ -355,18 +347,59 @@ int main()
 		Check(disconnected == 0 || isolatedPartial,
 			"direct BSP: neighbour index does not jump to the following unrelated polygon");
 	}
-	{ // direct mode includes static func_wall_toggle brush geometry
+	{ // generic solid brush entities add top faces and clip geometry through their volume
 		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.brushEntityClass = "func_wall_toggle";
-		m.EntityFloor(0, -256, 512, 256, 0);
+		m.Floor(-512, -256, 512, 256, 0);
+		m.brushEntityClass = "func_button";
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
+		settings.bspObstaclePadding = 16.0f;
 		const Point low = { -400, 0, 0 };
 		const Point high = { 400, 0, 0 };
 		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: func_wall_toggle walkable brush faces are included");
+		bool wrapsAround = false;
+		for (int i = 1; i + 1 < n; i++)
+			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
+		Check(n >= 3 && !partial && wrapsAround,
+			"direct BSP: func_button solid volume removes the underlying floor path");
+
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonTop = { 0, 0, 72 };
+		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
+			"direct BSP: func_button top face is retained as walkable ground");
+	}
+	{ // platforms and other func_* brush models can provide ground; triggers cannot
+		Map platform;
+		platform.brushEntityClass = "func_plat";
+		platform.EntityFloor(-128, -128, 128, 128, 64);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = platform.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point platformTop = { 0, 0, 64 };
+		Check(built && mesh.VisitPolygonAtPoint(platformTop, info, 0) &&
+			fabsf(info.surfacePosition.z - 64.0f) < 0.1f,
+			"direct BSP: func_plat brush model contributes walkable top geometry");
+
+		Map trigger;
+		trigger.brushEntityClass = "trigger_multiple";
+		trigger.EntityFloor(-128, -128, 128, 128, 64);
+		const std::vector<unsigned char> triggerBsp = trigger.Bsp();
+		NavMesh triggerMesh;
+		Check(!triggerMesh.Build(triggerBsp.data(), static_cast<int>(triggerBsp.size()),
+			settings, error, sizeof(error)),
+			"direct BSP: non-solid trigger brush volumes do not become walkable ground");
 	}
 	{ // trigger-only breakables become solid navmesh holes and paths wrap around them
 		Map m;
@@ -392,7 +425,6 @@ int main()
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
 		if (built)
-			mesh.Classify(AllowTestFloor, 0);
 		const Point insideBreakable = { 0, 0, 64 };
 		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
 			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
@@ -550,7 +582,6 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		if (built)
-			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		polygonEdgeCount = 0;
 		const Point hitAboveFloor = { -400, 0, 64 };
@@ -583,7 +614,6 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		if (built)
-			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		const Point gapHit = { 0, 0, 64 };
 		Check(built && !mesh.VisitPolygonAtPoint(gapHit, info, 0),
@@ -601,7 +631,6 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		if (built)
-			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		const Point outsideGround = { -400, 300, 0 };
 		const bool visibleSelection = built && mesh.VisitNearestPolygon(
@@ -638,7 +667,6 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		if (built)
-			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		const Point lowFloorHit = { -400, 0, 8 };
 		const bool selected = built && mesh.VisitPolygonAtPoint(lowFloorHit, info, 0);

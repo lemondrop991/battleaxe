@@ -57,9 +57,6 @@ namespace swnav
 		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..6; lower values keep the mesh more finely divided.
-		int bspStandHull; // GoldSrc TraceHull preset: 0=point, 1=human, 2=large, 3=head.
-		int bspCrouchHull; // GoldSrc TraceHull preset: 0=point, 1=human, 2=large, 3=head.
-		float bspHullFloorOffset; // Raise the bottom of the test hull above the sampled floor.
 
 		BuildSettings(void) :
 			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
@@ -68,8 +65,7 @@ namespace swnav
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
 			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f),
-			bspMergePasses(12), bspMaxPolygonVertices(6), bspStandHull(1), bspCrouchHull(3),
-			bspHullFloorOffset(2.0f) {}
+			bspMergePasses(12), bspMaxPolygonVertices(6) {}
 	};
 
 	class NavMesh
@@ -99,16 +95,12 @@ namespace swnav
 		typedef bool (*PointTest)(const Point &floor, bool crouch);
 		int Validate(PointTest test);
 
-		// Direct-geometry validation: return 0=blocked, 1=stand, 2=crouch.
-		// supportLiftScale is the per-unit slope correction; the classifier applies
-		// the selected GoldSrc hull's horizontal half-width.
-		typedef unsigned char (*PointClassifier)(const Point &floor, float supportLiftScale);
-		int Classify(PointClassifier classifier, int *crouchCount);
-		int ClassifyBatch(PointClassifier classifier, int startPoly, int maxPolys,
-			int *removedCount, int *crouchCount);
+		// Disables every polygon whose centre fails the test. Returns how many.
+		typedef bool (*PointTest)(const Point &floor, bool crouch);
+		int Validate(PointTest test);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
-		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
+		typedef bool (*PolygonVisibilityTest)		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
 		// Select the highest active polygon directly beneath a world trace point
 		// (5 units above, at most 120 units below), like ZBot's GetNavArea.
