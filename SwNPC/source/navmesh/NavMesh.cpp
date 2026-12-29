@@ -59,11 +59,19 @@ namespace
 		int ownerId;
 	};
 
+	struct DirectSurface
+	{
+		int firstVertex;
+		int vertexCount;
+		int firstTriangle;
+	};
+
 	struct Geometry
 	{
 		std::vector<float> verts; // Recast coordinates (Y up)
 		std::vector<int> tris;
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
+		std::vector<DirectSurface> surfaces; // Original BSP faces before fan triangulation.
 		std::vector<DirectObstacle> directObstacles;
 		std::unordered_set<int> buttonOwners;
 	};
@@ -216,6 +224,7 @@ namespace
 			float normal[3];
 			ToRecast(goldNormal, normal);
 
+			const int firstTriangle = static_cast<int>(out.tris.size() / 3);
 			for (int i = 1; i + 1 < added; i++)
 			{
 				int a = base, b = base + i, c = base + i + 1;
@@ -236,6 +245,11 @@ namespace
 				out.tris.push_back(b);
 				out.tris.push_back(c);
 				out.triOwners.push_back(ownerId);
+			}
+			if (added >= 3 && out.tris.size() / 3 > static_cast<size_t>(firstTriangle))
+			{
+				DirectSurface surface = { base, added, firstTriangle };
+				out.surfaces.push_back(surface);
 			}
 		}
 	}
@@ -536,6 +550,7 @@ namespace
 				std::reverse(polygon.begin(), polygon.end());
 
 			const int base = static_cast<int>(out.verts.size() / 3);
+			const int firstTriangle = static_cast<int>(out.tris.size() / 3);
 			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
 			{
 				const float gold[3] = { polygon[vertex].x, polygon[vertex].y, top };
@@ -549,6 +564,13 @@ namespace
 				out.tris.push_back(base + static_cast<int>(corner));
 				out.tris.push_back(base + static_cast<int>(corner + 1));
 				out.triOwners.push_back(ownerId);
+			}
+			if (polygon.size() >= 3)
+			{
+				DirectSurface surface = {
+					base, static_cast<int>(polygon.size()), firstTriangle
+				};
+				out.surfaces.push_back(surface);
 			}
 		}
 	}
@@ -3294,22 +3316,100 @@ namespace
 	struct DirectCeiling { std::vector<float> footprint;float minX,maxX,minZ,maxZ,heightX,heightZ,heightOffset; };
 	unsigned long long DirectCeilingCellKey(int x,int z)
 	{return (static_cast<unsigned long long>(static_cast<unsigned int>(x))<<32)|static_cast<unsigned int>(z);}
-	bool BuildDirectCeiling(const float*a,const float*b,const float*c,float slopeCosine,DirectCeiling&out)
+	bool BuildDirectCeiling(const Geometry &geometry, const DirectSurface &surface,
+		float slopeCosine, DirectCeiling &out)
 	{
-		const float ab[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]},ac[3]={c[0]-a[0],c[1]-a[1],c[2]-a[2]};
-		const float n[3]={ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]};
-		const float len=sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);if(len<=0.001f||n[1]/len>-slopeCosine)return false;
-		const float d=n[0]*a[0]+n[1]*a[1]+n[2]*a[2];out.heightX=-n[0]/n[1];out.heightZ=-n[2]/n[1];out.heightOffset=d/n[1];
+		if (surface.vertexCount < 3 || surface.firstVertex < 0 ||
+			static_cast<size_t>(surface.firstVertex + surface.vertexCount) * 3 > geometry.verts.size() ||
+			surface.firstTriangle < 0 ||
+			static_cast<size_t>(surface.firstTriangle * 3 + 2) >= geometry.tris.size())
+			return false;
+
+		const int ia = geometry.tris[surface.firstTriangle * 3];
+		const int ib = geometry.tris[surface.firstTriangle * 3 + 1];
+		const int ic = geometry.tris[surface.firstTriangle * 3 + 2];
+		if (ia < 0 || ib < 0 || ic < 0 ||
+			static_cast<size_t>(ia * 3 + 2) >= geometry.verts.size() ||
+			static_cast<size_t>(ib * 3 + 2) >= geometry.verts.size() ||
+			static_cast<size_t>(ic * 3 + 2) >= geometry.verts.size())
+			return false;
+
+		const float *a = &geometry.verts[ia * 3];
+		const float *b = &geometry.verts[ib * 3];
+		const float *c = &geometry.verts[ic * 3];
+		const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+		const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+		const float n[3] = {
+			ab[1] * ac[2] - ab[2] * ac[1],
+			ab[2] * ac[0] - ab[0] * ac[2],
+			ab[0] * ac[1] - ab[1] * ac[0]
+		};
+		const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		if (len <= 0.001f || n[1] / len > -slopeCosine)
+			return false;
+
+		const float d = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
+		out.heightX = -n[0] / n[1];
+		out.heightZ = -n[2] / n[1];
+		out.heightOffset = d / n[1];
+
+		// A BSP face is convex, so expanding its original outline once is
+		// equivalent to expanding each fan triangle and unioning the results.
+		// It avoids re-clipping floor fragments against overlapping fan pieces.
 		std::vector<DirectFootprintPoint> points;
-		for(int v=0;v<3;v++){const float*p=v==0?a:(v==1?b:c);for(int k=0;k<4;k++)points.push_back(DirectFootprintPoint{p[0]+((k&1)?AGENT_RADIUS:-AGENT_RADIUS),p[2]+((k&2)?AGENT_RADIUS:-AGENT_RADIUS)});}
-		std::sort(points.begin(),points.end(),[](const DirectFootprintPoint&l,const DirectFootprintPoint&r){return l.x<r.x||(l.x==r.x&&l.z<r.z);});
+		points.reserve(static_cast<size_t>(surface.vertexCount) * 4);
+		for (int vertex = 0; vertex < surface.vertexCount; vertex++)
+		{
+			const float *p = &geometry.verts[(surface.firstVertex + vertex) * 3];
+			for (int corner = 0; corner < 4; corner++)
+			{
+				points.push_back(DirectFootprintPoint{
+					p[0] + ((corner & 1) ? AGENT_RADIUS : -AGENT_RADIUS),
+					p[2] + ((corner & 2) ? AGENT_RADIUS : -AGENT_RADIUS)
+				});
+			}
+		}
+
+		std::sort(points.begin(), points.end(),
+			[](const DirectFootprintPoint &left, const DirectFootprintPoint &right)
+			{
+				return left.x < right.x || (left.x == right.x && left.z < right.z);
+			});
+
 		std::vector<DirectFootprintPoint> hull;
-		for(size_t i=0;i<points.size();i++){while(hull.size()>=2&&DirectFootprintCross(hull[hull.size()-2],hull.back(),points[i])<=0.00001f)hull.pop_back();hull.push_back(points[i]);}
-		const size_t lower=hull.size();
-		for(size_t i=points.size()-1;i-- >0;){while(hull.size()>lower&&DirectFootprintCross(hull[hull.size()-2],hull.back(),points[i])<=0.00001f)hull.pop_back();hull.push_back(points[i]);}
-		if(hull.size()>1)hull.pop_back();if(hull.size()<3)return false;
-		out.footprint.clear();out.minX=out.minZ=FLT_MAX;out.maxX=out.maxZ=-FLT_MAX;
-		for(size_t i=0;i<hull.size();i++){out.footprint.push_back(hull[i].x);out.footprint.push_back(hull[i].z);out.minX=fminf(out.minX,hull[i].x);out.maxX=fmaxf(out.maxX,hull[i].x);out.minZ=fminf(out.minZ,hull[i].z);out.maxZ=fmaxf(out.maxZ,hull[i].z);}
+		hull.reserve(points.size() * 2);
+		for (size_t i = 0; i < points.size(); i++)
+		{
+			while (hull.size() >= 2 &&
+				DirectFootprintCross(hull[hull.size() - 2], hull.back(), points[i]) <= 0.00001f)
+				hull.pop_back();
+			hull.push_back(points[i]);
+		}
+		const size_t lower = hull.size();
+		for (size_t i = points.size() - 1; i-- > 0;)
+		{
+			while (hull.size() > lower &&
+				DirectFootprintCross(hull[hull.size() - 2], hull.back(), points[i]) <= 0.00001f)
+				hull.pop_back();
+			hull.push_back(points[i]);
+		}
+		if (hull.size() > 1)
+			hull.pop_back();
+		if (hull.size() < 3)
+			return false;
+
+		out.footprint.clear();
+		out.minX = out.minZ = FLT_MAX;
+		out.maxX = out.maxZ = -FLT_MAX;
+		for (size_t i = 0; i < hull.size(); i++)
+		{
+			out.footprint.push_back(hull[i].x);
+			out.footprint.push_back(hull[i].z);
+			out.minX = fminf(out.minX, hull[i].x);
+			out.maxX = fmaxf(out.maxX, hull[i].x);
+			out.minZ = fminf(out.minZ, hull[i].z);
+			out.maxZ = fmaxf(out.maxZ, hull[i].z);
+		}
 		return true;
 	}
 	void SplitDirectPolygonByFootprint(const std::vector<float>&source,const std::vector<float>&footprint,std::vector<std::vector<float> >&outside,std::vector<float>&inside)
@@ -3343,13 +3443,40 @@ namespace
 			std::vector<float> band;ClipDirectPolygonClearance(fit,gx,gz,offset,STAND_HEIGHT,false,band);if(!band.empty())crouch.push_back(band);
 		}fragments.swap(rebuilt);
 	}
-	void BuildDirectCeilingIndex(const Geometry&g,float slopeCosine,std::vector<DirectCeiling>&ceilings,std::unordered_map<unsigned long long,std::vector<int> >&grid,std::vector<int>&broad)
+	void BuildDirectCeilingIndex(const Geometry &geometry, float slopeCosine,
+		std::vector<DirectCeiling> &ceilings,
+		std::unordered_map<unsigned long long, std::vector<int> > &grid,
+		std::vector<int> &broad)
 	{
-		for(size_t t=0;t+2<g.tris.size();t+=3){const int a=g.tris[t],b=g.tris[t+1],c=g.tris[t+2];if(a<0||b<0||c<0||(size_t)(a*3+2)>=g.verts.size()||(size_t)(b*3+2)>=g.verts.size()||(size_t)(c*3+2)>=g.verts.size())continue;
-			DirectCeiling q;if(!BuildDirectCeiling(&g.verts[a*3],&g.verts[b*3],&g.verts[c*3],slopeCosine,q))continue;const int index=(int)ceilings.size();ceilings.push_back(q);
-			const int x0=(int)floorf(q.minX/256),x1=(int)floorf(q.maxX/256),z0=(int)floorf(q.minZ/256),z1=(int)floorf(q.maxZ/256);
-			const long long cells=(long long)(x1-x0+1)*(long long)(z1-z0+1);if(cells>256){broad.push_back(index);continue;}
-			for(int x=x0;x<=x1;x++)for(int z=z0;z<=z1;z++)grid[DirectCeilingCellKey(x,z)].push_back(index);}
+		// Index source BSP faces, not their fan triangles. The face hull is
+		// expanded once by the NPC footprint, eliminating overlapping duplicate
+		// ceiling candidates which otherwise fragment each floor region repeatedly.
+		for (size_t face = 0; face < geometry.surfaces.size(); face++)
+		{
+			DirectCeiling ceiling;
+			if (!BuildDirectCeiling(geometry, geometry.surfaces[face], slopeCosine, ceiling))
+				continue;
+
+			const int index = static_cast<int>(ceilings.size());
+			ceilings.push_back(ceiling);
+			const int x0 = static_cast<int>(floorf(ceiling.minX / 256.0f));
+			const int x1 = static_cast<int>(floorf(ceiling.maxX / 256.0f));
+			const int z0 = static_cast<int>(floorf(ceiling.minZ / 256.0f));
+			const int z1 = static_cast<int>(floorf(ceiling.maxZ / 256.0f));
+			const long long cells = static_cast<long long>(x1 - x0 + 1) *
+				static_cast<long long>(z1 - z0 + 1);
+			if (cells > 256)
+			{
+				broad.push_back(index);
+				continue;
+			}
+
+			for (int x = x0; x <= x1; x++)
+			{
+				for (int z = z0; z <= z1; z++)
+					grid[DirectCeilingCellKey(x, z)].push_back(index);
+			}
+		}
 	}
 	void ApplyDirectClearance(const float*a,const float*b,const float*c,std::vector<std::vector<float> >&fragments,std::vector<std::vector<float> >&crouch,std::vector<std::vector<float> >&blocked,const std::vector<DirectCeiling>&ceilings,const std::unordered_map<unsigned long long,std::vector<int> >&grid,const std::vector<int>&broad,std::vector<int>&marks,int mark)
 	{
