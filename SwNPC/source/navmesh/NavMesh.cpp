@@ -2391,7 +2391,7 @@ namespace swnav
 			linkIndex = sourceTile->links[linkIndex].next)
 		{
 			const dtLink &link = sourceTile->links[linkIndex];
-			if (!link.ref || link.edge >= sourcePoly->vertCount)
+			if (!link.ref)
 				continue;
 
 			const dtMeshTile *targetTile = 0;
