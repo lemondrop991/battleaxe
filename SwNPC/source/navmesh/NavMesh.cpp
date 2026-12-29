@@ -29,7 +29,6 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float MAX_CLIMB = 17.0f;
-	const int SF_BREAK_TRIGGER_ONLY = 1;
 
 	const unsigned char AREA_STAND = 1;
 	const unsigned char AREA_CROUCH = 2;
@@ -266,7 +265,6 @@ namespace
 			std::string key, value, className, model;
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
 			float angles[3] = { 0.0f, 0.0f, 0.0f };
-			int spawnFlags = 0;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
 				if (key == "classname")
@@ -284,8 +282,6 @@ namespace
 					else if (angle == -2.0f) angles[0] = 90.0f; // GoldSrc special down direction.
 					else angles[1] = angle;
 				}
-				else if (key == "spawnflags")
-					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
 
 			// These brush entities are static in the map's initial state. Include
