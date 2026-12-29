@@ -200,6 +200,85 @@ void NPC::Think(void)
 	MF_ExecuteForward(g_callThink_Post, (cell)ENTINDEX(m_iEntity));
 }
 
+namespace
+{
+	bool FindFuncButtonTopSupport(edict_t *self, const Vector &candidate,
+		const Vector &previous, float maxDrop, float maxRise,
+		Vector &supported, edict_t **groundEntity = 0)
+	{
+		if (FNullEnt(self))
+			return false;
+
+		const float sampleX[5] = {
+			candidate.x,
+			candidate.x + self->v.mins.x + 2.0f,
+			candidate.x + self->v.maxs.x - 2.0f,
+			candidate.x + self->v.mins.x + 2.0f,
+			candidate.x + self->v.maxs.x - 2.0f
+		};
+		const float sampleY[5] = {
+			candidate.y,
+			candidate.y + self->v.mins.y + 2.0f,
+			candidate.y + self->v.mins.y + 2.0f,
+			candidate.y + self->v.maxs.y - 2.0f,
+			candidate.y + self->v.maxs.y - 2.0f
+		};
+
+		bool found = false;
+		float bestFloor = -999999.0f;
+		int bestCoverage = 0;
+		edict_t *bestEntity = null;
+		for (int entityIndex = 1; entityIndex < gpGlobals->maxEntities; entityIndex++)
+		{
+			edict_t *other = INDEXENT(entityIndex);
+			if (FNullEnt(other) || other == self || other->v.solid != SOLID_BSP ||
+				strcmp(STRING(other->v.classname), "func_button") != 0)
+				continue;
+
+			const Vector mins = other->v.absmin;
+			const Vector maxs = other->v.absmax;
+			if (maxs.x <= mins.x || maxs.y <= mins.y || maxs.z <= mins.z)
+				continue;
+
+			const float floorOrigin = maxs.z - self->v.mins.z;
+			const float rise = floorOrigin - previous.z;
+			if (rise > maxRise + 0.5f || rise < -maxDrop)
+				continue;
+			if (floorOrigin < candidate.z - 0.5f ||
+				floorOrigin > previous.z + maxRise + 0.5f)
+				continue;
+
+			int coverage = 0;
+			for (int sample = 0; sample < 5; sample++)
+			{
+				if (sampleX[sample] >= mins.x && sampleX[sample] <= maxs.x &&
+					sampleY[sample] >= mins.y && sampleY[sample] <= maxs.y)
+					coverage++;
+			}
+			if (coverage <= 0)
+				continue;
+
+			if (!found || floorOrigin > bestFloor + 0.5f ||
+				(fabsf(floorOrigin - bestFloor) <= 0.5f && coverage > bestCoverage))
+			{
+				found = true;
+				bestFloor = floorOrigin;
+				bestCoverage = coverage;
+				bestEntity = other;
+			}
+		}
+
+		if (!found)
+			return false;
+
+		supported = candidate;
+		supported.z = bestFloor;
+		if (groundEntity)
+			*groundEntity = bestEntity;
+		return true;
+	}
+}
+
 void NPC::Spawn(Vector origin)
 {
 	pev->solid = SOLID_SLIDEBOX;
@@ -231,6 +310,18 @@ void NPC::Spawn(Vector origin)
 	}
 	else
 	{
+		Vector buttonSupport;
+		edict_t *buttonEntity = null;
+		if (FindFuncButtonTopSupport(m_iEntity, pev->origin, pev->origin,
+			4096.0f, 72.0f, buttonSupport, &buttonEntity))
+		{
+			pev->origin.z = buttonSupport.z;
+			SET_ORIGIN(m_iEntity, pev->origin);
+			pev->flags |= FL_ONGROUND;
+			pev->groundentity = buttonEntity;
+		}
+		else
+		{
 		// A spawn can be valid even when its floor is not represented in the
 		// navmesh. Trace five points across the foot print so SOLID_BSP brush
 		// entities (including func_button tops) can provide spawn support too.
@@ -280,6 +371,7 @@ void NPC::Spawn(Vector origin)
 			pev->flags |= FL_ONGROUND;
 			pev->groundentity = FNullEnt(floorEntities[median]) ?
 				INDEXENT(0) : floorEntities[median];
+		}
 		}
 	}
 
@@ -966,6 +1058,9 @@ namespace
 				// Ordinary noclip travel follows physical floor samples and uses
 				// the navmesh only for small synthetic bridge seams.
 				isGrounded = FindWalkableSupport(self, candidate, from, result);
+				if (!isGrounded)
+					isGrounded = FindFuncButtonTopSupport(self, candidate, from,
+						32.0f, 17.0f, result);
 				if (!isGrounded && FindNavMeshSupport(self, candidate, result))
 					isGrounded = true;
 			}
@@ -1102,7 +1197,16 @@ void NPC::MoveIgnoringWorld(void)
 				Vector supported;
 				const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
 				const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
-				if (FindWalkableSupport(m_iEntity, falling, position, supported, verticalRange) &&
+				bool foundSupport = FindWalkableSupport(m_iEntity, falling,
+					position, supported, verticalRange);
+				if (!foundSupport ||
+					supported.z + pev->mins.z > oldFoot + 0.5f ||
+					supported.z + pev->mins.z < newFoot - 0.5f)
+				{
+					foundSupport = FindFuncButtonTopSupport(m_iEntity, falling,
+						position, verticalRange, 17.0f, supported);
+				}
+				if (foundSupport &&
 					supported.z + pev->mins.z <= oldFoot + 0.5f &&
 					supported.z + pev->mins.z >= newFoot - 0.5f)
 				{
