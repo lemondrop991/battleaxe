@@ -1153,10 +1153,10 @@ namespace
 		std::vector<DirectStepConnection> &connections)
 	{
 		const float MAX_STEP_HORIZONTAL = 17.0f;
-		const float MIN_OVERLAP_LENGTH = 8.0f;
+		const float MIN_OVERLAP_LENGTH = 2.0f;
 		const float HORIZONTAL_TOLERANCE = 0.25f;
 		const int MAX_OFFSET_BUCKETS = static_cast<int>(ceilf(
-			(MAX_STEP_HORIZONTAL + HORIZONTAL_TOLERANCE) * 4.0f));
+			(MAX_STEP_HORIZONTAL + HORIZONTAL_TOLERANCE + 0.25f) * 4.0f));
 
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
@@ -1250,7 +1250,7 @@ namespace
 						// Do not bridge an ordinary same-height gap/wall. Horizontal
 						// displacement is accepted for actual step-height transitions.
 						if (horizontalGap > 1.0f && verticalGap < 1.0f)
-						continue;
+							continue;
 
 						const int firstPoly = left.poly < right.poly ? left.poly : right.poly;
 						const int secondPoly = left.poly < right.poly ? right.poly : left.poly;
@@ -1673,7 +1673,7 @@ namespace
 				continue;
 			offMeshVerts.insert(offMeshVerts.end(), connection.start, connection.start + 3);
 			offMeshVerts.insert(offMeshVerts.end(), connection.end, connection.end + 3);
-			offMeshRadii.push_back(4.0f);
+			offMeshRadii.push_back(2.0f);
 			offMeshFlags.push_back(1);
 			offMeshAreas.push_back(AREA_STAND);
 			offMeshDirs.push_back(DT_OFFMESH_CON_BIDIR);
