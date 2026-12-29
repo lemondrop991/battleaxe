@@ -2627,8 +2627,7 @@ namespace swnav
 		const dtQueryFilter filter;
 		dtPolyRef sourceRef = 0;
 		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
-			!sourceRef ||
-			dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, 0)))
+			!sourceRef)
 			return false;
 
 		bool overPoly = false;
@@ -2678,105 +2677,6 @@ namespace swnav
 				visit(ToGold(&sourceTile->verts[a * 3]),
 					ToGold(&sourceTile->verts[b * 3]), info.crouch);
 			}
-		}
-		return true;
-	}
-
-	// Picks the active walkable polygon near the debug ray. A modest horizontal
-	// tolerance makes the marker usable around polygon edges; the tighter
-	// vertical tolerance still avoids snapping between stacked floors.
-	bool NavMesh::VisitPolygonLinks(const Point &position, Point &surfacePoint,
-		PolygonLinkVisitor visit) const
-	{
-		if (!IsLoaded())
-			return false;
-
-		const float gold[3] = { position.x, position.y, position.z };
-		float query[3], nearest[3], closest[3];
-		ToRecast(gold, query);
-		const float extents[3] = { 24.0f, 20.0f, 24.0f };
-		const dtQueryFilter filter;
-		dtPolyRef sourceRef = 0;
-		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
-			!sourceRef ||
-			dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, 0)))
-			return false;
-
-		const float dx = closest[0] - query[0];
-		const float dy = closest[1] - query[1];
-		const float dz = closest[2] - query[2];
-		if (dx * dx + dz * dz > 24.0f * 24.0f || fabsf(dy) > 20.0f)
-			return false;
-
-		surfacePoint = ToGold(closest);
-		const dtMeshTile *sourceTile = 0;
-		const dtPoly *sourcePoly = 0;
-		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &sourceTile, &sourcePoly)) ||
-			!sourceTile || !sourcePoly || sourcePoly->flags == 0)
-			return false;
-		if (!visit)
-			return true;
-
-		float sourceCentre[3];
-		PolyCentre(sourceTile, sourcePoly, sourceCentre);
-		for (unsigned int linkIndex = sourcePoly->firstLink;
-			linkIndex != DT_NULL_LINK && linkIndex < static_cast<unsigned int>(sourceTile->header->maxLinkCount);
-			linkIndex = sourceTile->links[linkIndex].next)
-		{
-			const dtLink &link = sourceTile->links[linkIndex];
-			if (!link.ref || link.edge >= sourcePoly->vertCount)
-				continue;
-
-			const dtMeshTile *targetTile = 0;
-			const dtPoly *targetPoly = 0;
-			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
-				!targetTile || !targetPoly || targetPoly->flags == 0 ||
-				targetPoly->getType() != DT_POLYTYPE_GROUND)
-				continue;
-
-			const int sourceA = sourcePoly->verts[link.edge];
-			const int sourceB = sourcePoly->verts[(link.edge + 1) % sourcePoly->vertCount];
-			const float *sourceVA = &sourceTile->verts[sourceA * 3];
-			const float *sourceVB = &sourceTile->verts[sourceB * 3];
-			float sourceEdge[3];
-			for (int axis = 0; axis < 3; axis++)
-				sourceEdge[axis] = (sourceVA[axis] + sourceVB[axis]) * 0.5f;
-
-			// Internal ground-polygon links must have an exact reciprocal edge.
-			// Do not draw a guessed nearest-edge line for malformed/asymmetric links.
-			unsigned char targetEdgeIndex = 0xff;
-			for (unsigned int reverseIndex = targetPoly->firstLink;
-				reverseIndex != DT_NULL_LINK && reverseIndex < static_cast<unsigned int>(targetTile->header->maxLinkCount);
-				reverseIndex = targetTile->links[reverseIndex].next)
-			{
-				if (targetTile->links[reverseIndex].ref == sourceRef)
-				{
-					targetEdgeIndex = targetTile->links[reverseIndex].edge;
-					break;
-				}
-			}
-			if (targetEdgeIndex == 0xff || targetEdgeIndex >= targetPoly->vertCount)
-				continue;
-
-			const int targetA = targetPoly->verts[targetEdgeIndex];
-			const int targetB = targetPoly->verts[(targetEdgeIndex + 1) % targetPoly->vertCount];
-			const float *targetVA = &targetTile->verts[targetA * 3];
-			const float *targetVB = &targetTile->verts[targetB * 3];
-			float targetEdge[3], targetCentre[3], from[3], to[3];
-			for (int axis = 0; axis < 3; axis++)
-			{
-				targetEdge[axis] = (targetVA[axis] + targetVB[axis]) * 0.5f;
-			}
-			PolyCentre(targetTile, targetPoly, targetCentre);
-
-			// Pull each end slightly inside its polygon so the link is visible
-			// on both sides of the shared boundary.
-			for (int axis = 0; axis < 3; axis++)
-			{
-				from[axis] = sourceCentre[axis] * 0.15f + sourceEdge[axis] * 0.85f;
-				to[axis] = targetCentre[axis] * 0.15f + targetEdge[axis] * 0.85f;
-			}
-			visit(ToGold(from), ToGold(to));
 		}
 		return true;
 	}
