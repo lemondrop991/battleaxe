@@ -4031,7 +4031,7 @@ namespace
 		if (ceilings.empty())
 			return true;
 
-		const dtMeshTile *tile = mesh->getTile(0);
+		const dtMeshTile *tile = static_cast<const dtNavMesh *>(mesh)->getTile(0);
 		if (!tile || !tile->header || !tile->verts || !tile->polys)
 			return false;
 
