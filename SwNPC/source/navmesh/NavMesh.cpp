@@ -4035,7 +4035,7 @@ namespace
 			CrouchCeiling ceiling;
 			if (!BuildCrouchCeiling(&geometry.verts[ia * 3],
 				&geometry.verts[ib * 3], &geometry.verts[ic * 3],
-				slopeCosine, ceiling))
+				slopeCosine, hullRadius, ceiling))
 				continue;
 
 			if (ceilings.size() >= MAX_CROUCH_CEILINGS)

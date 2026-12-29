@@ -460,6 +460,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 			ALERT(at_console, "[NavMesh] Crouch overlay skipped: %s. Navmesh itself is still valid.\n", reason);
 		}
 	}
+	if (settings.generatorMode == 2)
 	{
 		// Direct BSP polygons are enabled during mesh creation. Do not run a
 		// second collision-hull pass that discards narrow gaps or crevasses.
