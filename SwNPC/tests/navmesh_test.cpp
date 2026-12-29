@@ -311,7 +311,7 @@ int main()
 		Check(allConnected,
 			"direct BSP: partial shared edge connects all four adjacent floor sections");
 	}
-	{ // a long boundary must not generate a dense triangle fan
+	{ // step connections preserve the original ground polygon outlines
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(0, -256, 512, -160, 4);
@@ -325,8 +325,8 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		Check(built && mesh.PolyCount() <= 8,
-			"direct BSP: partial-edge conformity keeps the polygon count compact");
+		Check(built && mesh.PolyCount() <= 9,
+			"direct BSP: four step links do not fragment the five ground polygons");
 	}
 	{ // partial overlaps separated by more than the step limit stay disconnected
 		Map m;
@@ -341,7 +341,7 @@ int main()
 		const Point high = { 400, -208, 64 };
 		const int n = Path(m, low, high, p, partial, &settings);
 		Check(n == 0 || partial,
-			"direct BSP: partial-edge conformity rejects over-height boundaries");
+			"direct BSP: off-mesh step links reject over-height boundaries");
 	}
 	{ // offset stair treads connect without splitting the source floor polygons
 		Map m;
