@@ -2201,6 +2201,120 @@ namespace
 		return true;
 	}
 
+
+	void MergeButtonOverlayFragments(std::vector<DirectPolygon> &polygons,
+		const std::vector<float> &vertices, int mergePasses, int maximumVertices)
+	{
+		if (mergePasses < 1)
+			return;
+		if (maximumVertices < 3)
+			maximumVertices = 3;
+		if (maximumVertices > 6)
+			maximumVertices = 6;
+
+		for (int pass = 0; pass < mergePasses; pass++)
+		{
+			std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edges;
+			edges.reserve(polygons.size() * 2);
+			for (size_t poly = 0; poly < polygons.size(); poly++)
+			{
+				for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+				{
+					const float *a = &vertices[polygons[poly].verts[edge] * 3];
+					const float *b = &vertices[polygons[poly].verts[
+						(edge + 1) % polygons[poly].verts.size()] * 3];
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
+					if (key.ax == key.bx && key.az == key.bz)
+						continue;
+					DirectEdgeRef ref;
+					ref.poly = static_cast<int>(poly);
+					ref.edge = static_cast<int>(edge);
+					ref.forward = forward;
+					ref.lowY = forward ? a[1] : b[1];
+					ref.highY = forward ? b[1] : a[1];
+					edges[key].push_back(ref);
+				}
+			}
+
+			std::vector<unsigned char> consumed(polygons.size(), 0);
+			std::vector<DirectPolygon> merged;
+			merged.reserve(polygons.size());
+			int mergedCount = 0;
+			for (size_t poly = 0; poly < polygons.size(); poly++)
+			{
+				if (consumed[poly])
+					continue;
+				bool joined = false;
+				for (size_t edge = 0; edge < polygons[poly].verts.size() && !joined; edge++)
+				{
+					const float *a = &vertices[polygons[poly].verts[edge] * 3];
+					const float *b = &vertices[polygons[poly].verts[
+						(edge + 1) % polygons[poly].verts.size()] * 3];
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectEdgeKey(a, b, forward);
+					std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash>::const_iterator
+						group = edges.find(key);
+					if (group == edges.end())
+						continue;
+
+					for (size_t candidate = 0; candidate < group->second.size(); candidate++)
+					{
+						const DirectEdgeRef &otherRef = group->second[candidate];
+						if (otherRef.poly <= static_cast<int>(poly) ||
+							consumed[otherRef.poly] || otherRef.forward == forward)
+							continue;
+						const DirectPolygon &left = polygons[poly];
+						const DirectPolygon &right = polygons[otherRef.poly];
+						if (left.ownerId != right.ownerId)
+							continue;
+						const float normalDot = left.normal[0] * right.normal[0] +
+							left.normal[1] * right.normal[1] +
+							left.normal[2] * right.normal[2];
+						if (normalDot < 0.99999f ||
+							fabsf(left.planeD - right.planeD) > 0.125f ||
+							fabsf(otherRef.lowY - (forward ? a[1] : b[1])) > 0.125f ||
+							fabsf(otherRef.highY - (forward ? b[1] : a[1])) > 0.125f)
+							continue;
+
+						std::vector<int> boundary;
+						boundary.reserve(left.verts.size() + right.verts.size() - 2);
+						for (size_t step = 1; step <= left.verts.size(); step++)
+							boundary.push_back(left.verts[(edge + step) % left.verts.size()]);
+						for (size_t step = 1; step + 1 < right.verts.size(); step++)
+							boundary.push_back(right.verts[
+								(otherRef.edge + step + 1) % right.verts.size()]);
+						RemoveCollinearDirectVertices(boundary, vertices);
+						if (boundary.size() > static_cast<size_t>(maximumVertices) ||
+							!IsConvexDirectPolygon(boundary, vertices))
+							continue;
+
+						DirectPolygon combined;
+						combined.verts.swap(boundary);
+						memcpy(combined.normal, left.normal, sizeof(combined.normal));
+						combined.planeD = left.planeD;
+						combined.area = left.area + right.area;
+						combined.ownerId = left.ownerId;
+						merged.push_back(combined);
+						consumed[poly] = 1;
+						consumed[otherRef.poly] = 1;
+						mergedCount++;
+						joined = true;
+						break;
+					}
+				}
+				if (!joined && !consumed[poly])
+				{
+					merged.push_back(polygons[poly]);
+					consumed[poly] = 1;
+				}
+			}
+			polygons.swap(merged);
+			if (mergedCount == 0)
+				break;
+		}
+	}
+
 	float DirectCrossXZ(const float *a, const float *b, const float *point)
 	{
 		return (b[0] - a[0]) * (point[2] - a[2]) -
@@ -3210,6 +3324,13 @@ namespace
 			booleanVertexTolerance, error, errorSize))
 			return false;
 
+		// Rejoin adjacent cells which were split only to classify overlap. Real
+		// upper-envelope boundaries have a removed cell on one side and cannot
+		// be dissolved. Edge conformance runs afterward and restores any endpoint
+		// that a neighbouring polygon still needs.
+		MergeButtonOverlayFragments(polygons, vertices,
+			settings.bspMergePasses, settings.bspMaxPolygonVertices);
+
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
 
@@ -3507,7 +3628,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 50;
+		const unsigned int version = 51;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3540,7 +3661,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 50 &&
+			magic == 0x4D4E5753 && version == 51 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
