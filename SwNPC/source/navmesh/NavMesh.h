@@ -77,7 +77,7 @@ namespace swnav
 			bspMergePasses(12), bspMaxPolygonVertices(6),
 			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
 			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
-			bspCrouchMaxSamples(1000000), bspCrouchMaxCandidateChecks(2000000) {}
+			bspCrouchMaxSamples(1000000), bspCrouchMaxCandidateChecks(10000000) {}
 	};
 
 	struct BuildStats

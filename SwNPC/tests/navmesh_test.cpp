@@ -1017,6 +1017,8 @@ int main()
 		NavMesh mesh;
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
+		// Keep the two triangles of this quad as separate Detour polygons.
+		settings.bspMaxPolygonVertices = 3;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
@@ -1026,6 +1028,9 @@ int main()
 		const Point beyondHull = { 88, 0, 0 };
 		Check(built && mesh.CrouchRegionCount() > 0 && mesh.IsCrouchAt(underBridge),
 			"direct BSP crouch overlay: builds independent cells for 48-unit clearance");
+		const Point acrossFloorSeam = { 8, -8, 0 };
+		Check(built && mesh.IsCrouchAt(acrossFloorSeam),
+			"direct BSP crouch overlay: cells cross adjacent coplanar Detour polygon seams");
 		Check(built && mesh.IsCrouchAt(hullOverhang) && !mesh.IsCrouchAt(beyondHull),
 			"direct BSP crouch overlay: ceiling footprint expands by NPC hull width");
 

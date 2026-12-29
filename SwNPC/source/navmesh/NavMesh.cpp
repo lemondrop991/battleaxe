@@ -3882,6 +3882,17 @@ namespace
 
 	typedef std::unordered_map<unsigned long long, std::vector<int> > CrouchCeilingGrid;
 
+	typedef std::unordered_map<unsigned long long, std::vector<int> > CrouchFloorGrid;
+
+	struct CrouchFloorPolygon
+	{
+		const float *vertices[DT_VERTS_PER_POLYGON];
+		int vertCount;
+		float minX, maxX, minZ, maxZ;
+		float orientation;
+		float floorX, floorZ, floorOffset;
+	};
+
 	unsigned long long CrouchCellKey(int x, int z)
 	{
 		return (static_cast<unsigned long long>(static_cast<unsigned int>(x)) << 32) |
@@ -4014,7 +4025,7 @@ namespace
 				settings.bspCrouchMaxSamples : MAX_CROUCH_SAMPLES) : 150000;
 		const int maxCandidateChecks = settings.bspCrouchMaxCandidateChecks > 0 ?
 			(settings.bspCrouchMaxCandidateChecks <= MAX_CROUCH_CANDIDATE_CHECKS ?
-				settings.bspCrouchMaxCandidateChecks : MAX_CROUCH_CANDIDATE_CHECKS) : 2000000;
+				settings.bspCrouchMaxCandidateChecks : MAX_CROUCH_CANDIDATE_CHECKS) : 10000000;
 		std::vector<CrouchCeiling> ceilings;
 		CrouchCeilingGrid ceilingGrid;
 		std::vector<int> broadCeilings;
@@ -4092,12 +4103,231 @@ namespace
 			return false;
 		}
 
+		// Cache floor polygons in a coarse spatial grid. Crouch sample cells
+		// may cross several adjacent Detour polygons, so test support against
+		// the union of coplanar floors instead of one polygon in isolation.
+		std::vector<CrouchFloorPolygon> floorPolygons;
+		std::vector<int> floorIndexByPoly(tile->header->polyCount, -1);
+		CrouchFloorGrid floorGrid;
+		std::vector<int> broadFloors;
+		size_t floorGridReferences = 0;
+		for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
+		{
+			const dtPoly &poly = tile->polys[polyIndex];
+			if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND ||
+				poly.vertCount < 3 || poly.vertCount > DT_VERTS_PER_POLYGON)
+				continue;
+
+			CrouchFloorPolygon floor;
+			floor.vertCount = poly.vertCount;
+			floor.minX = floor.minZ = FLT_MAX;
+			floor.maxX = floor.maxZ = -FLT_MAX;
+			double signedArea = 0.0;
+			bool valid = true;
+			for (int vertex = 0; vertex < poly.vertCount; vertex++)
+			{
+				const int index = poly.verts[vertex];
+				if (index >= tile->header->vertCount)
+				{
+					valid = false;
+					break;
+				}
+				floor.vertices[vertex] = &tile->verts[index * 3];
+				const float *p = floor.vertices[vertex];
+				const float *next = &tile->verts[poly.verts[(vertex + 1) % poly.vertCount] * 3];
+				floor.minX = fminf(floor.minX, p[0]);
+				floor.maxX = fmaxf(floor.maxX, p[0]);
+				floor.minZ = fminf(floor.minZ, p[2]);
+				floor.maxZ = fmaxf(floor.maxZ, p[2]);
+				signedArea += static_cast<double>(p[0]) * next[2] -
+					static_cast<double>(next[0]) * p[2];
+			}
+			if (!valid || fabs(signedArea) <= 0.001)
+				continue;
+			floor.orientation = signedArea > 0.0 ? 1.0f : -1.0f;
+
+			const float *planeA = floor.vertices[0];
+			float normal[3] = { 0.0f, 0.0f, 0.0f };
+			bool hasFloorPlane = false;
+			for (int vertex = 1; vertex + 1 < floor.vertCount; vertex++)
+			{
+				const float *b = floor.vertices[vertex];
+				const float *c = floor.vertices[vertex + 1];
+				const float ab[3] = { b[0] - planeA[0], b[1] - planeA[1], b[2] - planeA[2] };
+				const float ac[3] = { c[0] - planeA[0], c[1] - planeA[1], c[2] - planeA[2] };
+				normal[0] = ab[1] * ac[2] - ab[2] * ac[1];
+				normal[1] = ab[2] * ac[0] - ab[0] * ac[2];
+				normal[2] = ab[0] * ac[1] - ab[1] * ac[0];
+				if (fabsf(normal[1]) > 0.001f)
+				{
+					hasFloorPlane = true;
+					break;
+				}
+			}
+			if (!hasFloorPlane)
+				continue;
+			const float planeD = normal[0] * planeA[0] +
+				normal[1] * planeA[1] + normal[2] * planeA[2];
+			floor.floorX = -normal[0] / normal[1];
+			floor.floorZ = -normal[2] / normal[1];
+			floor.floorOffset = planeD / normal[1];
+
+			const int floorIndex = static_cast<int>(floorPolygons.size());
+			floorIndexByPoly[polyIndex] = floorIndex;
+			floorPolygons.push_back(floor);
+
+			const int x0 = static_cast<int>(floorf(floor.minX / 512.0f));
+			const int x1 = static_cast<int>(floorf(floor.maxX / 512.0f));
+			const int z0 = static_cast<int>(floorf(floor.minZ / 512.0f));
+			const int z1 = static_cast<int>(floorf(floor.maxZ / 512.0f));
+			const long long cells = static_cast<long long>(x1 - x0 + 1) *
+				static_cast<long long>(z1 - z0 + 1);
+			if (cells > 256 || floorGridReferences + static_cast<size_t>(cells) > MAX_CROUCH_GRID_REFERENCES)
+			{
+				broadFloors.push_back(floorIndex);
+				continue;
+			}
+			for (int x = x0; x <= x1; x++)
+			{
+				for (int z = z0; z <= z1; z++)
+				{
+					floorGrid[CrouchCellKey(x, z)].push_back(floorIndex);
+					floorGridReferences++;
+				}
+			}
+		}
+
+		std::vector<int> floorMarks(floorPolygons.size(), -1);
+		std::vector<int> floorCandidates;
+		floorCandidates.reserve(broadFloors.size() + 32);
+		int floorSampleMark = 0;
+		auto SupportsCoplanarFloor = [&](const CrouchFloorPolygon &base,
+			float x, float z) -> bool
+		{
+			const int mark = floorSampleMark++;
+			floorCandidates.clear();
+			for (size_t i = 0; i < broadFloors.size(); i++)
+			{
+				const int index = broadFloors[i];
+				if (floorMarks[index] != mark)
+				{
+					floorMarks[index] = mark;
+					floorCandidates.push_back(index);
+				}
+			}
+			const int queryX = static_cast<int>(floorf(x / 512.0f));
+			const int queryZ = static_cast<int>(floorf(z / 512.0f));
+			CrouchFloorGrid::const_iterator bucket = floorGrid.find(CrouchCellKey(queryX, queryZ));
+			if (bucket != floorGrid.end())
+			{
+				for (size_t i = 0; i < bucket->second.size(); i++)
+				{
+					const int index = bucket->second[i];
+					if (floorMarks[index] != mark)
+					{
+						floorMarks[index] = mark;
+						floorCandidates.push_back(index);
+					}
+				}
+			}
+
+			const float baseHeight = base.floorX * x + base.floorZ * z + base.floorOffset;
+			for (size_t candidate = 0; candidate < floorCandidates.size(); candidate++)
+			{
+				const CrouchFloorPolygon &other = floorPolygons[floorCandidates[candidate]];
+				if (x < other.minX - 0.1f || x > other.maxX + 0.1f ||
+					z < other.minZ - 0.1f || z > other.maxZ + 0.1f)
+					continue;
+				if (fabsf(other.floorX - base.floorX) > 0.001f ||
+					fabsf(other.floorZ - base.floorZ) > 0.001f)
+					continue;
+				const float otherHeight = other.floorX * x + other.floorZ * z + other.floorOffset;
+				if (fabsf(otherHeight - baseHeight) > 0.5f)
+					continue;
+
+				bool inside = true;
+				for (int edge = 0; edge < other.vertCount; edge++)
+				{
+					const float *a = other.vertices[edge];
+					const float *b = other.vertices[(edge + 1) % other.vertCount];
+					const float edgeX = b[0] - a[0];
+					const float edgeZ = b[2] - a[2];
+					const float cross = edgeX * (z - a[2]) - edgeZ * (x - a[0]);
+					const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
+					if (other.orientation * cross < -0.05f * edgeLength)
+					{
+						inside = false;
+						break;
+					}
+				}
+				if (inside)
+					return true;
+			}
+			return false;
+		};
+
 		std::vector<int> marks(ceilings.size(), -1);
 		std::vector<int> candidates;
 		candidates.reserve(broadCeilings.size() + 32);
 		int sampleMark = 0;
 		int samples = 0;
 		int candidateChecks = 0;
+		auto FindCrouchClearance = [&](float x, float z, float floorHeight,
+			float &clearanceOut) -> bool
+		{
+			const int mark = sampleMark++;
+			const int queryX = static_cast<int>(floorf(x / 512.0f));
+			const int queryZ = static_cast<int>(floorf(z / 512.0f));
+			const unsigned long long key = CrouchCellKey(queryX, queryZ);
+			candidates.clear();
+			for (size_t i = 0; i < broadCeilings.size(); i++)
+			{
+				const int index = broadCeilings[i];
+				marks[index] = mark;
+				candidates.push_back(index);
+			}
+			CrouchCeilingGrid::const_iterator bucket = ceilingGrid.find(key);
+			if (bucket != ceilingGrid.end())
+			{
+				for (size_t i = 0; i < bucket->second.size(); i++)
+				{
+					const int index = bucket->second[i];
+					if (marks[index] != mark)
+					{
+						marks[index] = mark;
+						candidates.push_back(index);
+					}
+				}
+			}
+
+			float nearestClearance = FLT_MAX;
+			for (size_t i = 0; i < candidates.size(); i++)
+			{
+				if (++candidateChecks > maxCandidateChecks ||
+					candidateChecks > MAX_CROUCH_CANDIDATE_CHECKS)
+				{
+					stats.crouchCandidateCheckCount = candidateChecks;
+					stats.crouchAbortReason = 6;
+					return false;
+				}
+				stats.crouchCandidateCheckCount = candidateChecks;
+				const CrouchCeiling &ceiling = ceilings[candidates[i]];
+				if (!CrouchCeilingContains(ceiling, x, z))
+					continue;
+				const float hullSlopeAllowance = hullRadius *
+					(fabsf(ceiling.heightX) + fabsf(ceiling.heightZ));
+				const float ceilingHeight = ceiling.heightX * x +
+					ceiling.heightZ * z + ceiling.heightOffset - hullSlopeAllowance;
+				const float clearance = ceilingHeight - floorHeight;
+				if (clearance > 0.5f && clearance < nearestClearance)
+					nearestClearance = clearance;
+			}
+			if (nearestClearance == FLT_MAX)
+				return false;
+			clearanceOut = nearestClearance;
+			return true;
+		};
+
 
 		struct CrouchCell
 		{
@@ -4112,6 +4342,11 @@ namespace
 			const dtPoly &poly = tile->polys[polyIndex];
 			if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount < 3)
 				continue;
+
+			const int supportFloorIndex = floorIndexByPoly[polyIndex];
+			if (supportFloorIndex < 0)
+				continue;
+			const CrouchFloorPolygon &supportFloor = floorPolygons[supportFloorIndex];
 
 			const float *polyVertices[DT_VERTS_PER_POLYGON];
 			float minX = FLT_MAX, maxX = -FLT_MAX;
@@ -4209,88 +4444,47 @@ namespace
 					if (!centreInside)
 						continue;
 
-					const float floorHeight = floorX * centreX +
-						floorZ * centreZ + floorOffset;
-					const int queryX = static_cast<int>(floorf(centreX / 512.0f));
-					const int queryZ = static_cast<int>(floorf(centreZ / 512.0f));
-					const unsigned long long key = CrouchCellKey(queryX, queryZ);
-					candidates.clear();
-					for (size_t i = 0; i < broadCeilings.size(); i++)
+					// Require coverage across the full sample cell, not just its
+					// centre. This keeps the bridge footprint tight at its edges.
+					// Each sample can be supported by a different adjacent floor
+					// polygon if those polygons form the same coplanar floor.
+					const float sampleX[9] = {
+						centreX, x0, centreX, x1, centreX, x0, x1, x1, x0
+					};
+					const float sampleZ[9] = {
+						centreZ, z0, z0, z0, z1, centreZ, centreZ, z1, z1
+					};
+					bool validCrouchCell = true;
+					for (int sample = 0; sample < 9; sample++)
 					{
-						const int index = broadCeilings[i];
-						marks[index] = sampleMark;
-						candidates.push_back(index);
-					}
-					CrouchCeilingGrid::const_iterator bucket = ceilingGrid.find(key);
-					if (bucket != ceilingGrid.end())
-					{
-						for (size_t i = 0; i < bucket->second.size(); i++)
+						const float x = sampleX[sample];
+						const float z = sampleZ[sample];
+						if (!SupportsCoplanarFloor(supportFloor, x, z))
 						{
-							const int index = bucket->second[i];
-							if (marks[index] != sampleMark)
+							validCrouchCell = false;
+							break;
+						}
+
+						const float sampleFloorHeight = floorX * x + floorZ * z + floorOffset;
+						float clearance = 0.0f;
+						if (!FindCrouchClearance(x, z, sampleFloorHeight, clearance))
+						{
+							if (stats.crouchAbortReason == 6)
 							{
-								marks[index] = sampleMark;
-								candidates.push_back(index);
+								out.clear();
+								return false;
 							}
+							validCrouchCell = false;
+							break;
 						}
-					}
-
-					float nearestClearance = FLT_MAX;
-					for (size_t i = 0; i < candidates.size(); i++)
-					{
-						if (++candidateChecks > maxCandidateChecks ||
-							candidateChecks > MAX_CROUCH_CANDIDATE_CHECKS)
+						if (clearance < settings.bspCrouchMinClearance - 0.01f ||
+							clearance > settings.bspCrouchMaxClearance + 0.01f)
 						{
-							stats.crouchCandidateCheckCount = candidateChecks;
-							stats.crouchAbortReason = 6;
-							out.clear();
-							return false;
-						}
-						stats.crouchCandidateCheckCount = candidateChecks;
-						const CrouchCeiling &ceiling = ceilings[candidates[i]];
-						if (!CrouchCeilingContains(ceiling, centreX, centreZ))
-							continue;
-
-						// A sloped ceiling is checked against the lowest point across
-						// the square hull, not merely the player's origin.
-						const float hullSlopeAllowance = hullRadius *
-							(fabsf(ceiling.heightX) + fabsf(ceiling.heightZ));
-						const float ceilingHeight = ceiling.heightX * centreX +
-							ceiling.heightZ * centreZ + ceiling.heightOffset - hullSlopeAllowance;
-						const float clearance = ceilingHeight - floorHeight;
-						if (clearance > 0.5f && clearance < nearestClearance)
-							nearestClearance = clearance;
-					}
-					sampleMark++;
-
-					if (nearestClearance < settings.bspCrouchMinClearance - 0.01f ||
-						nearestClearance > settings.bspCrouchMaxClearance + 0.01f)
-						continue;
-
-					// All four cell corners must also be inside the source Detour
-					// polygon. This avoids clipping and prevents overlay spill.
-					const float cornerX[4] = { x0, x1, x1, x0 };
-					const float cornerZ[4] = { z0, z0, z1, z1 };
-					bool wholeCellInside = true;
-					for (int corner = 0; corner < 4 && wholeCellInside; corner++)
-					{
-						for (int edge = 0; edge < poly.vertCount; edge++)
-						{
-							const float *a = polyVertices[edge];
-							const float *b = polyVertices[(edge + 1) % poly.vertCount];
-							const float edgeX = b[0] - a[0];
-							const float edgeZ = b[2] - a[2];
-							const float cross = edgeX * (cornerZ[corner] - a[2]) -
-								edgeZ * (cornerX[corner] - a[0]);
-							const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
-							if (orientation * cross < -0.05f * edgeLength)
-							{
-								wholeCellInside = false;
-								break;
-							}
+							validCrouchCell = false;
+							break;
 						}
 					}
-					if (!wholeCellInside)
+					if (!validCrouchCell)
 						continue;
 					CrouchCell accepted;
 					accepted.planeX = static_cast<int>(floorf(floorX * 1000.0f + 0.5f));

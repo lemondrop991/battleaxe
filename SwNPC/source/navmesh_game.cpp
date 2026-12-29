@@ -67,7 +67,7 @@ NAVMESH_CVAR("npc_navmesh_bsp_crouch_hull_radius", "20", s_bspCrouchHullRadius);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch_min_clearance", "36", s_bspCrouchMinClearance);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_clearance", "72", s_bspCrouchMaxClearance);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_samples", "1000000", s_bspCrouchMaxSamples);
-NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_checks", "2000000", s_bspCrouchMaxChecks);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_checks", "10000000", s_bspCrouchMaxChecks);
 
 #undef NAVMESH_CVAR
 
