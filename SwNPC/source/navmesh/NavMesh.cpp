@@ -32,6 +32,8 @@ namespace
 	const int MAX_CROUCH_SAMPLES = 150000;
 	const int MAX_CROUCH_REGIONS = 100000;
 	const int MAX_CROUCH_CEILINGS = 100000;
+	const int MAX_CROUCH_BROAD_CEILINGS = 16;
+	const int MAX_CROUCH_CANDIDATE_CHECKS = 2000000;
 	const size_t MAX_CROUCH_GRID_REFERENCES = 750000;
 	const float MAX_CLIMB = 17.0f;
 	const int SF_BREAK_TRIGGER_ONLY = 1;
@@ -4008,7 +4010,7 @@ namespace
 				static_cast<long long>(z1 - z0 + 1);
 			if (cells > 256)
 			{
-				if (broadCeilings.size() >= 2048)
+				if (broadCeilings.size() >= MAX_CROUCH_BROAD_CEILINGS)
 					return false;
 				broadCeilings.push_back(index);
 				continue;
@@ -4038,6 +4040,7 @@ namespace
 		candidates.reserve(broadCeilings.size() + 32);
 		int sampleMark = 0;
 		int samples = 0;
+		int candidateChecks = 0;
 
 		for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
 		{
@@ -4167,6 +4170,11 @@ namespace
 					float nearestClearance = FLT_MAX;
 					for (size_t i = 0; i < candidates.size(); i++)
 					{
+						if (++candidateChecks > MAX_CROUCH_CANDIDATE_CHECKS)
+						{
+							out.clear();
+							return false;
+						}
 						const CrouchCeiling &ceiling = ceilings[candidates[i]];
 						if (!CrouchCeilingContains(ceiling, centreX, centreZ))
 							continue;
