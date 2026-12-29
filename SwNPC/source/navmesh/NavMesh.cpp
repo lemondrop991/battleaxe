@@ -884,9 +884,9 @@ namespace
 	}
 
 	// Direct BSP floor geometry path. Upward-facing BSP triangles are retained
-	// without refinement, then merged into convex Detour polygons. Exact shared
-	// edges use internal links; partial/offset step boundaries use explicit
-	// bidirectional off-mesh links. No Recast heightfield or contour stage is used.
+	// without refinement, then merged into convex Detour polygons. Partial shared
+	// edges are conformed by inserting matching boundary vertices, with balanced
+	// interior cuts only when a polygon exceeds Detour's six-vertex limit.
 	struct DirectVertexKey
 	{
 		int x, y, z;
