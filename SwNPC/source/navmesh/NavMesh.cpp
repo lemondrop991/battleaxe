@@ -4419,6 +4419,8 @@ namespace swnav
 		int count = 0;
 		m_query->findStraightPath(nearFrom, nearTo, polys, numPolys, straight, flags, refs, &count,
 			maxPoints < 64 ? maxPoints : 64, 0);
+		if (count <= 0)
+			return 0;
 
 		PathPoint basePoints[64];
 		for (int i = 0; i < count; i++)
@@ -4464,6 +4466,7 @@ namespace swnav
 				if(next!=state){float low=previousT,high=t;for(int k=0;k<10;k++){const float middle=(low+high)*0.5f;Point q={a.x+dx*middle,a.y+dy*middle,a.z+dz*middle};if(IsCrouchAt(q)==state)low=middle;else high=middle;}
 					const float edge=(low+high)*0.5f;PathPoint crossing;crossing.pos=Point{a.x+dx*edge,a.y+dy*edge,a.z+dz*edge};crossing.crouch=next;out[written++]=crossing;state=next;}previousT=t;}
 			if(written<maxPoints){PathPoint endpoint=basePoints[segment];endpoint.crouch=IsCrouchAt(endpoint.pos);out[written++]=endpoint;}
+			else truncated=true;
 			if(written>=maxPoints&&segment+1<count)truncated=true;}
 		if(truncated&&partial)*partial=true;return written;
 	}
