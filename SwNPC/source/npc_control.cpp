@@ -130,7 +130,15 @@ int NPCControl::AddNPC(const char *className, const char *modelName, float maxHe
 int NPCControl::RegisterClass(const char *name, const char *className, const char *model, float maxHealth, float maxSpeed, int team)
 {
  if (!name || !name[0] || !className || !className[0] || !model || !model[0] || maxHealth <= 0.0f || maxSpeed < 0.0f) return -1;
- for (int i=0;i<MAX_NPC_CLASSES;i++) if (m_definitions[i].used && stricmp(m_definitions[i].name,name)==0) return -2;
+ for (int i=0;i<MAX_NPC_CLASSES;i++) if (m_definitions[i].used && stricmp(m_definitions[i].name,name)==0) {
+  // AMXX plugins can register classes again after a map change. Preserve the
+  // stable class ID and refresh its spawn definition instead of returning -2.
+  NPCDefinition &d=m_definitions[i];
+  strncpy(d.className,className,sizeof(d.className)-1); d.className[sizeof(d.className)-1]=0;
+  strncpy(d.model,model,sizeof(d.model)-1); d.model[sizeof(d.model)-1]=0;
+  d.maxHealth=maxHealth; d.maxSpeed=maxSpeed; d.team=team;
+  return i;
+ }
  for (int i=0;i<MAX_NPC_CLASSES;i++) if (!m_definitions[i].used) {
   NPCDefinition &d=m_definitions[i]; memset(&d,0,sizeof(d));
   strncpy(d.name,name,sizeof(d.name)-1); strncpy(d.className,className,sizeof(d.className)-1); strncpy(d.model,model,sizeof(d.model)-1);

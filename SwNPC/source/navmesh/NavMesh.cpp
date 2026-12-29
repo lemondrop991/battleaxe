@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <float.h>
 #include <math.h>
+#include <map>
+#include <tuple>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4097,6 +4099,14 @@ namespace
 		int samples = 0;
 		int candidateChecks = 0;
 
+		struct CrouchCell
+		{
+			int planeX, planeZ, planeOffset;
+			int x, z;
+			float floorX, floorZ, floorOffset;
+		};
+		std::vector<CrouchCell> acceptedCells;
+
 		for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
 		{
 			const dtPoly &poly = tile->polys[polyIndex];
@@ -4282,26 +4292,118 @@ namespace
 					}
 					if (!wholeCellInside)
 						continue;
-					if (out.size() >= MAX_CROUCH_REGIONS)
-					{
-						stats.crouchAbortReason = 7;
-						out.clear();
-						return false;
-					}
-
-					std::vector<swnav::Point> region(4);
-					for (int corner = 0; corner < 4; corner++)
-					{
-						const float height = floorX * cornerX[corner] +
-							floorZ * cornerZ[corner] + floorOffset;
-						const float recast[3] = { cornerX[corner], height, cornerZ[corner] };
-						region[corner] = ToGold(recast);
-					}
-					out.push_back(region);
-					stats.crouchRegionCount = static_cast<int>(out.size());
+					CrouchCell accepted;
+					accepted.planeX = static_cast<int>(floorf(floorX * 1000.0f + 0.5f));
+					accepted.planeZ = static_cast<int>(floorf(floorZ * 1000.0f + 0.5f));
+					accepted.planeOffset = static_cast<int>(floorf(floorOffset * 10.0f + 0.5f));
+					accepted.x = cellX;
+					accepted.z = cellZ;
+					accepted.floorX = floorX;
+					accepted.floorZ = floorZ;
+					accepted.floorOffset = floorOffset;
+					acceptedCells.push_back(accepted);
 				}
 			}
 		}
+
+		// Merge adjacent sample cells only when their floor planes are coplanar.
+		// Plane keys tolerate tiny BSP/Detour quantization noise (0.001 slope,
+		// 0.1 unit height), while the cell grid guarantees exact shared edges.
+		std::sort(acceptedCells.begin(), acceptedCells.end(),
+			[](const CrouchCell &a, const CrouchCell &b)
+			{
+				if (a.planeX != b.planeX) return a.planeX < b.planeX;
+				if (a.planeZ != b.planeZ) return a.planeZ < b.planeZ;
+				if (a.planeOffset != b.planeOffset) return a.planeOffset < b.planeOffset;
+				if (a.z != b.z) return a.z < b.z;
+				return a.x < b.x;
+			});
+		acceptedCells.erase(std::unique(acceptedCells.begin(), acceptedCells.end(),
+			[](const CrouchCell &a, const CrouchCell &b)
+			{
+				return a.planeX == b.planeX && a.planeZ == b.planeZ &&
+					a.planeOffset == b.planeOffset && a.x == b.x && a.z == b.z;
+			}), acceptedCells.end());
+
+		struct CrouchRun
+		{
+			int planeX, planeZ, planeOffset;
+			int x0, x1, z0, z1;
+			float floorX, floorZ, floorOffset;
+		};
+		std::vector<CrouchRun> mergedRuns;
+		std::map<std::tuple<int, int, int, int, int>, size_t> activeRuns;
+		size_t cell = 0;
+		while (cell < acceptedCells.size())
+		{
+			const int planeX = acceptedCells[cell].planeX;
+			const int planeZ = acceptedCells[cell].planeZ;
+			const int planeOffset = acceptedCells[cell].planeOffset;
+			const int rowZ = acceptedCells[cell].z;
+			size_t rowEnd = cell;
+			while (rowEnd < acceptedCells.size() &&
+				acceptedCells[rowEnd].planeX == planeX &&
+				acceptedCells[rowEnd].planeZ == planeZ &&
+				acceptedCells[rowEnd].planeOffset == planeOffset &&
+				acceptedCells[rowEnd].z == rowZ)
+				rowEnd++;
+
+			size_t run = cell;
+			while (run < rowEnd)
+			{
+				const int x0 = acceptedCells[run].x;
+				int x1 = x0 + 1;
+				const float floorX = acceptedCells[run].floorX;
+				const float floorZ = acceptedCells[run].floorZ;
+				const float floorOffset = acceptedCells[run].floorOffset;
+				size_t next = run + 1;
+				while (next < rowEnd && acceptedCells[next].x == x1)
+				{
+					x1++;
+					next++;
+				}
+				const std::tuple<int, int, int, int, int> key(planeX, planeZ, planeOffset, x0, x1);
+				std::map<std::tuple<int, int, int, int, int>, size_t>::iterator previous = activeRuns.find(key);
+				if (previous != activeRuns.end() && mergedRuns[previous->second].z1 == rowZ)
+					mergedRuns[previous->second].z1 = rowZ + 1;
+				else
+				{
+					CrouchRun merged;
+					merged.planeX = planeX; merged.planeZ = planeZ; merged.planeOffset = planeOffset;
+					merged.x0 = x0; merged.x1 = x1; merged.z0 = rowZ; merged.z1 = rowZ + 1;
+					merged.floorX = floorX; merged.floorZ = floorZ; merged.floorOffset = floorOffset;
+					mergedRuns.push_back(merged);
+					activeRuns[key] = mergedRuns.size() - 1;
+				}
+				run = next;
+			}
+			cell = rowEnd;
+		}
+
+		for (size_t i = 0; i < mergedRuns.size(); i++)
+		{
+			if (out.size() >= MAX_CROUCH_REGIONS)
+			{
+				stats.crouchAbortReason = 7;
+				out.clear();
+				return false;
+			}
+			const CrouchRun &merged = mergedRuns[i];
+			const float x[4] = { merged.x0 * cellSize, merged.x1 * cellSize,
+				merged.x1 * cellSize, merged.x0 * cellSize };
+			const float z[4] = { merged.z0 * cellSize, merged.z0 * cellSize,
+				merged.z1 * cellSize, merged.z1 * cellSize };
+			std::vector<swnav::Point> polygon(4);
+			for (int corner = 0; corner < 4; corner++)
+			{
+				const float height = merged.floorX * x[corner] +
+					merged.floorZ * z[corner] + merged.floorOffset;
+				const float recast[3] = { x[corner], height, z[corner] };
+				polygon[corner] = ToGold(recast);
+			}
+			out.push_back(polygon);
+		}
+		stats.crouchRegionCount = static_cast<int>(out.size());
 		return true;
 	}
 
