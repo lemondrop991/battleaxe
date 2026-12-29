@@ -1252,16 +1252,81 @@ namespace
 						if (horizontalGap > 1.0f && verticalGap < 1.0f)
 							continue;
 
+
+						const float middle = (overlapLow + overlapHigh) * 0.5f;
+						float leftMiddle[3], rightMiddle[3];
+						DirectEdgePointAt(left, middle, polygons, vertices, leftMiddle);
+						DirectEdgePointAt(right, middle, polygons, vertices, rightMiddle);
+						const float candidateDX = leftMiddle[0] - rightMiddle[0];
+						const float candidateDZ = leftMiddle[2] - rightMiddle[2];
+						const float candidateHorizontal = sqrtf(candidateDX * candidateDX +
+							candidateDZ * candidateDZ);
+						const float candidateVertical = fabsf(leftMiddle[1] - rightMiddle[1]);
+
+						// Do not connect past a nearer opposing edge. This keeps a floor
+						// polygon linked to its actual adjacent step instead of also
+						// jumping over an intermediate quad to a farther parallel edge.
+						bool hasCloserNeighbour = false;
+						for (int nearerDelta = 0; nearerDelta <= offsetDelta && !hasCloserNeighbour;
+							nearerDelta++)
+						{
+							DirectLineKey nearerKey = groupKey;
+							nearerKey.offset += nearerDelta;
+							std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+								nearerIt = groups.find(nearerKey);
+							if (nearerIt == groups.end())
+								continue;
+
+							const DirectLineGroup &nearerGroup = nearerIt->second;
+							for (size_t candidateIndex = 0;
+								candidateIndex < nearerGroup.edges.size(); candidateIndex++)
+							{
+								const DirectLineRef &candidate = nearerGroup.edges[candidateIndex];
+								if (candidate.poly == left.poly || candidate.poly == right.poly ||
+									candidate.forward == left.forward)
+									continue;
+
+								const float candidateLow = fminf(candidate.t0, candidate.t1);
+								const float candidateHigh = fmaxf(candidate.t0, candidate.t1);
+								const float sharedLow = fmaxf(leftLow, candidateLow);
+								const float sharedHigh = fminf(leftHigh, candidateHigh);
+								if (sharedHigh - sharedLow < MIN_OVERLAP_LENGTH ||
+									middle <= sharedLow + 0.0625f ||
+									middle >= sharedHigh - 0.0625f)
+									continue;
+
+								float candidatePoint[3];
+								DirectEdgePointAt(candidate, middle, polygons, vertices, candidatePoint);
+								const float dx = leftMiddle[0] - candidatePoint[0];
+								const float dz = leftMiddle[2] - candidatePoint[2];
+								const float horizontal = sqrtf(dx * dx + dz * dz);
+								const float vertical = fabsf(leftMiddle[1] - candidatePoint[1]);
+								if (horizontal > MAX_STEP_HORIZONTAL + HORIZONTAL_TOLERANCE ||
+									vertical > MAX_CLIMB + 0.001f ||
+									(horizontal > 1.0f && vertical < 1.0f))
+									continue;
+
+								if (horizontal < candidateHorizontal - 0.25f ||
+									(fabsf(horizontal - candidateHorizontal) <= 0.25f &&
+									vertical < candidateVertical - 0.25f))
+								{
+									hasCloserNeighbour = true;
+									break;
+								}
+							}
+						}
+						if (hasCloserNeighbour)
+							continue;
+
 						const int firstPoly = left.poly < right.poly ? left.poly : right.poly;
 						const int secondPoly = left.poly < right.poly ? right.poly : left.poly;
 						const unsigned long long pairKey =
 							(static_cast<unsigned long long>(static_cast<unsigned int>(firstPoly)) << 32) |
 							static_cast<unsigned int>(secondPoly);
 
-						const float middle = (overlapLow + overlapHigh) * 0.5f;
 						float leftPoint[3], rightPoint[3];
-						DirectEdgePointAt(left, middle, polygons, vertices, leftPoint);
-						DirectEdgePointAt(right, middle, polygons, vertices, rightPoint);
+						memcpy(leftPoint, leftMiddle, sizeof(leftPoint));
+						memcpy(rightPoint, rightMiddle, sizeof(rightPoint));
 						InsetDirectConnectionPoint(leftPoint, polygons[left.poly], vertices);
 						InsetDirectConnectionPoint(rightPoint, polygons[right.poly], vertices);
 
