@@ -135,15 +135,6 @@ static void Check(bool ok, const char *what)
 		failures++;
 }
 
-static int polygonLinkCount = 0;
-
-static void CountPolygonLink(const Point &a, const Point &b)
-{
-	(void)a;
-	(void)b;
-	polygonLinkCount++;
-}
-
 static int polygonEdgeCount = 0;
 
 static void CountPolygonEdge(const Point &a, const Point &b, bool crouch)
@@ -471,7 +462,7 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: partial edge matching never connects across a 64-unit ledge");
 	}
-	{ // split diagonal edges are reciprocal and visible to navmesh debug
+	{ // debug cursor selects only the polygon actually under its exact point
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(0, -64, 512, 64, 0);
@@ -482,19 +473,15 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
-			mesh.Classify(AllowTestFloor, 0);
-		polygonLinkCount = 0;
-		Point surface = { 0, 0, 0 };
+		swnav::PolygonDebugInfo info;
+		polygonEdgeCount = 0;
 		const Point low = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
-		Check(selected && polygonLinkCount > 0,
-			"direct BSP debug: partial shared edge exposes its actual neighbour");
-		const Point nearEdgeAim = { -400, 268, 12 };
-		polygonLinkCount = 0;
-		const bool snapped = built && mesh.VisitPolygonLinks(nearEdgeAim, surface, 0);
-		Check(snapped && fabs(surface.y - 256.0f) < 1.0f && fabs(surface.z) < 1.0f,
-			"direct BSP debug: aim just beyond an edge snaps to the nearby active floor");
+		const bool selected = built && mesh.VisitPolygonAtPoint(low, info, CountPolygonEdge);
+		Check(selected && polygonEdgeCount == info.vertexCount && info.connectedPolygons == 1,
+			"direct BSP debug: hovered polygon exposes its edges and connected neighbour count");
+		const Point justOutside = { -400, 257, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
+			"direct BSP debug: cursor one unit outside an edge does not snap onto the polygon");
 	}
 	{ // debug inspection rejects empty space instead of snapping to nearby floors
 		Map m;
@@ -543,7 +530,7 @@ int main()
 		const int n = Path(m, a, high, p, partial, &settings);
 		Check(n >= 2 && !partial, "direct BSP: 16-unit GoldSrc step connects");
 	}
-	{ // debug inspection reports connected polygons from the selected stair tread
+	{ // debug inspection reports the connected neighbour on a selected stair tread
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.WallX(0, -256, 256, 0, 16, -1);
@@ -555,14 +542,11 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
-			mesh.Classify(AllowTestFloor, 0);
-		polygonLinkCount = 0;
-		Point surface = { 0, 0, 0 };
+		swnav::PolygonDebugInfo info;
 		const Point lowFloor = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonLinks(lowFloor, surface, CountPolygonLink);
-		Check(selected && polygonLinkCount > 0,
-			"direct BSP debug: selected stair polygon exposes its connected neighbour");
+		const bool selected = built && mesh.VisitPolygonAtPoint(lowFloor, info, 0);
+		Check(selected && info.connectedPolygons > 0,
+			"direct BSP debug: selected stair polygon reports its connected neighbour");
 	}
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
