@@ -317,7 +317,6 @@ namespace
 
 		const float minsX = model.mins[0], maxsX = model.maxs[0];
 		const float minsY = model.mins[1], maxsY = model.maxs[1];
-		const float width = maxsX - minsX, depth = maxsY - minsY;
 
 		// Most buttons need no synthetic clipping: keep the original single quad
 		// unless world hull 0 reports solid geometry above the top. When there is
@@ -2468,8 +2467,6 @@ namespace
 				continue;
 			stack.clear();
 			visited[seed] = 1;
-			if (!validPolygons[seed])
-				continue;
 			stack.push_back(static_cast<int>(seed));
 			float componentArea = 0.0f;
 			for (size_t cursor = 0; cursor < stack.size(); cursor++)
@@ -2479,7 +2476,7 @@ namespace
 				for (size_t edge = 0; edge < neighbours[poly].size(); edge++)
 				{
 					const int next = neighbours[poly][edge];
-					if (next >= 0 && validPolygons[next] && !visited[next])
+					if (next >= 0 && !visited[next])
 					{
 						visited[next] = 1;
 						stack.push_back(next);
