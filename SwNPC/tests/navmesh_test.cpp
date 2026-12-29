@@ -383,6 +383,28 @@ int main()
 		Check(built && mesh.PolyCount() <= 8,
 			"direct BSP: balanced interior cuts keep split polygons compact");
 	}
+	{ // alternating near-coincident partial edges can make a concave T-junction outline
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0.03f, -256, 512, -96, 0);
+		m.Floor(-0.03f, -96, 512, 96, 0);
+		m.Floor(0.03f, 96, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() >= 4,
+			"direct BSP: concave partial-edge outline is triangulated instead of aborting the map");
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: triangulated T-junction outline remains connected");
+	}
+
 	{ // small shared edges are not ignored
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
