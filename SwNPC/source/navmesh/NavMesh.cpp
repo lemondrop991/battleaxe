@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <time.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,14 +30,21 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float CROUCH_CELL_SIZE = 16.0f;
-	const int MAX_CROUCH_SAMPLES = 150000;
+	const int MAX_CROUCH_SAMPLES = 1000000;
 	const int MAX_CROUCH_REGIONS = 100000;
 	const int MAX_CROUCH_CEILINGS = 100000;
 	const int MAX_CROUCH_BROAD_CEILINGS = 16;
-	const int MAX_CROUCH_CANDIDATE_CHECKS = 2000000;
+	const int MAX_CROUCH_CANDIDATE_CHECKS = 20000000;
 	const size_t MAX_CROUCH_GRID_REFERENCES = 750000;
 	const float MAX_CLIMB = 17.0f;
 	const int SF_BREAK_TRIGGER_ONLY = 1;
+
+	unsigned int ElapsedMilliseconds(clock_t start)
+	{
+		const clock_t elapsed = clock() - start;
+		return elapsed > 0 ? static_cast<unsigned int>(
+			(static_cast<double>(elapsed) * 1000.0) / CLOCKS_PER_SEC) : 0;
+	}
 
 	const unsigned char AREA_STAND = 1;
 	const unsigned char AREA_CROUCH = 2;
@@ -1388,6 +1396,28 @@ namespace
 		const unsigned char *integerBytes = reinterpret_cast<const unsigned char *>(integers);
 		for (size_t i = 0; i < sizeof(integers); i++)
 			hash = (hash ^ integerBytes[i]) * 16777619u;
+
+		const bool legacyCrouchDefaults = settings.bspCrouchEnabled == 1 &&
+			settings.bspCrouchCellSize == 16.0f && settings.bspCrouchHullRadius == 20.0f &&
+			settings.bspCrouchMinClearance == 36.0f && settings.bspCrouchMaxClearance == 72.0f &&
+			settings.bspCrouchMaxSamples == 150000 &&
+			settings.bspCrouchMaxCandidateChecks == 2000000;
+		if (!legacyCrouchDefaults)
+		{
+			const float crouchFloats[] = { settings.bspCrouchCellSize,
+				settings.bspCrouchHullRadius, settings.bspCrouchMinClearance,
+				settings.bspCrouchMaxClearance };
+			const int crouchIntegers[] = { settings.bspCrouchEnabled,
+				settings.bspCrouchMaxSamples, settings.bspCrouchMaxCandidateChecks };
+			const unsigned char *crouchFloatBytes =
+				reinterpret_cast<const unsigned char *>(crouchFloats);
+			const unsigned char *crouchIntegerBytes =
+				reinterpret_cast<const unsigned char *>(crouchIntegers);
+			for (size_t i = 0; i < sizeof(crouchFloats); i++)
+				hash = (hash ^ crouchFloatBytes[i]) * 16777619u;
+			for (size_t i = 0; i < sizeof(crouchIntegers); i++)
+				hash = (hash ^ crouchIntegerBytes[i]) * 16777619u;
+		}
 		return hash;
 	}
 
@@ -3863,7 +3893,7 @@ namespace
 	}
 
 	bool BuildCrouchCeiling(const float *a, const float *b, const float *c,
-		float slopeCosine, CrouchCeiling &out)
+		float slopeCosine, float hullRadius, CrouchCeiling &out)
 	{
 		const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
 		const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
@@ -3893,8 +3923,8 @@ namespace
 			for (int corner = 0; corner < 4; corner++)
 			{
 				points.push_back(DirectFootprintPoint{
-					vertices[vertex][0] + ((corner & 1) ? AGENT_RADIUS : -AGENT_RADIUS),
-					vertices[vertex][2] + ((corner & 2) ? AGENT_RADIUS : -AGENT_RADIUS)
+					vertices[vertex][0] + ((corner & 1) ? hullRadius : -hullRadius),
+					vertices[vertex][2] + ((corner & 2) ? hullRadius : -hullRadius)
 				});
 			}
 		}
@@ -3965,13 +3995,24 @@ namespace
 	}
 
 	bool BuildDirectCrouchOverlay(const Geometry &geometry, dtNavMesh *mesh,
-		float maxSlope, std::vector<std::vector<swnav::Point> > &out)
+		const swnav::BuildSettings &settings, swnav::BuildStats &stats,
+		std::vector<std::vector<swnav::Point> > &out)
 	{
 		out.clear();
-		if (!mesh || geometry.tris.empty())
+		if (!settings.bspCrouchEnabled || !mesh || geometry.tris.empty())
 			return true;
 
-		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		const float slopeCosine = cosf(settings.maxSlope * 0.01745329251994329577f);
+		const float cellSize = settings.bspCrouchCellSize >= 4.0f ?
+			(settings.bspCrouchCellSize <= 64.0f ? settings.bspCrouchCellSize : 64.0f) : 16.0f;
+		const float hullRadius = settings.bspCrouchHullRadius >= 0.0f ?
+			(settings.bspCrouchHullRadius <= 48.0f ? settings.bspCrouchHullRadius : 48.0f) : 20.0f;
+		const int maxSamples = settings.bspCrouchMaxSamples > 0 ?
+			(settings.bspCrouchMaxSamples <= MAX_CROUCH_SAMPLES ?
+				settings.bspCrouchMaxSamples : MAX_CROUCH_SAMPLES) : 150000;
+		const int maxCandidateChecks = settings.bspCrouchMaxCandidateChecks > 0 ?
+			(settings.bspCrouchMaxCandidateChecks <= MAX_CROUCH_CANDIDATE_CHECKS ?
+				settings.bspCrouchMaxCandidateChecks : MAX_CROUCH_CANDIDATE_CHECKS) : 2000000;
 		std::vector<CrouchCeiling> ceilings;
 		CrouchCeilingGrid ceilingGrid;
 		std::vector<int> broadCeilings;
@@ -3998,10 +4039,15 @@ namespace
 				continue;
 
 			if (ceilings.size() >= MAX_CROUCH_CEILINGS)
+			{
+				stats.crouchAbortReason = 1;
+				stats.crouchCeilingCount = static_cast<int>(ceilings.size());
 				return false;
+			}
 
 			const int index = static_cast<int>(ceilings.size());
 			ceilings.push_back(ceiling);
+			stats.crouchCeilingCount = static_cast<int>(ceilings.size());
 			const int x0 = static_cast<int>(floorf(ceiling.minX / 512.0f));
 			const int x1 = static_cast<int>(floorf(ceiling.maxX / 512.0f));
 			const int z0 = static_cast<int>(floorf(ceiling.minZ / 512.0f));
@@ -4011,13 +4057,19 @@ namespace
 			if (cells > 256)
 			{
 				if (broadCeilings.size() >= MAX_CROUCH_BROAD_CEILINGS)
+				{
+					stats.crouchAbortReason = 2;
 					return false;
+				}
 				broadCeilings.push_back(index);
 				continue;
 			}
 
 			if (gridReferences + static_cast<size_t>(cells) > MAX_CROUCH_GRID_REFERENCES)
+			{
+				stats.crouchAbortReason = 3;
 				return false;
+			}
 			for (int x = x0; x <= x1; x++)
 			{
 				for (int z = z0; z <= z1; z++)
@@ -4033,7 +4085,10 @@ namespace
 
 		const dtMeshTile *tile = static_cast<const dtNavMesh *>(mesh)->getTile(0);
 		if (!tile || !tile->header || !tile->verts || !tile->polys)
+		{
+			stats.crouchAbortReason = 4;
 			return false;
+		}
 
 		std::vector<int> marks(ceilings.size(), -1);
 		std::vector<int> candidates;
@@ -4099,25 +4154,28 @@ namespace
 			const float floorZ = -normal[2] / normal[1];
 			const float floorOffset = planeD / normal[1];
 
-			const int cellX0 = static_cast<int>(floorf(minX / CROUCH_CELL_SIZE));
-			const int cellX1 = static_cast<int>(floorf(maxX / CROUCH_CELL_SIZE));
-			const int cellZ0 = static_cast<int>(floorf(minZ / CROUCH_CELL_SIZE));
-			const int cellZ1 = static_cast<int>(floorf(maxZ / CROUCH_CELL_SIZE));
+			const int cellX0 = static_cast<int>(floorf(minX / cellSize));
+			const int cellX1 = static_cast<int>(floorf(maxX / cellSize));
+			const int cellZ0 = static_cast<int>(floorf(minZ / cellSize));
+			const int cellZ1 = static_cast<int>(floorf(maxZ / cellSize));
 
 			for (int cellX = cellX0; cellX <= cellX1; cellX++)
 			{
 				for (int cellZ = cellZ0; cellZ <= cellZ1; cellZ++)
 				{
-					if (++samples > MAX_CROUCH_SAMPLES)
+					if (++samples > maxSamples || samples > MAX_CROUCH_SAMPLES)
 					{
+						stats.crouchSampleCount = samples;
+						stats.crouchAbortReason = 5;
 						out.clear();
 						return false;
 					}
+					stats.crouchSampleCount = samples;
 
-					const float x0 = cellX * CROUCH_CELL_SIZE;
-					const float x1 = x0 + CROUCH_CELL_SIZE;
-					const float z0 = cellZ * CROUCH_CELL_SIZE;
-					const float z1 = z0 + CROUCH_CELL_SIZE;
+					const float x0 = cellX * cellSize;
+					const float x1 = x0 + cellSize;
+					const float z0 = cellZ * cellSize;
+					const float z1 = z0 + cellSize;
 					const float centreX = (x0 + x1) * 0.5f;
 					const float centreZ = (z0 + z1) * 0.5f;
 
@@ -4170,18 +4228,22 @@ namespace
 					float nearestClearance = FLT_MAX;
 					for (size_t i = 0; i < candidates.size(); i++)
 					{
-						if (++candidateChecks > MAX_CROUCH_CANDIDATE_CHECKS)
+						if (++candidateChecks > maxCandidateChecks ||
+							candidateChecks > MAX_CROUCH_CANDIDATE_CHECKS)
 						{
+							stats.crouchCandidateCheckCount = candidateChecks;
+							stats.crouchAbortReason = 6;
 							out.clear();
 							return false;
 						}
+						stats.crouchCandidateCheckCount = candidateChecks;
 						const CrouchCeiling &ceiling = ceilings[candidates[i]];
 						if (!CrouchCeilingContains(ceiling, centreX, centreZ))
 							continue;
 
 						// A sloped ceiling is checked against the lowest point across
 						// the square hull, not merely the player's origin.
-						const float hullSlopeAllowance = AGENT_RADIUS *
+						const float hullSlopeAllowance = hullRadius *
 							(fabsf(ceiling.heightX) + fabsf(ceiling.heightZ));
 						const float ceilingHeight = ceiling.heightX * centreX +
 							ceiling.heightZ * centreZ + ceiling.heightOffset - hullSlopeAllowance;
@@ -4191,8 +4253,8 @@ namespace
 					}
 					sampleMark++;
 
-					if (nearestClearance < CROUCH_HEIGHT - 0.01f ||
-						nearestClearance > STAND_HEIGHT + 0.01f)
+					if (nearestClearance < settings.bspCrouchMinClearance - 0.01f ||
+						nearestClearance > settings.bspCrouchMaxClearance + 0.01f)
 						continue;
 
 					// All four cell corners must also be inside the source Detour
@@ -4222,6 +4284,7 @@ namespace
 						continue;
 					if (out.size() >= MAX_CROUCH_REGIONS)
 					{
+						stats.crouchAbortReason = 7;
 						out.clear();
 						return false;
 					}
@@ -4235,6 +4298,7 @@ namespace
 						region[corner] = ToGold(recast);
 					}
 					out.push_back(region);
+					stats.crouchRegionCount = static_cast<int>(out.size());
 				}
 			}
 		}
@@ -4318,7 +4382,7 @@ namespace
 
 namespace swnav
 {
-	NavMesh::NavMesh(void) : m_mesh(0), m_query(0) {}
+	NavMesh::NavMesh(void) : m_mesh(0), m_query(0), m_buildStats() {}
 
 	NavMesh::~NavMesh(void)
 	{
@@ -4457,6 +4521,7 @@ namespace swnav
 
 	void NavMesh::Clear(void)
 	{
+		m_buildStats = BuildStats();
 		dtFreeNavMeshQuery(m_query);
 		dtFreeNavMesh(m_mesh);
 		m_query = 0;
@@ -4483,6 +4548,8 @@ namespace swnav
 	bool NavMesh::Build(const unsigned char *bsp, int size, const BuildSettings &settings, char *error, int errorSize)
 	{
 		Clear();
+		const clock_t buildStart = clock();
+		m_buildStats.crouchEnabled = settings.bspCrouchEnabled != 0;
 
 		Header header;
 		if (bsp == 0 || size < static_cast<int>(sizeof(Header)))
@@ -4507,8 +4574,12 @@ namespace swnav
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
 
+		m_buildStats.sourceVertexCount = static_cast<int>(geometry.verts.size() / 3);
+		m_buildStats.sourceTriangleCount = static_cast<int>(geometry.tris.size() / 3);
+
 		if (settings.generatorMode == 2)
 		{
+			const clock_t directStart = clock();
 			unsigned char *navData = 0;
 			int navSize = 0;
 			if (!BuildDirectNavData(geometry, settings,
@@ -4532,10 +4603,19 @@ namespace swnav
 				return Fail(error, errorSize, "direct generator: Detour query initialization failed");
 			}
 
+			m_buildStats.directMeshMilliseconds = ElapsedMilliseconds(directStart);
+			const dtMeshTile *builtTile = static_cast<const dtNavMesh *>(m_mesh)->getTile(0);
+			if (builtTile && builtTile->header)
+				m_buildStats.navPolygonCount = builtTile->header->polyCount;
+
+			const clock_t crouchStart = clock();
 			if (!BuildDirectCrouchOverlay(geometry, static_cast<dtNavMesh *>(m_mesh),
-				settings.maxSlope, m_crouchPolygons))
+				settings, m_buildStats, m_crouchPolygons))
 				m_crouchPolygons.clear();
+			m_buildStats.crouchOverlayMilliseconds = ElapsedMilliseconds(crouchStart);
+			m_buildStats.crouchRegionCount = static_cast<int>(m_crouchPolygons.size());
 			RebuildCrouchLookup();
+			m_buildStats.totalBuildMilliseconds = ElapsedMilliseconds(buildStart);
 			return true;
 		}
 
@@ -4766,19 +4846,29 @@ namespace swnav
 			if (polygon.size() != 4)
 				continue;
 
-			float centreX = 0.0f;
-			float centreRecastZ = 0.0f;
+			float minX = FLT_MAX, maxX = -FLT_MAX;
+			float minZ = FLT_MAX, maxZ = -FLT_MAX;
 			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
 			{
-				centreX += polygon[vertex].x * 0.25f;
-				centreRecastZ -= polygon[vertex].y * 0.25f;
+				minX = fminf(minX, polygon[vertex].x);
+				maxX = fmaxf(maxX, polygon[vertex].x);
+				minZ = fminf(minZ, -polygon[vertex].y);
+				maxZ = fmaxf(maxZ, -polygon[vertex].y);
 			}
-			CrouchCellRef ref;
-			ref.key = CrouchCellKey(
-				static_cast<int>(floorf(centreX / CROUCH_CELL_SIZE)),
-				static_cast<int>(floorf(centreRecastZ / CROUCH_CELL_SIZE)));
-			ref.polygonIndex = static_cast<int>(i);
-			m_crouchCellRefs.push_back(ref);
+			const int cellX0 = static_cast<int>(floorf(minX / CROUCH_CELL_SIZE));
+			const int cellX1 = static_cast<int>(floorf(maxX / CROUCH_CELL_SIZE));
+			const int cellZ0 = static_cast<int>(floorf(minZ / CROUCH_CELL_SIZE));
+			const int cellZ1 = static_cast<int>(floorf(maxZ / CROUCH_CELL_SIZE));
+			for (int cellX = cellX0; cellX <= cellX1; cellX++)
+			{
+				for (int cellZ = cellZ0; cellZ <= cellZ1; cellZ++)
+				{
+					CrouchCellRef ref;
+					ref.key = CrouchCellKey(cellX, cellZ);
+					ref.polygonIndex = static_cast<int>(i);
+					m_crouchCellRefs.push_back(ref);
+				}
+			}
 		}
 
 		std::sort(m_crouchCellRefs.begin(), m_crouchCellRefs.end(),
@@ -4824,6 +4914,8 @@ namespace swnav
 		const int maxZ = static_cast<int>(floorf((-centre.y + radius) / CROUCH_CELL_SIZE));
 		const float radiusSquared = radius * radius;
 		int drawn = 0;
+		std::vector<int> visitedPolygons;
+		visitedPolygons.reserve(maxPolygons);
 
 		for (int x = minX; x <= maxX && drawn < maxPolygons; x++)
 		{
@@ -4839,7 +4931,8 @@ namespace swnav
 				for (; it != m_crouchCellRefs.end() && it->key == key && drawn < maxPolygons; ++it)
 				{
 					if (it->polygonIndex < 0 ||
-						static_cast<size_t>(it->polygonIndex) >= m_crouchPolygons.size())
+						static_cast<size_t>(it->polygonIndex) >= m_crouchPolygons.size() ||
+						std::find(visitedPolygons.begin(), visitedPolygons.end(), it->polygonIndex) != visitedPolygons.end())
 						continue;
 					const std::vector<Point> &polygon = m_crouchPolygons[it->polygonIndex];
 					float cx = 0.0f, cy = 0.0f, cz = 0.0f;
@@ -4854,6 +4947,7 @@ namespace swnav
 					if (fabsf(cz - centre.z) > 72.0f || dx * dx + dy * dy > radiusSquared)
 						continue;
 					visit(&polygon[0], static_cast<int>(polygon.size()));
+					visitedPolygons.push_back(it->polygonIndex);
 					drawn++;
 				}
 			}

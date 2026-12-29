@@ -59,6 +59,13 @@ namespace swnav
 		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..6; lower values keep the mesh more finely divided.
+		int bspCrouchEnabled;
+		float bspCrouchCellSize;
+		float bspCrouchHullRadius;
+		float bspCrouchMinClearance;
+		float bspCrouchMaxClearance;
+		int bspCrouchMaxSamples;
+		int bspCrouchMaxCandidateChecks;
 
 		BuildSettings(void) :
 			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
@@ -67,7 +74,32 @@ namespace swnav
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
 			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f),
-			bspMergePasses(12), bspMaxPolygonVertices(6) {}
+			bspMergePasses(12), bspMaxPolygonVertices(6),
+			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
+			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
+			bspCrouchMaxSamples(150000), bspCrouchMaxCandidateChecks(2000000) {}
+	};
+
+	struct BuildStats
+	{
+		unsigned int totalBuildMilliseconds;
+		unsigned int directMeshMilliseconds;
+		unsigned int crouchOverlayMilliseconds;
+		int sourceVertexCount;
+		int sourceTriangleCount;
+		int navPolygonCount;
+		int crouchCeilingCount;
+		int crouchSampleCount;
+		int crouchCandidateCheckCount;
+		int crouchRegionCount;
+		int crouchAbortReason;
+		bool crouchEnabled;
+
+		BuildStats(void) : totalBuildMilliseconds(0), directMeshMilliseconds(0),
+			crouchOverlayMilliseconds(0), sourceVertexCount(0), sourceTriangleCount(0),
+			navPolygonCount(0), crouchCeilingCount(0), crouchSampleCount(0),
+			crouchCandidateCheckCount(0), crouchRegionCount(0), crouchAbortReason(0),
+			crouchEnabled(false) {}
 	};
 
 	class NavMesh
@@ -86,6 +118,7 @@ namespace swnav
 		void Clear(void);
 		bool IsLoaded(void) const { return m_query != 0; }
 		int PolyCount(void) const;
+		const BuildStats &GetBuildStats(void) const { return m_buildStats; }
 
 		// Returns the number of points written, 0 if there is no path. partial is
 		// set when the path stops short of the goal.
@@ -127,6 +160,7 @@ namespace swnav
 
 		dtNavMesh *m_mesh;
 		dtNavMeshQuery *m_query;
+		BuildStats m_buildStats;
 		std::vector<std::vector<Point> > m_crouchPolygons;
 		std::vector<CrouchCellRef> m_crouchCellRefs;
 	};

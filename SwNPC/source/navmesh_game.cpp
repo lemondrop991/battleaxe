@@ -54,6 +54,13 @@ NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch", "1", s_bspCrouchEnabled);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_cell_size", "16", s_bspCrouchCellSize);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_hull_radius", "20", s_bspCrouchHullRadius);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_min_clearance", "36", s_bspCrouchMinClearance);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_clearance", "72", s_bspCrouchMaxClearance);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_samples", "150000", s_bspCrouchMaxSamples);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_checks", "2000000", s_bspCrouchMaxChecks);
 
 #undef NAVMESH_CVAR
 
@@ -63,6 +70,7 @@ static char s_fastPresetCommand[] = "npc_navmesh_preset_fast";
 static char s_balancedPresetCommand[] = "npc_navmesh_preset_balanced";
 static char s_highPresetCommand[] = "npc_navmesh_preset_high";
 static char s_bspPrecisePresetCommand[] = "npc_navmesh_bsp_preset_precise";
+static char s_bspFastPresetCommand[] = "npc_navmesh_bsp_preset_fast";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
 static void PrintNavMeshSettings(void);
@@ -70,12 +78,24 @@ static void ApplyFastNavMeshPreset(void);
 static void ApplyBalancedNavMeshPreset(void);
 static void ApplyHighNavMeshPreset(void);
 static void ApplyBspPrecisePreset(void);
+static void ApplyBspFastPreset(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
-static const int NAVMESH_DEBUG_MAX_EDGES = 96;
+static const int NAVMESH_DEBUG_MAX_EDGES = 8;
+static const int NAVMESH_DEBUG_MAX_CROUCH_POLYGONS = 2;
+static const int NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE = 12;
+static int s_debugBeamsRemaining = 0;
+
+static bool ConsumeNavMeshDebugBeam(void)
+{
+	if (s_debugBeamsRemaining <= 0)
+		return false;
+	--s_debugBeamsRemaining;
+	return true;
+}
 static const int NAVMESH_TE_TEXTMESSAGE = 29;
 static int s_lastDebugPolygon = -2;
 static float s_nextDebugInfoTime = 0.0f;
@@ -128,6 +148,15 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
 	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
+	settings.bspCrouchEnabled = CVAR_GET_FLOAT(s_bspCrouchEnabledName) >= 0.5f ? 1 : 0;
+	settings.bspCrouchCellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchCellSizeName), 4.0f, 64.0f);
+	settings.bspCrouchHullRadius = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchHullRadiusName), 0.0f, 48.0f);
+	settings.bspCrouchMinClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchMinClearanceName), 36.0f, 72.0f);
+	settings.bspCrouchMaxClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchMaxClearanceName), 36.0f, 128.0f);
+	if (settings.bspCrouchMaxClearance <= settings.bspCrouchMinClearance)
+		settings.bspCrouchMaxClearance = settings.bspCrouchMinClearance + 1.0f;
+	settings.bspCrouchMaxSamples = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspCrouchMaxSamplesName), 1000, 1000000);
+	settings.bspCrouchMaxCandidateChecks = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspCrouchMaxChecksName), 10000, 20000000);
 	return settings;
 }
 
@@ -155,6 +184,11 @@ static void PrintNavMeshSettings(void)
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
 		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
 			s.bspMergePasses, s.bspMaxPolygonVertices);
+		ALERT(at_console, "[NavMesh] bsp_crouch %d, cell_size %.1f (larger=faster/coarser), hull_radius %.1f, clearance %.1f..%.1f\n",
+			s.bspCrouchEnabled, s.bspCrouchCellSize, s.bspCrouchHullRadius,
+			s.bspCrouchMinClearance, s.bspCrouchMaxClearance);
+		ALERT(at_console, "[NavMesh] bsp_crouch_max_samples %d, bsp_crouch_max_checks %d\n",
+			s.bspCrouchMaxSamples, s.bspCrouchMaxCandidateChecks);
 	}
 	else
 	{
@@ -246,6 +280,18 @@ static void ApplyBspPrecisePreset(void)
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
 }
 
+static void ApplyBspFastPreset(void)
+{
+	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.125f);
+	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.25f);
+	SetNavMeshPresetValue(s_bspMergePassesName, 4.0f);
+	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
+	SetNavMeshPresetValue(s_bspCrouchCellSizeName, 32.0f);
+	SetNavMeshPresetValue(s_bspCrouchMaxSamplesName, 100000.0f);
+	SetNavMeshPresetValue(s_bspCrouchMaxChecksName, 1000000.0f);
+	ALERT(at_console, "[NavMesh] Fast direct BSP preset applied (crouch state unchanged). Run npc_navmesh_generate to rebuild.\n");
+}
+
 void NavMeshReset(void)
 {
 	if (CVAR_GET_POINTER(s_cvarName) == null)
@@ -264,6 +310,13 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
 	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
 	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchEnabledName) == null) CVAR_REGISTER(&s_bspCrouchEnabledCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchCellSizeName) == null) CVAR_REGISTER(&s_bspCrouchCellSizeCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchHullRadiusName) == null) CVAR_REGISTER(&s_bspCrouchHullRadiusCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchMinClearanceName) == null) CVAR_REGISTER(&s_bspCrouchMinClearanceCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchMaxClearanceName) == null) CVAR_REGISTER(&s_bspCrouchMaxClearanceCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchMaxSamplesName) == null) CVAR_REGISTER(&s_bspCrouchMaxSamplesCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchMaxChecksName) == null) CVAR_REGISTER(&s_bspCrouchMaxChecksCvar);
 
 	if (!s_commandsRegistered)
 	{
@@ -271,6 +324,7 @@ void NavMeshReset(void)
 		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
 		// Legacy Recast presets stay implemented but are not exposed as console commands.
 		g_engfuncs.pfnAddServerCommand(s_bspPrecisePresetCommand, ApplyBspPrecisePreset);
+		g_engfuncs.pfnAddServerCommand(s_bspFastPresetCommand, ApplyBspFastPreset);
 		s_commandsRegistered = true;
 	}
 
@@ -334,11 +388,19 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
 
-	if (!forceBuild && g_navMesh.Load(navPath, settings))
+	if (!forceBuild)
 	{
-		LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
-			navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
-			settings.standClearance, settings.crouchClearance);
+		if (g_navMesh.Load(navPath, settings))
+		{
+			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, crouch regions %d)",
+				navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
+				g_navMesh.CrouchRegionCount());
+		}
+		else
+		{
+			LogToFile("[NavMesh] No compatible cached mesh for %s. Automatic generation is disabled; run npc_navmesh_generate to build it.",
+				STRING(gpGlobals->mapname));
+		}
 		return;
 	}
 
@@ -361,10 +423,43 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	if (!built)
 	{
 		LogToFile("[NavMesh] Build failed for %s: %s", bspPath, error);
+		ALERT(at_console, "[NavMesh] Build failed: %s\n", error);
 		return;
 	}
 
 	if (settings.generatorMode == 2)
+	{
+		const swnav::BuildStats &stats = g_navMesh.GetBuildStats();
+		const unsigned int accounted = stats.directMeshMilliseconds + stats.crouchOverlayMilliseconds;
+		const unsigned int other = stats.totalBuildMilliseconds > accounted ?
+			stats.totalBuildMilliseconds - accounted : 0;
+		ALERT(at_console, "[NavMesh] Build cost: total %u ms; BSP mesh %u ms; BSP parse/other %u ms.\n",
+			stats.totalBuildMilliseconds, stats.directMeshMilliseconds, other);
+		ALERT(at_console, "[NavMesh] Input: %d vertices, %d triangles -> %d nav polygons.\n",
+			stats.sourceVertexCount, stats.sourceTriangleCount, stats.navPolygonCount);
+		if (!stats.crouchEnabled)
+			ALERT(at_console, "[NavMesh] Crouch overlay disabled.\n");
+		else
+			ALERT(at_console, "[NavMesh] Crouch: %u ms; %d ceilings, %d cell samples, %d ceiling checks, %d regions%s.\n",
+				stats.crouchOverlayMilliseconds, stats.crouchCeilingCount, stats.crouchSampleCount,
+				stats.crouchCandidateCheckCount, stats.crouchRegionCount,
+				stats.crouchAbortReason ? " (aborted by work/safety limit)" : "");
+		if (stats.crouchAbortReason)
+		{
+			const char *reason = "unknown";
+			switch (stats.crouchAbortReason)
+			{
+			case 1: reason = "too many ceiling triangles"; break;
+			case 2: reason = "too many very large ceiling footprints"; break;
+			case 3: reason = "ceiling spatial-grid reference limit"; break;
+			case 4: reason = "Detour tile unavailable"; break;
+			case 5: reason = "crouch cell-sample budget"; break;
+			case 6: reason = "crouch ceiling-check budget"; break;
+			case 7: reason = "crouch region limit"; break;
+			}
+			ALERT(at_console, "[NavMesh] Crouch overlay skipped: %s. Navmesh itself is still valid.\n", reason);
+		}
+	}
 	{
 		// Direct BSP polygons are enabled during mesh creation. Do not run a
 		// second collision-hull pass that discards narrow gaps or crevasses.
@@ -397,13 +492,15 @@ static void ForceNavMeshGeneration(void)
 
 static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
+	if (!ConsumeNavMeshDebugBeam())
+		return;
 	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 2.0f), Vector(b.x, b.y, b.z + 2.0f),
 		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 static void DrawCrouchOverlayPolygon(const swnav::Point *vertices, int count)
 {
-	if (!vertices || count < 3)
+	if (!vertices || count < 3 || count > s_debugBeamsRemaining)
 		return;
 
 	const Color orange(255, 128, 0, 220);
@@ -411,6 +508,7 @@ static void DrawCrouchOverlayPolygon(const swnav::Point *vertices, int count)
 	{
 		const swnav::Point &a = vertices[i];
 		const swnav::Point &b = vertices[(i + 1) % count];
+		--s_debugBeamsRemaining;
 		DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 1.0f),
 			Vector(b.x, b.y, b.z + 1.0f), orange, 6, 0, 0,
 			NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
@@ -422,12 +520,15 @@ static void DrawAimCross(const Vector &point, bool onNavMesh)
 	const Color color = onNavMesh ? Color(0, 255, 0, 255) : Color(255, 0, 0, 255);
 	const float size = 6.0f;
 	const Vector centre(point.x, point.y, point.z + 2.0f);
-	DrawLine(g_hostEntity, centre - Vector(size, 0.0f, 0.0f),
-		centre + Vector(size, 0.0f, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
-	DrawLine(g_hostEntity, centre - Vector(0.0f, size, 0.0f),
-		centre + Vector(0.0f, size, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
-	DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
-		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(size, 0.0f, 0.0f),
+			centre + Vector(size, 0.0f, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(0.0f, size, 0.0f),
+			centre + Vector(0.0f, size, 0.0f), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
+			centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 // ZBot's ground-height fallback ignores doors and damageable breakables,
@@ -501,6 +602,8 @@ static bool NavMeshDebugLineOfSight(const swnav::Point &from, const swnav::Point
 static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
 	(void)crouch;
+	if (!ConsumeNavMeshDebugBeam())
+		return;
 	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 3.0f), Vector(b.x, b.y, b.z + 3.0f),
 		Color(0, 255, 0, 255), 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
@@ -583,6 +686,7 @@ void NavMeshFrame(void)
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
+		s_debugBeamsRemaining = NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE;
 
 		// Match ZBot bot_nav_edit: trace to the world hit, then find the nav
 		// polygon immediately beneath it. If none overlaps that point, find the
@@ -619,9 +723,10 @@ void NavMeshFrame(void)
 		const swnav::Point edgeCentre = {
 			cursorPoint.x, cursorPoint.y, cursorPoint.z
 		};
-		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
-		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f, 96, DrawCrouchOverlayPolygon);
 		DrawAimCross(cursorPoint, onNavMesh);
+		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f,
+			NAVMESH_DEBUG_MAX_CROUCH_POLYGONS, DrawCrouchOverlayPolygon);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
