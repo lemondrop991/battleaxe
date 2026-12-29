@@ -22,6 +22,7 @@ struct Map
 	int worldFaceCount = 0;
 	bool entityFace = false;
 	std::string brushEntityClass;
+	int brushEntitySpawnFlags = 0;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
 	{
@@ -87,8 +88,11 @@ struct Map
 		{
 			models[30] = worldFaceCount;
 			models[31] = numFaces - worldFaceCount;
+			char spawnFlags[24];
+			sprintf(spawnFlags, "%d", brushEntitySpawnFlags);
 			entities += "{\n\"classname\" \"" + brushEntityClass +
-				"\"\n\"model\" \"*1\"\n}\n";
+				"\"\n\"model\" \"*1\"\n\"spawnflags\" \"" +
+				spawnFlags + "\"\n}\n";
 		}
 
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
@@ -138,6 +142,16 @@ static void CountPolygonLink(const Point &a, const Point &b)
 	(void)a;
 	(void)b;
 	polygonLinkCount++;
+}
+
+static int polygonEdgeCount = 0;
+
+static void CountPolygonEdge(const Point &a, const Point &b, bool crouch)
+{
+	(void)a;
+	(void)b;
+	(void)crouch;
+	polygonEdgeCount++;
 }
 
 static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
@@ -315,6 +329,34 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: func_wall_toggle walkable brush faces are included");
 	}
+	{ // trigger-only breakables are treated as static world geometry
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.brushEntityClass = "func_breakable";
+		m.brushEntitySpawnFlags = 1; // SF_BREAK_TRIGGER_ONLY.
+		m.EntityFloor(0, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: trigger-only func_breakable is included like worldspawn");
+	}
+	{ // breakables damaged by bullets or other damage are not navmesh geometry
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.brushEntityClass = "func_breakable";
+		m.brushEntitySpawnFlags = 0;
+		m.EntityFloor(0, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: damageable func_breakable is ignored entirely");
+	}
 	{ // one large quad connects to a smaller quad sharing only part of its edge
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
@@ -453,6 +495,42 @@ int main()
 		const bool snapped = built && mesh.VisitPolygonLinks(nearEdgeAim, surface, 0);
 		Check(snapped && fabs(surface.y - 256.0f) < 1.0f && fabs(surface.z) < 1.0f,
 			"direct BSP debug: aim just beyond an edge snaps to the nearby active floor");
+	}
+	{ // debug inspection rejects empty space instead of snapping to nearby floors
+		Map m;
+		m.Floor(-512, -256, -64, 256, 0);
+		m.Floor(64, -256, 512, 256, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point emptyGap = { 0, 0, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(emptyGap, info, 0),
+			"direct BSP debug: an empty gap is not assigned to the nearest polygon");
+	}
+	{ // polygon hover reports its actual boundary and unique connected polygon count
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -64, 512, 64, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		polygonEdgeCount = 0;
+		const Point inside = { -400, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonAtPoint(inside, info, CountPolygonEdge);
+		Check(selected && info.vertexCount == polygonEdgeCount && info.vertexCount >= 3,
+			"direct BSP debug: selected polygon reports and visits all of its edges");
+		Check(selected && info.connectedPolygons == 1,
+			"direct BSP debug: hover info counts the connected neighbouring polygon");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
