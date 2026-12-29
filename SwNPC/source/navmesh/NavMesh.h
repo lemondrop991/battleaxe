@@ -51,7 +51,7 @@ namespace swnav
 		int gapFillMaxSearchCells;
 
 		// Direct BSP generator controls. All distances are GoldSrc units.
-		float bspVertexTolerance; // Weld source vertices within this distance.
+		float bspVertexTolerance; // Quantization width for welding near-coincident source vertices.
 		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
 		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.

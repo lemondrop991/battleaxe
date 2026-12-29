@@ -51,7 +51,7 @@ namespace
 
 	struct DirectObstacle
 	{
-		std::vector<float> footprint; // GoldSrc XY pairs, counter-clockwise.
+		std::vector<float> footprint; // Recast XZ pairs; orientation is checked during clipping.
 		float minZ, maxZ;
 	};
 
@@ -368,8 +368,8 @@ namespace
 	}
 
 	// Include static brush models that occupy geometry in the map's initial
-	// state. A trigger-only func_breakable behaves like worldspawn geometry;
-	// breakables that can be destroyed by bullets or other damage are excluded.
+	// state. Trigger-only breakables become solid direct-generator obstacles;
+	// damageable breakables are excluded from navigation geometry.
 	// Moving doors, platforms, trains and rotating brushes remain excluded.
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
 		bool directGeometry)

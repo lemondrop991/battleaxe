@@ -153,7 +153,7 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=Recast, 2=direct BSP floors), debug %d\n",
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d\n",
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	if (s.generatorMode == 2)
 	{
@@ -168,16 +168,16 @@ static void PrintNavMeshSettings(void)
 	{
 		ALERT(at_console, "[NavMesh] cell_size %.2f (0=auto), cell_height %.2f, max_grid_cells %d, max_slope %.1f\n",
 			s.cellSize, s.cellHeight, s.maxGridCells, s.maxSlope);
-	ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
-		s.filterLedgeEdges);
-	ALERT(at_console, "[NavMesh] edge_support_overhang %.1f units (0=disabled)\n",
-		s.edgeSupportOverhang);
-	ALERT(at_console, "[NavMesh] stand_clearance %.2f, crouch_clearance %.2f, corner_clearance %.2f\n",
-		s.standClearance, s.crouchClearance, NavMeshCornerClearance());
-	ALERT(at_console, "[NavMesh] region_min_area %d, region_merge_area %d, contour_error %.2f, contour_edge_length %.1f\n",
-		s.regionMinArea, s.regionMergeArea, s.contourMaxError, s.contourMaxEdgeLength);
-	ALERT(at_console, "[NavMesh] detail_sample_distance %.1f (0=auto), detail_sample_max_error %.2f\n",
-		s.detailSampleDistance, s.detailSampleMaxError);
+		ALERT(at_console, "[NavMesh] filter_ledge_edges %d (0=allow collision-supported edges)\n",
+			s.filterLedgeEdges);
+		ALERT(at_console, "[NavMesh] edge_support_overhang %.1f units (0=disabled)\n",
+			s.edgeSupportOverhang);
+		ALERT(at_console, "[NavMesh] stand_clearance %.2f, crouch_clearance %.2f, corner_clearance %.2f\n",
+			s.standClearance, s.crouchClearance, NavMeshCornerClearance());
+		ALERT(at_console, "[NavMesh] region_min_area %d, region_merge_area %d, contour_error %.2f, contour_edge_length %.1f\n",
+			s.regionMinArea, s.regionMergeArea, s.contourMaxError, s.contourMaxEdgeLength);
+		ALERT(at_console, "[NavMesh] detail_sample_distance %.1f (0=auto), detail_sample_max_error %.2f\n",
+			s.detailSampleDistance, s.detailSampleMaxError);
 		ALERT(at_console, "[NavMesh] gap_fill_max_distance %.1f, gap_fill_max_search_cells %d\n",
 			s.gapFillMaxDistance, s.gapFillMaxSearchCells);
 	}
