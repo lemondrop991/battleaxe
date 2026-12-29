@@ -67,6 +67,16 @@ namespace
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
 		std::unordered_set<int> buttonOwners;
+		const Node *worldNodes;
+		int worldNodeCount;
+		const Leaf *worldLeaves;
+		int worldLeafCount;
+		const Plane *worldPlanes;
+		int worldPlaneCount;
+		int worldHeadNode;
+
+		Geometry(void) : worldNodes(0), worldNodeCount(0), worldLeaves(0),
+			worldLeafCount(0), worldPlanes(0), worldPlaneCount(0), worldHeadNode(-1) {}
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -697,6 +707,17 @@ namespace
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
 		bool directGeometry)
 	{
+		if (directGeometry)
+		{
+			out.worldNodes = LumpData<Node>(bsp, header, LUMP_NODES, out.worldNodeCount);
+			out.worldLeaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, out.worldLeafCount);
+			out.worldPlanes = LumpData<Plane>(bsp, header, LUMP_PLANES, out.worldPlaneCount);
+			int worldModelCount = 0;
+			const Model *worldModels = LumpData<Model>(bsp, header, LUMP_MODELS, worldModelCount);
+			if (worldModelCount > 0)
+				out.worldHeadNode = worldModels[0].headNode[0];
+		}
+
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
 		int nextOwnerId = 1;
@@ -2227,16 +2248,114 @@ namespace
 		return true;
 	}
 
+
+	bool IsWorldSolidAtStitchPoint(const Geometry &geometry, const ButtonStitchPoint &point)
+	{
+		if (!geometry.worldNodes || geometry.worldNodeCount <= 0 ||
+			!geometry.worldLeaves || geometry.worldLeafCount <= 0 ||
+			!geometry.worldPlanes || geometry.worldPlaneCount <= 0 ||
+			geometry.worldHeadNode < 0)
+			return false; // Synthetic/legacy BSPs may not include a hull-0 tree.
+
+		int child = geometry.worldHeadNode;
+		int visits = 0;
+		while (child >= 0)
+		{
+			if (++visits > geometry.worldNodeCount + 1 || child >= geometry.worldNodeCount)
+				return true; // Fail closed on a malformed or cyclic BSP tree.
+			const Node &node = geometry.worldNodes[child];
+			if (node.plane < 0 || node.plane >= geometry.worldPlaneCount)
+				return true;
+			const Plane &plane = geometry.worldPlanes[node.plane];
+			// Stitch points are Recast coordinates (X, height, -GoldSrc Y).
+			const float distance = point.x * plane.normal[0] -
+				point.z * plane.normal[1] + point.y * plane.normal[2] - plane.dist;
+			child = distance >= 0.0f ? node.children[0] : node.children[1];
+		}
+
+		const int leafIndex = -1 - child;
+		if (leafIndex < 0 || leafIndex >= geometry.worldLeafCount)
+			return true;
+		return geometry.worldLeaves[leafIndex].contents == -2;
+	}
+
+	bool IsInsideDirectObstacleAtStitchPoint(const DirectObstacle &obstacle,
+		const ButtonStitchPoint &point)
+	{
+		if (point.y < obstacle.minZ - 0.5f || point.y > obstacle.maxZ + 0.5f ||
+			obstacle.footprint.size() < 6)
+			return false;
+
+		float sign = 0.0f;
+		const size_t count = obstacle.footprint.size() / 2;
+		for (size_t edge = 0; edge < count; edge++)
+		{
+			const size_t next = (edge + 1) % count;
+			const float ax = obstacle.footprint[edge * 2];
+			const float az = obstacle.footprint[edge * 2 + 1];
+			const float bx = obstacle.footprint[next * 2];
+			const float bz = obstacle.footprint[next * 2 + 1];
+			const float cross = ButtonStitchCrossXZ(bx - ax, bz - az,
+				point.x - ax, point.z - az);
+			if (fabsf(cross) <= 0.001f)
+				continue;
+			if (sign == 0.0f)
+				sign = cross;
+			else if (sign * cross < -0.001f)
+				return false;
+		}
+		return true;
+	}
+
+	bool IsButtonStitchQuadClear(const ButtonStitchPoint quad[4], int ownerId,
+		const Geometry &geometry)
+	{
+		const float alongSamples[3] = { 0.2f, 0.5f, 0.8f };
+		const float acrossSamples[3] = { 0.25f, 0.5f, 0.75f };
+		for (int along = 0; along < 3; along++)
+		{
+			const float t = alongSamples[along];
+			const ButtonStitchPoint upper = {
+				quad[0].x + (quad[1].x - quad[0].x) * t,
+				quad[0].y + (quad[1].y - quad[0].y) * t,
+				quad[0].z + (quad[1].z - quad[0].z) * t
+			};
+			const ButtonStitchPoint lower = {
+				quad[3].x + (quad[2].x - quad[3].x) * t,
+				quad[3].y + (quad[2].y - quad[3].y) * t,
+				quad[3].z + (quad[2].z - quad[3].z) * t
+			};
+			for (int across = 0; across < 3; across++)
+			{
+				const float u = acrossSamples[across];
+				ButtonStitchPoint sample = {
+					upper.x + (lower.x - upper.x) * u,
+					upper.y + (lower.y - upper.y) * u + 1.0f,
+					upper.z + (lower.z - upper.z) * u
+				};
+				if (IsWorldSolidAtStitchPoint(geometry, sample))
+					return false;
+				for (size_t obstacle = 0; obstacle < geometry.directObstacles.size(); obstacle++)
+				{
+					const DirectObstacle &blocker = geometry.directObstacles[obstacle];
+					if (blocker.ownerId != ownerId &&
+						IsInsideDirectObstacleAtStitchPoint(blocker, sample))
+						return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	// Connect only func_button perimeter edges to nearby worldspawn edges. The
 	// connection is deliberately local: horizontal separation is capped at one
 	// NPC radius, endpoint height gaps obey MAX_CLIMB, and the transition itself
 	// must satisfy the configured walkable slope. Worldspawn vertices are never
 	// moved or removed.
 	void StitchButtonEdgesToWorldspawn(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices, const std::unordered_set<int> &buttonOwners,
-		float maxSlope)
+		std::vector<float> &vertices, const Geometry &geometry, float maxSlope)
 	{
-		if (buttonOwners.empty() || polygons.empty())
+		if (geometry.buttonOwners.empty() || polygons.empty())
 			return;
 
 		const float maxDistance = AGENT_RADIUS;
@@ -2268,7 +2387,7 @@ namespace
 		for (size_t buttonPoly = 0; buttonPoly < polygons.size(); buttonPoly++)
 		{
 			const DirectPolygon &button = polygons[buttonPoly];
-			if (buttonOwners.find(button.ownerId) == buttonOwners.end())
+			if (geometry.buttonOwners.find(button.ownerId) == geometry.buttonOwners.end())
 				continue;
 
 			float buttonCentreX = 0.0f, buttonCentreZ = 0.0f;
@@ -2474,6 +2593,8 @@ namespace
 						const ButtonStitchPoint quad[4] = {
 							upper0, upper1, lower1, lower0
 						};
+						if (!IsButtonStitchQuadClear(quad, button.ownerId, geometry))
+							continue;
 						const size_t oldBridgeCount = bridges.size();
 						if (AppendButtonStitchQuad(quad, button.ownerId, slopeCosine,
 							vertices, bridges))
@@ -3055,7 +3176,7 @@ namespace
 
 		// Extend only func_button boundaries to nearby worldspawn edges. The
 		// added strip is button-owned; worldspawn vertices and polygons stay intact.
-		StitchButtonEdgesToWorldspawn(polygons, vertices, geometry.buttonOwners, settings.maxSlope);
+		StitchButtonEdgesToWorldspawn(polygons, vertices, geometry, settings.maxSlope);
 		if (polygons.size() > 60000)
 			return Fail(error, errorSize, "direct generator: button edge stitching exceeds Detour's single-tile polygon limit");
 
@@ -3353,7 +3474,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 42;
+		const unsigned int version = 43;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3386,7 +3507,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 42 &&
+			magic == 0x4D4E5753 && version == 43 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
