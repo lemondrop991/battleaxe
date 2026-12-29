@@ -544,7 +544,11 @@ int main()
 
 	{ // button/ramp upper-envelope boolean also conforms vertices into affected neighbours
 		Map m;
-		m.RampX(-256, -128, 256, 128, 48, 96);
+		// The long lower strip shares a partial edge with two shorter upper
+		// strips. The boolean's new cut vertex lands on that T-junction.
+		m.RampX(-256, -128, 256, 0, 48, 96);
+		m.RampX(-256, 0, 0, 128, 48, 72);
+		m.RampX(0, 0, 256, 128, 72, 96);
 		m.brushEntityClass = "func_button";
 		m.brushEntityAngle = "-1";
 		m.BrushBox(-64, -64, 0, 64, 64, 72);
@@ -591,6 +595,30 @@ int main()
 		Check(built && mesh.VisitPolygonAtPoint(lowerFloor, info, 0) &&
 			fabsf(info.surfacePosition.z + 32.0f) < 0.1f,
 			"direct BSP: boolean preserves a floor below the button's brush base");
+	}
+
+
+	{ // an independent upper storey above a button does not participate in its surface union
+		Map m;
+		m.Floor(-128, -128, 128, 128, 96);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonDeck = { 0, 0, 80 };
+		const Point upperFloor = { 0, 0, 100 };
+		Check(built && mesh.VisitPolygonAtPoint(buttonDeck, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f &&
+			mesh.VisitPolygonAtPoint(upperFloor, info, 0) &&
+			fabsf(info.surfacePosition.z - 96.0f) < 0.1f,
+			"direct BSP: an upper storey above the button remains independent");
 	}
 
 	{ // platforms and other func_* brush models can provide ground; triggers cannot

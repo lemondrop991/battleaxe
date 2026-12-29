@@ -1971,6 +1971,28 @@ namespace
 				if (!IntersectDirectFootprints(footprints[buttonIndex],
 					footprints[worldIndex], overlap))
 					continue;
+
+				// Only combine geometry which reaches into the brush volume or
+				// crosses the button deck. A parallel floor below the base or an
+				// independent upper storey must remain a separate layer.
+				const float buttonBottom = buttonBottoms[polygons[buttonIndex].ownerId];
+				float minimumWorldMinusTop = FLT_MAX;
+				float maximumWorldAboveBase = -FLT_MAX;
+				for (size_t point = 0; point < overlap.size(); point++)
+				{
+					const float worldHeight = DirectPolygonHeightAt(
+						polygons[worldIndex], overlap[point].x, overlap[point].z);
+					const float buttonHeight = DirectPolygonHeightAt(
+						polygons[buttonIndex], overlap[point].x, overlap[point].z);
+					minimumWorldMinusTop = fminf(minimumWorldMinusTop,
+						worldHeight - buttonHeight);
+					maximumWorldAboveBase = fmaxf(maximumWorldAboveBase,
+						worldHeight - buttonBottom);
+				}
+				if (minimumWorldMinusTop > 0.001f ||
+					maximumWorldAboveBase < -0.001f)
+					continue;
+
 				competitors[buttonIndex].push_back(worldIndex);
 				competitors[worldIndex].push_back(buttonIndex);
 			}
@@ -2945,6 +2967,11 @@ namespace
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
 				if (obstacle.ownerId == triangleOwner)
 					continue;
+				const bool isButtonObstacle =
+					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
+				if (isButtonObstacle && triangleOwner == 0 &&
+					normal[1] / normalLength < 0.9999f)
+					continue; // Let the planar overlay cut sloped worldspawn faces exactly.
 				const bool liesOnObstacleTop =
 					fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
 					fabsf(b[1] - obstacle.maxZ) <= 0.5f &&
@@ -3480,7 +3507,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 49;
+		const unsigned int version = 50;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3513,7 +3540,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 49 &&
+			magic == 0x4D4E5753 && version == 50 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
