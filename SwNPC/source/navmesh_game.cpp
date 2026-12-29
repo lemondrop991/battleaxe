@@ -142,7 +142,7 @@ float NavMeshCornerClearance(void)
 	return ClampNavMeshFloat(CVAR_GET_FLOAT(s_cornerClearanceName), 0.0f, 48.0f);
 }
 
-static void PrintNavMeshSettings(void)static void PrintNavMeshSettings(void)
+static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
 	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d\n",
@@ -301,7 +301,7 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
-static void BuildForCurrentMap(bool forceBuild = false)static void BuildForCurrentMap(bool forceBuild = false)
+static void BuildForCurrentMap(bool forceBuild = false)
 {
 	// File I/O uses the process working directory, which may be the game root
 	// rather than the active mod directory. Ask the engine for the game folder.
@@ -377,7 +377,7 @@ static void BuildForCurrentMap(bool forceBuild = false)static void BuildForCurre
 		return;
 	}
 
-	const int removed = g_navMesh.Validate(HullFits);	const int removed = g_navMesh.Validate(HullFits);
+	const int removed = g_navMesh.Validate(HullFits);
 	if (g_navMesh.Save(navPath, settings))
 		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (Recast, slope %.1f)",
 			navPath, g_navMesh.PolyCount(), removed, settings.maxSlope);
@@ -564,8 +564,6 @@ void NavMeshFrame(void)
 	}
 
 	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f &&
-		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
-	{	if (CVAR_GET_FLOAT(s_debugName) >= 0.5f &&
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;

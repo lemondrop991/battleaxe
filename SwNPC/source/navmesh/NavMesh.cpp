@@ -3201,7 +3201,7 @@ namespace swnav
 		return removed;
 	}
 
-	void NavMesh::VisitEdgesNear	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
+	void NavMesh::VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const
 	{
 		if (!IsLoaded() || !visit || radius < 0.0f || maxEdges <= 0)
 			return;

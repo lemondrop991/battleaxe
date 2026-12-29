@@ -137,7 +137,7 @@ struct Map
 	}
 };
 
-static int failures = 0;static int failures = 0;
+static int failures = 0;
 
 static void Check(bool ok, const char *what)
 {
@@ -184,8 +184,6 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 		printf("      build error: %s\n", error);
 		return 0;
 	}
-
-	if (settings && settings->generatorMode == 2)
 
 	return mesh.FindPath(a, b, points, 32, 0.0f, &partial);
 }
@@ -424,7 +422,6 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
-		if (built)
 		const Point insideBreakable = { 0, 0, 64 };
 		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
 			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
@@ -581,7 +578,6 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
 		swnav::PolygonDebugInfo info;
 		polygonEdgeCount = 0;
 		const Point hitAboveFloor = { -400, 0, 64 };
@@ -613,7 +609,6 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
 		swnav::PolygonDebugInfo info;
 		const Point gapHit = { 0, 0, 64 };
 		Check(built && !mesh.VisitPolygonAtPoint(gapHit, info, 0),
@@ -630,7 +625,6 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
 		swnav::PolygonDebugInfo info;
 		const Point outsideGround = { -400, 300, 0 };
 		const bool visibleSelection = built && mesh.VisitNearestPolygon(
@@ -666,7 +660,6 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
 		swnav::PolygonDebugInfo info;
 		const Point lowFloorHit = { -400, 0, 8 };
 		const bool selected = built && mesh.VisitPolygonAtPoint(lowFloorHit, info, 0);

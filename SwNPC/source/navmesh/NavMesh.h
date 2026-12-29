@@ -91,16 +91,12 @@ namespace swnav
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 
-		// Disables every polygon whose centre fails the test. Returns how many.
-		typedef bool (*PointTest)(const Point &floor, bool crouch);
-		int Validate(PointTest test);
-
-		// Disables every polygon whose centre fails the test. Returns how many.
+		// Legacy Recast validator; direct BSP meshes are built active without hull pruning.
 		typedef bool (*PointTest)(const Point &floor, bool crouch);
 		int Validate(PointTest test);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
-		typedef bool (*PolygonVisibilityTest)		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
+		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
 		// Select the highest active polygon directly beneath a world trace point
 		// (5 units above, at most 120 units below), like ZBot's GetNavArea.
