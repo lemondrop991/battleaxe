@@ -427,6 +427,20 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: partial edge matches across adjacent line quantization buckets");
 	}
+	{ // direct BSP edge tolerance bridges a small near-coincident floor seam
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0.2f, -64, 512, 64, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspEdgeTolerance = 0.25f;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: increased edge tolerance connects a small near-coincident floor seam");
+	}
+
 	{ // one long edge is conformed to several smaller stepped neighbours
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
