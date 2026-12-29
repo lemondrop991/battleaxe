@@ -2060,7 +2060,7 @@ namespace swnav
 		float sourceCentre[3];
 		PolyCentre(sourceTile, sourcePoly, sourceCentre);
 		for (unsigned int linkIndex = sourcePoly->firstLink;
-			linkIndex != DT_NULL_LINK && linkIndex < sourceTile->header->maxLinkCount;
+			linkIndex != DT_NULL_LINK && linkIndex < static_cast<unsigned int>(sourceTile->header->maxLinkCount);
 			linkIndex = sourceTile->links[linkIndex].next)
 		{
 			const dtLink &link = sourceTile->links[linkIndex];
@@ -2086,7 +2086,7 @@ namespace swnav
 			// Do not draw a guessed nearest-edge line for malformed/asymmetric links.
 			unsigned char targetEdgeIndex = 0xff;
 			for (unsigned int reverseIndex = targetPoly->firstLink;
-				reverseIndex != DT_NULL_LINK && reverseIndex < targetTile->header->maxLinkCount;
+				reverseIndex != DT_NULL_LINK && reverseIndex < static_cast<unsigned int>(targetTile->header->maxLinkCount);
 				reverseIndex = targetTile->links[reverseIndex].next)
 			{
 				if (targetTile->links[reverseIndex].ref == sourceRef)
