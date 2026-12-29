@@ -470,7 +470,7 @@ namespace
 		}
 	}
 
-	struct GapFill	struct GapFill
+	struct GapFill
 	{
 		int x, z;
 		unsigned short floor;
