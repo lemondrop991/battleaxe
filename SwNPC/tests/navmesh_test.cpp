@@ -143,6 +143,21 @@ struct Map
 		Face(q, nx, 0, 0);
 	}
 
+	// A wall whose lower and upper walkable junctions are horizontally offset.
+	// Its face is tilted, but it is not itself a walkable navmesh surface.
+	void InwardWallX(float lowerX, float lowerZ, float upperX, float upperZ,
+		float y0, float y1)
+	{
+		const float q[4][3] = {
+			{ lowerX, y0, lowerZ }, { lowerX, y1, lowerZ },
+			{ upperX, y1, upperZ }, { upperX, y0, upperZ }
+		};
+		const float dx = upperX - lowerX;
+		const float dz = upperZ - lowerZ;
+		const float length = sqrtf(dx * dx + dz * dz);
+		Face(q, dz / length, 0.0f, -dx / length);
+	}
+
 	std::vector<unsigned char> Bsp()
 	{
 		int models[32] = { 0 };
@@ -916,6 +931,34 @@ int main()
 		Check(selected && info.connectedPolygons > 0,
 			"direct BSP debug: selected stair polygon reports its connected neighbour");
 	}
+
+	{ // an inward-angled riser is ignored; the walkable ramp edge provides the step
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.RampX(-8, -256, 512, 256, 16, 32);
+		m.InwardWallX(0, 0, -8, 16, -256, 256);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point lower = { -400, 0, 0 };
+		const Point ramp = { 400, 0, 32 };
+		const int n = Path(m, lower, ramp, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: inward-angled riser links to a walkable ramp without using wall geometry");
+	}
+	{ // two partial lower polygons at different heights cannot combine into one step hit
+		Map m;
+		m.Floor(-512, -256, 0, -32, 0);
+		m.Floor(-512, 32, 0, 256, 8);
+		m.RampX(-8, -256, 512, 256, 16, 32);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point lower = { -400, -128, 0 };
+		const Point ramp = { 400, -128, 20 };
+		const int n = Path(m, lower, ramp, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: downward probes hitting different lower polygons or height levels do not create a false step");
+	}
+
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
