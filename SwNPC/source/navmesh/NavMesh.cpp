@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Recast.h"
@@ -2284,8 +2285,13 @@ namespace
 			{
 				if (bridges.size() >= maxBridgeTriangles)
 					break;
-				const float *buttonA = &vertices[button.verts[buttonEdge] * 3];
-				const float *buttonB = &vertices[button.verts[(buttonEdge + 1) % button.verts.size()] * 3];
+				const float *buttonARef = &vertices[button.verts[buttonEdge] * 3];
+				const float *buttonBRef = &vertices[button.verts[(buttonEdge + 1) % button.verts.size()] * 3];
+				float buttonAValues[3], buttonBValues[3];
+				memcpy(buttonAValues, buttonARef, sizeof(buttonAValues));
+				memcpy(buttonBValues, buttonBRef, sizeof(buttonBValues));
+				const float *buttonA = buttonAValues;
+				const float *buttonB = buttonBValues;
 				const float edgeX = buttonB[0] - buttonA[0];
 				const float edgeZ = buttonB[2] - buttonA[2];
 				const float buttonLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
@@ -2432,8 +2438,13 @@ namespace
 					}
 
 					const DirectPolygon &world = polygons[candidate.worldPoly];
-					const float *worldA = &vertices[world.verts[candidate.worldEdge] * 3];
-					const float *worldB = &vertices[world.verts[(candidate.worldEdge + 1) % world.verts.size()] * 3];
+					const float *worldARef = &vertices[world.verts[candidate.worldEdge] * 3];
+					const float *worldBRef = &vertices[world.verts[(candidate.worldEdge + 1) % world.verts.size()] * 3];
+					float worldAValues[3], worldBValues[3];
+					memcpy(worldAValues, worldARef, sizeof(worldAValues));
+					memcpy(worldBValues, worldBRef, sizeof(worldBValues));
+					const float *worldA = worldAValues;
+					const float *worldB = worldBValues;
 					for (size_t range = 0; range < remaining.size(); range++)
 					{
 						const float start = remaining[range].first;
@@ -3014,6 +3025,7 @@ namespace
 							continue;
 
 						DirectPolygon combined;
+						combined.ownerId = left.ownerId;
 						combined.verts.swap(boundary);
 						memcpy(combined.normal, left.normal, sizeof(combined.normal));
 						combined.planeD = left.planeD;
@@ -3341,7 +3353,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 41;
+		const unsigned int version = 42;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3374,7 +3386,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 41 &&
+			magic == 0x4D4E5753 && version == 42 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
