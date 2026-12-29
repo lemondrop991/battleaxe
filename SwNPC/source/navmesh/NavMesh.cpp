@@ -245,10 +245,10 @@ namespace
 		return true;
 	}
 
-	// Include solid brush models that occupy geometry in the map's initial
-	// state. Direct mode includes conveyors and breakables as current BSP
-	// collision geometry; moving doors, platforms, trains and rotating brushes
-	// remain excluded. Recast keeps its older trigger-only breakable rule.
+	// Include static brush models that occupy geometry in the map's initial
+	// state. A trigger-only func_breakable behaves like worldspawn geometry;
+	// breakables that can be destroyed by bullets or other damage are excluded.
+	// Moving doors, platforms, trains and rotating brushes remain excluded.
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
 		bool directGeometry)
 	{
@@ -295,7 +295,7 @@ namespace
 			const bool staticBrush = directGeometry ?
 				(className == "func_wall" || className == "func_wall_toggle" ||
 					className == "func_button" || className == "func_conveyor" ||
-					className == "func_breakable") :
+					triggerOnlyBreakable) :
 				(className == "func_wall" || className == "func_wall_toggle" ||
 					className == "func_button" || triggerOnlyBreakable);
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
@@ -2116,7 +2116,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 33;
+		const unsigned int version = 34;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2149,7 +2149,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 33 &&
+			magic == 0x4D4E5753 && version == 34 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -2608,6 +2608,77 @@ namespace swnav
 			return false;
 
 		out = projected;
+		return true;
+	}
+
+	// Select only a polygon whose projected surface contains the exact cursor
+	// point. closestPointOnPoly's overPoly result rejects nearest polygons found
+	// across gaps, so debug mode can distinguish empty space from walkable floor.
+	bool NavMesh::VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info,
+		EdgeVisitor visit) const
+	{
+		if (!IsLoaded())
+			return false;
+
+		const float gold[3] = { position.x, position.y, position.z };
+		float query[3], nearest[3], closest[3];
+		ToRecast(gold, query);
+		const float extents[3] = { 2.0f, 24.0f, 2.0f };
+		const dtQueryFilter filter;
+		dtPolyRef sourceRef = 0;
+		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
+			!sourceRef ||
+			dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, 0)))
+			return false;
+
+		bool overPoly = false;
+		if (dtStatusFailed(m_query->closestPointOnPoly(sourceRef, query, closest, &overPoly)) ||
+			!overPoly || fabsf(closest[1] - query[1]) > 8.0f)
+			return false;
+
+		const dtMeshTile *sourceTile = 0;
+		const dtPoly *sourcePoly = 0;
+		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &sourceTile, &sourcePoly)) ||
+			!sourceTile || !sourcePoly || sourcePoly->flags == 0 ||
+			sourcePoly->getType() != DT_POLYTYPE_GROUND)
+			return false;
+
+		info.polygonIndex = static_cast<int>(sourcePoly - sourceTile->polys);
+		info.vertexCount = sourcePoly->vertCount;
+		info.connectedPolygons = 0;
+		info.crouch = sourcePoly->getArea() == AREA_CROUCH;
+
+		// Count unique active ground polygons, not raw Detour links (a pair can
+		// share more than one edge after BSP conforming and polygon splitting).
+		std::vector<dtPolyRef> connected;
+		for (unsigned int linkIndex = sourcePoly->firstLink;
+			linkIndex != DT_NULL_LINK && linkIndex < static_cast<unsigned int>(sourceTile->header->maxLinkCount);
+			linkIndex = sourceTile->links[linkIndex].next)
+		{
+			const dtLink &link = sourceTile->links[linkIndex];
+			if (!link.ref)
+				continue;
+			const dtMeshTile *targetTile = 0;
+			const dtPoly *targetPoly = 0;
+			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
+				!targetTile || !targetPoly || targetPoly->flags == 0 ||
+				targetPoly->getType() != DT_POLYTYPE_GROUND)
+				continue;
+			if (std::find(connected.begin(), connected.end(), link.ref) == connected.end())
+				connected.push_back(link.ref);
+		}
+		info.connectedPolygons = static_cast<int>(connected.size());
+
+		if (visit)
+		{
+			for (int edge = 0; edge < sourcePoly->vertCount; edge++)
+			{
+				const int a = sourcePoly->verts[edge];
+				const int b = sourcePoly->verts[(edge + 1) % sourcePoly->vertCount];
+				visit(ToGold(&sourceTile->verts[a * 3]),
+					ToGold(&sourceTile->verts[b * 3]), info.crouch);
+			}
+		}
 		return true;
 	}
 
