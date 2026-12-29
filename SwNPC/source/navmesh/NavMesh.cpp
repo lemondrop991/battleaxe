@@ -2065,6 +2065,8 @@ namespace
 					}
 				}
 			}
+			if (cuts.size() > MAX_CUT_LINES_PER_POLYGON)
+				return Fail(error, errorSize, "direct generator: button surface overlay exceeds the per-polygon cut-line limit");
 			if (cuts.empty())
 			{
 				result.push_back(source);
@@ -3632,7 +3634,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 53;
+		const unsigned int version = 54;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3665,7 +3667,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 53 &&
+			magic == 0x4D4E5753 && version == 54 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
