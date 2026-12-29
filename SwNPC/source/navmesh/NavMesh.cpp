@@ -2611,9 +2611,9 @@ namespace swnav
 		return true;
 	}
 
-	// Picks the walkable polygon actually under the debug ray. The small search
-	// extents prevent a nearby lower/upper floor or a wall-side polygon from
-	// being reported as the aimed-at surface.
+	// Picks the active walkable polygon near the debug ray. A modest horizontal
+	// tolerance makes the marker usable around polygon edges; the tighter
+	// vertical tolerance still avoids snapping between stacked floors.
 	bool NavMesh::VisitPolygonLinks(const Point &position, Point &surfacePoint,
 		PolygonLinkVisitor visit) const
 	{
@@ -2623,7 +2623,7 @@ namespace swnav
 		const float gold[3] = { position.x, position.y, position.z };
 		float query[3], nearest[3], closest[3];
 		ToRecast(gold, query);
-		const float extents[3] = { 8.0f, 8.0f, 8.0f };
+		const float extents[3] = { 24.0f, 20.0f, 24.0f };
 		const dtQueryFilter filter;
 		dtPolyRef sourceRef = 0;
 		if (dtStatusFailed(m_query->findNearestPoly(query, extents, &filter, &sourceRef, nearest)) ||
@@ -2634,18 +2634,17 @@ namespace swnav
 		const float dx = closest[0] - query[0];
 		const float dy = closest[1] - query[1];
 		const float dz = closest[2] - query[2];
-		if (dx * dx + dz * dz > 64.0f || fabsf(dy) > 8.0f)
+		if (dx * dx + dz * dz > 24.0f * 24.0f || fabsf(dy) > 20.0f)
 			return false;
 
 		surfacePoint = ToGold(closest);
-		if (!visit)
-			return true;
-
 		const dtMeshTile *sourceTile = 0;
 		const dtPoly *sourcePoly = 0;
 		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &sourceTile, &sourcePoly)) ||
 			!sourceTile || !sourcePoly || sourcePoly->flags == 0)
 			return false;
+		if (!visit)
+			return true;
 
 		float sourceCentre[3];
 		PolyCentre(sourceTile, sourcePoly, sourceCentre);
