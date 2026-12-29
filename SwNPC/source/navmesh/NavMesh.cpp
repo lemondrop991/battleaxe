@@ -2924,49 +2924,166 @@ namespace swnav
 		return true;
 	}
 
-	// Select only a polygon whose projected surface contains the exact cursor
-	// point. closestPointOnPoly's overPoly result rejects nearest polygons found
-	// across gaps, so debug mode can distinguish empty space from walkable floor.
-	// The caller supplies the engine's exact world-trace hit point. Only select
-	// a polygon immediately around that point; never project through geometry
-	// or snap across a gap to a nearby polygon.
-	bool NavMesh::VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info,
-		EdgeVisitor visit) const
+	// Intersect the camera segment with the active Detour ground polygons.
+	// This deliberately avoids findNearestPoly: that query returns only one
+	// candidate and can choose the wrong surface when several polygons overlap
+	// in the horizontal plane. We test every active polygon and keep the first
+	// actual surface intersection along the ray.
+	bool NavMesh::VisitPolygonAlongRay(const Point &start, const Point &end,
+		PolygonDebugInfo &info, EdgeVisitor visit) const
 	{
 		if (!IsLoaded())
 			return false;
 
-		const float gold[3] = { position.x, position.y, position.z };
-		float query[3], nearest[3], closest[3];
-		ToRecast(gold, query);
+		const float goldStart[3] = { start.x, start.y, start.z };
+		const float goldEnd[3] = { end.x, end.y, end.z };
+		float rayStart[3], rayEnd[3];
+		ToRecast(goldStart, rayStart);
+		ToRecast(goldEnd, rayEnd);
 
-		// Small tolerances only account for BSP/Detour quantization at the hit.
-		const float extents[3] = { 2.0f, 4.0f, 2.0f };
-		const dtQueryFilter filter;
-		dtPolyRef sourceRef = 0;
-		if (dtStatusFailed(m_query->findNearestPoly(
-			query, extents, &filter, &sourceRef, nearest)) || !sourceRef)
+		const float direction[3] = {
+			rayEnd[0] - rayStart[0],
+			rayEnd[1] - rayStart[1],
+			rayEnd[2] - rayStart[2]
+		};
+		const float rayLengthSquared = direction[0] * direction[0] +
+			direction[1] * direction[1] + direction[2] * direction[2];
+		if (rayLengthSquared < 0.000001f)
 			return false;
 
-		bool overPoly = false;
-		if (dtStatusFailed(m_query->closestPointOnPoly(
-			sourceRef, query, closest, &overPoly)) ||
-			!overPoly || fabsf(closest[1] - query[1]) > 4.0f)
-			return false;
-
+		const dtNavMesh *mesh = static_cast<const dtNavMesh *>(m_mesh);
 		const dtMeshTile *sourceTile = 0;
 		const dtPoly *sourcePoly = 0;
-		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(
-			sourceRef, &sourceTile, &sourcePoly)) ||
-			!sourceTile || !sourcePoly || sourcePoly->flags == 0 ||
-			sourcePoly->getType() != DT_POLYTYPE_GROUND)
+		int sourcePolyIndex = -1;
+		int sourceGlobalIndex = -1;
+		float nearestT = FLT_MAX;
+		float hitPosition[3] = { 0.0f, 0.0f, 0.0f };
+		int globalPolyOffset = 0;
+
+		for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); tileIndex++)
+		{
+			const dtMeshTile *tile = mesh->getTile(tileIndex);
+			if (!tile || !tile->header || !tile->verts || !tile->polys)
+				continue;
+
+			for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
+			{
+				const dtPoly &poly = tile->polys[polyIndex];
+				if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND ||
+					poly.vertCount < 3)
+					continue;
+
+				const float *v0 = &tile->verts[poly.verts[0] * 3];
+				float normal[3] = { 0.0f, 0.0f, 0.0f };
+				bool hasSurfacePlane = false;
+
+				// Find a non-degenerate triangle. BSP polygons can contain
+				// collinear boundary vertices, so the first fan triangle is
+				// not guaranteed to define the plane.
+				for (int corner = 1; corner + 1 < poly.vertCount; corner++)
+				{
+					const float *v1 = &tile->verts[poly.verts[corner] * 3];
+					const float *v2 = &tile->verts[poly.verts[corner + 1] * 3];
+					const float edge1[3] = {
+						v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]
+					};
+					const float edge2[3] = {
+						v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]
+					};
+					normal[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1];
+					normal[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2];
+					normal[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0];
+
+					const float normalLengthSquared = normal[0] * normal[0] +
+						normal[1] * normal[1] + normal[2] * normal[2];
+					if (normalLengthSquared > 0.00000001f &&
+						fabsf(normal[1]) > sqrtf(normalLengthSquared) * 0.001f)
+					{
+						hasSurfacePlane = true;
+						break;
+					}
+				}
+				if (!hasSurfacePlane)
+					continue;
+
+				const float denominator = normal[0] * direction[0] +
+					normal[1] * direction[1] + normal[2] * direction[2];
+				const float normalLengthSquared = normal[0] * normal[0] +
+					normal[1] * normal[1] + normal[2] * normal[2];
+				const float parallelTolerance = sqrtf(normalLengthSquared *
+					rayLengthSquared) * 0.000001f;
+				if (fabsf(denominator) <= parallelTolerance)
+					continue;
+
+				const float offset[3] = {
+					v0[0] - rayStart[0],
+					v0[1] - rayStart[1],
+					v0[2] - rayStart[2]
+				};
+				const float t = (normal[0] * offset[0] +
+					normal[1] * offset[1] + normal[2] * offset[2]) / denominator;
+				if (t < 0.0f || t > 1.00001f || t >= nearestT)
+					continue;
+
+				const float candidateHit[3] = {
+					rayStart[0] + direction[0] * t,
+					rayStart[1] + direction[1] * t,
+					rayStart[2] + direction[2] * t
+				};
+
+				// Confirm the plane hit is inside the convex polygon's XZ
+				// footprint. A fan of 2D barycentric tests handles collinear
+				// boundary vertices and includes points on shared edges.
+				bool insidePolygon = false;
+				for (int corner = 1; corner + 1 < poly.vertCount; corner++)
+				{
+					const float *a = v0;
+					const float *b = &tile->verts[poly.verts[corner] * 3];
+					const float *c = &tile->verts[poly.verts[corner + 1] * 3];
+					const float abx = b[0] - a[0];
+					const float abz = b[2] - a[2];
+					const float acx = c[0] - a[0];
+					const float acz = c[2] - a[2];
+					const float apx = candidateHit[0] - a[0];
+					const float apz = candidateHit[2] - a[2];
+					const float area = abx * acz - acx * abz;
+					if (fabsf(area) < 0.000001f)
+						continue;
+
+					const float weightB = (apx * acz - acx * apz) / area;
+					const float weightC = (abx * apz - apx * abz) / area;
+					const float weightA = 1.0f - weightB - weightC;
+					if (weightA >= -0.0001f && weightB >= -0.0001f &&
+						weightC >= -0.0001f)
+					{
+						insidePolygon = true;
+						break;
+					}
+				}
+				if (!insidePolygon)
+					continue;
+
+				nearestT = t;
+				sourceTile = tile;
+				sourcePoly = &poly;
+				sourcePolyIndex = polyIndex;
+				sourceGlobalIndex = globalPolyOffset + polyIndex;
+				hitPosition[0] = candidateHit[0];
+				hitPosition[1] = candidateHit[1];
+				hitPosition[2] = candidateHit[2];
+			}
+
+			globalPolyOffset += tile->header->polyCount;
+		}
+
+		if (!sourceTile || !sourcePoly || sourcePolyIndex < 0)
 			return false;
 
-		info.polygonIndex = static_cast<int>(sourcePoly - sourceTile->polys);
+		info.polygonIndex = sourceGlobalIndex;
 		info.vertexCount = sourcePoly->vertCount;
 		info.connectedPolygons = 0;
 		info.crouch = sourcePoly->getArea() == AREA_CROUCH;
-		info.surfacePosition = position;
+		info.surfacePosition = ToGold(hitPosition);
 
 		// Count unique active ground polygons, not raw Detour links.
 		std::vector<dtPolyRef> connected;

@@ -585,8 +585,9 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
-		// One engine raycast: the first world collision is the cursor point.
-		// The navmesh inspector only checks for a polygon at this exact point.
+		// Trace to the first world collision, then intersect that camera segment
+		// with the actual active navmesh surfaces. The navmesh hit may be before
+		// the engine endpoint when collision geometry and BSP faces differ slightly.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
@@ -594,13 +595,19 @@ void NavMeshFrame(void)
 		TraceLine(eye, aimEnd, ignore_monsters, ignore_glass, g_hostEntity, &tr);
 		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid && !tr.fAllSolid;
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
-		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
+		const swnav::Point rayStart = { eye.x, eye.y, eye.z };
+		const swnav::Point rayEnd = { aimPoint.x, aimPoint.y, aimPoint.z };
 
-		g_navMesh.VisitEdgesNear(hitPoint, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		swnav::PolygonDebugInfo polygonInfo;
-		const bool onNavMesh = traceHit && g_navMesh.VisitPolygonAtPoint(
-			hitPoint, polygonInfo, DrawSelectedPolygonEdge);
-		const Vector cursorPoint = aimPoint;
+		const bool onNavMesh = traceHit && g_navMesh.VisitPolygonAlongRay(
+			rayStart, rayEnd, polygonInfo, DrawSelectedPolygonEdge);
+		const Vector cursorPoint = onNavMesh ?
+			Vector(polygonInfo.surfacePosition.x, polygonInfo.surfacePosition.y,
+				polygonInfo.surfacePosition.z) : aimPoint;
+		const swnav::Point edgeCentre = {
+			cursorPoint.x, cursorPoint.y, cursorPoint.z
+		};
+		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
 		DrawAimCross(cursorPoint, onNavMesh);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}

@@ -377,8 +377,9 @@ int main()
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
-		const Point insideBreakable = { 0, 0, 0 };
-		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
+		const Point breakableRayStart = { 0, 0, 128 };
+		const Point breakableRayEnd = { 0, 0, -128 };
+		Check(built && !mesh.VisitPolygonAlongRay(breakableRayStart, breakableRayEnd, info, 0),
 			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
 	}
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
@@ -523,7 +524,7 @@ int main()
 		Check(n == 0 || partial,
 			"direct BSP: partial edge matching never connects across a 64-unit ledge");
 	}
-	{ // the world-trace hit point selects its polygon without any recovery
+	{ // the clipped camera ray intersects the polygon even if its endpoint is below the floor
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(0, -64, 512, 64, 0);
@@ -538,22 +539,25 @@ int main()
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
 		polygonEdgeCount = 0;
-		const Point worldHit = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonAtPoint(
-			worldHit, info, CountPolygonEdge);
+		const Point rayStart = { -400, 0, 128 };
+		const Point rayEndBelowFloor = { -400, 0, -64 };
+		const bool selected = built && mesh.VisitPolygonAlongRay(
+			rayStart, rayEndBelowFloor, info, CountPolygonEdge);
 		Check(selected && polygonEdgeCount == info.vertexCount &&
 			info.connectedPolygons == 1 &&
-			fabsf(info.surfacePosition.x - worldHit.x) < 0.01f &&
-			fabsf(info.surfacePosition.y - worldHit.y) < 0.01f &&
-			fabsf(info.surfacePosition.z - worldHit.z) < 0.01f,
-			"direct BSP debug: exact world hit highlights polygon and reports connections");
+			fabsf(info.surfacePosition.x + 400.0f) < 0.01f &&
+			fabsf(info.surfacePosition.y) < 0.01f &&
+			fabsf(info.surfacePosition.z) < 0.01f,
+			"direct BSP debug: camera ray finds polygon surface before a lower trace endpoint");
 
-		const Point justOutside = { -400, 257, 0 };
-		Check(built && !mesh.VisitPolygonAtPoint(justOutside, info, 0),
-			"direct BSP debug: world hit outside polygon does not snap onto it");
-		const Point belowFloor = { -400, 0, -64 };
-		Check(built && !mesh.VisitPolygonAtPoint(belowFloor, info, 0),
-			"direct BSP debug: world hit below floor does not project vertically onto it");
+		const Point outsideStart = { -400, 257, 128 };
+		const Point outsideEnd = { -400, 257, -64 };
+		Check(built && !mesh.VisitPolygonAlongRay(outsideStart, outsideEnd, info, 0),
+			"direct BSP debug: ray outside polygon footprint does not snap onto it");
+
+		const Point clippedEnd = { -400, 0, 16 };
+		Check(built && !mesh.VisitPolygonAlongRay(rayStart, clippedEnd, info, 0),
+			"direct BSP debug: ray ending before the floor cannot select geometry behind the hit");
 	}
 	{ // exact world hit in an empty gap selects no nearby polygon
 		Map m;
@@ -569,9 +573,10 @@ int main()
 		if (built)
 			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
-		const Point gapHit = { 0, 0, 0 };
-		Check(built && !mesh.VisitPolygonAtPoint(gapHit, info, 0),
-			"direct BSP debug: world hit in an empty gap selects no polygon");
+		const Point gapStart = { 0, 0, 128 };
+		const Point gapEnd = { 0, 0, -64 };
+		Check(built && !mesh.VisitPolygonAlongRay(gapStart, gapEnd, info, 0),
+			"direct BSP debug: camera ray through an empty gap selects no polygon");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
@@ -596,9 +601,13 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
 		swnav::PolygonDebugInfo info;
-		const Point lowFloor = { -400, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonAtPoint(lowFloor, info, 0);
+		const Point lowFloorRayStart = { -400, 0, 64 };
+		const Point lowFloorRayEnd = { -400, 0, -64 };
+		const bool selected = built && mesh.VisitPolygonAlongRay(
+			lowFloorRayStart, lowFloorRayEnd, info, 0);
 		Check(selected && info.connectedPolygons > 0,
 			"direct BSP debug: selected stair polygon reports its connected neighbour");
 	}
