@@ -2353,7 +2353,8 @@ namespace
 	}
 
 	void MergeCoplanarDirectPolygons(std::vector<DirectPolygon> &polygons,
-		const std::vector<float> &vertices, int mergePasses, int maxPolygonVertices)
+		const std::vector<float> &vertices, int mergePasses, int maxPolygonVertices,
+		const std::unordered_set<int> *ownerFilter = 0)
 	{
 		for (int pass = 0; pass < mergePasses; pass++)
 		{
@@ -2415,6 +2416,8 @@ namespace
 						const DirectPolygon &left = polygons[poly];
 						const DirectPolygon &right = polygons[otherRef.poly];
 						if (left.ownerId != right.ownerId)
+							continue;
+						if (ownerFilter && ownerFilter->find(left.ownerId) == ownerFilter->end())
 							continue;
 						const float normalDot = left.normal[0] * right.normal[0] +
 							left.normal[1] * right.normal[1] + left.normal[2] * right.normal[2];
@@ -3156,11 +3159,13 @@ namespace
 			vertexLookup, settings.bspVertexTolerance))
 			return Fail(error, errorSize, "direct generator: func_button/worldspawn surface union exceeded polygon limits or produced invalid geometry");
 
-		// Boolean cuts can leave adjacent pieces of the same planar source face.
-		// Rejoin only coplanar polygons with the same BSP owner before edge
-		// conformance; button/worldspawn cut boundaries remain owner-separated.
+		// First conform partial edges so neighbouring union fragments use the
+		// same segmentation. Then dissolve only same-button coplanar fragments;
+		// worldspawn ramp pieces and the actual button/ramp seam stay untouched.
+		if (!ConformDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance))
+			return Fail(error, errorSize, "direct generator: could not conform func_button union fragments");
 		MergeCoplanarDirectPolygons(polygons, vertices,
-			settings.bspMergePasses, settings.bspMaxPolygonVertices);
+			settings.bspMergePasses, settings.bspMaxPolygonVertices, &geometry.buttonOwners);
 
 		// Insert the endpoints of shorter shared edges into longer neighbours.
 		// When this pushes a polygon past Detour's six-vertex limit, cut it
@@ -3456,7 +3461,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 46;
+		const unsigned int version = 47;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3489,7 +3494,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 46 &&
+			magic == 0x4D4E5753 && version == 47 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 

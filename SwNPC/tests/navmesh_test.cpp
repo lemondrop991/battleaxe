@@ -605,10 +605,21 @@ int main()
 			fabsf(info.surfacePosition.z - 72.75f) < 0.1f &&
 			mesh.VisitPolygonAtPoint(rampInterior, info, 0) &&
 			fabsf(info.surfacePosition.z - 76.5f) < 0.1f;
+		bool buttonCoverage = built;
+		for (int x = -56; x <= -8; x += 16)
+		{
+			for (int y = -48; y <= 48; y += 32)
+			{
+				const Point sample = { static_cast<float>(x), static_cast<float>(y), 100 };
+				if (!mesh.VisitPolygonAtPoint(sample, info, 0) ||
+					fabsf(info.surfacePosition.z - 72.0f) > 0.1f)
+					buttonCoverage = false;
+			}
+		}
 		const Point start = { -160, 0, 57 };
 		const Point goal = { 160, 0, 87 };
 		const int pathCount = Path(m, start, goal, p, partial, &settings);
-		Check(buttonIntact && rampIntact && mesh.PolyCount() <= 12 &&
+		Check(buttonIntact && rampIntact && buttonCoverage && mesh.PolyCount() <= 12 &&
 			pathCount >= 2 && !partial,
 			"direct BSP: actual func_button top remains compact and connected across the ramp union");
 	}
