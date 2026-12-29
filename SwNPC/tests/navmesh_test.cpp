@@ -22,6 +22,7 @@ struct Map
 	int worldFaceCount = 0;
 	bool entityFace = false;
 	std::string brushEntityClass;
+	std::string brushEntityAngle;
 	int brushEntitySpawnFlags = 0;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
@@ -109,8 +110,10 @@ struct Map
 			char spawnFlags[24];
 			sprintf(spawnFlags, "%d", brushEntitySpawnFlags);
 			entities += "{\n\"classname\" \"" + brushEntityClass +
-				"\"\n\"model\" \"*1\"\n\"spawnflags\" \"" +
-				spawnFlags + "\"\n}\n";
+				"\"\n\"model\" \"*1\"\n";
+			if (!brushEntityAngle.empty())
+				entities += "\"angle\" \"" + brushEntityAngle + "\"\n";
+			entities += "\"spawnflags\" \"" + spawnFlags + "\"\n}\n";
 		}
 
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
@@ -349,6 +352,7 @@ int main()
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
 		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1"; // GoldSrc: move upward; this is not a model pitch.
 		m.BrushBox(-32, -80, 0, 32, 80, 72);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
