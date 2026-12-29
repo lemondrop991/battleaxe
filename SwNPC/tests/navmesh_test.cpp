@@ -85,6 +85,22 @@ struct Map
 		entityFace = false;
 	}
 
+	void BrushBoxWithoutTop(float x0, float y0, float z0, float x1, float y1, float z1)
+	{
+		entityFace = true;
+		const float bottom[4][3] = { { x0,y0,z0 }, { x0,y1,z0 }, { x1,y1,z0 }, { x1,y0,z0 } };
+		const float left[4][3] = { { x0,y0,z0 }, { x0,y0,z1 }, { x0,y1,z1 }, { x0,y1,z0 } };
+		const float right[4][3] = { { x1,y0,z0 }, { x1,y1,z0 }, { x1,y1,z1 }, { x1,y0,z1 } };
+		const float front[4][3] = { { x0,y0,z0 }, { x1,y0,z0 }, { x1,y0,z1 }, { x0,y0,z1 } };
+		const float back[4][3] = { { x0,y1,z0 }, { x0,y1,z1 }, { x1,y1,z1 }, { x1,y1,z0 } };
+		Face(bottom, 0, 0, -1);
+		Face(left, -1, 0, 0);
+		Face(right, 1, 0, 0);
+		Face(front, 0, -1, 0);
+		Face(back, 0, 1, 0);
+		entityFace = false;
+	}
+
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
@@ -107,6 +123,22 @@ struct Map
 		{
 			models[30] = worldFaceCount;
 			models[31] = numFaces - worldFaceCount;
+			float modelBounds[6] = {
+				1.0e30f, 1.0e30f, 1.0e30f,
+				-1.0e30f, -1.0e30f, -1.0e30f
+			};
+			const size_t firstEntityVertex = static_cast<size_t>(worldFaceCount) * 12;
+			for (size_t vertex = firstEntityVertex; vertex + 2 < verts.size(); vertex += 3)
+			{
+				for (int axis = 0; axis < 3; axis++)
+				{
+					if (verts[vertex + axis] < modelBounds[axis])
+						modelBounds[axis] = verts[vertex + axis];
+					if (verts[vertex + axis] > modelBounds[axis + 3])
+						modelBounds[axis + 3] = verts[vertex + axis];
+				}
+			}
+			memcpy(&models[16], modelBounds, sizeof(modelBounds));
 			char spawnFlags[24];
 			sprintf(spawnFlags, "%d", brushEntitySpawnFlags);
 			entities += "{\n\"classname\" \"" + brushEntityClass +
@@ -376,6 +408,24 @@ int main()
 		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
 			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
 			"direct BSP: func_button top face is retained as walkable ground");
+	}
+	{ // func_button still contributes its model-bounds top when its upper faces were omitted
+		Map m;
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-128, -128, 0, 128, 128, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonTop = { 0, 0, 72 };
+		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
+			"direct BSP: func_button model bounds synthesize a missing top floor face");
 	}
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
