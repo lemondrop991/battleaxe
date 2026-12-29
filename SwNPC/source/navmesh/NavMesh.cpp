@@ -9,7 +9,6 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "Recast.h"
@@ -66,17 +65,6 @@ namespace
 		std::vector<int> tris;
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
-		std::unordered_set<int> buttonOwners;
-		const Node *worldNodes;
-		int worldNodeCount;
-		const Leaf *worldLeaves;
-		int worldLeafCount;
-		const Plane *worldPlanes;
-		int worldPlaneCount;
-		int worldHeadNode;
-
-		Geometry(void) : worldNodes(0), worldNodeCount(0), worldLeaves(0),
-			worldLeafCount(0), worldPlanes(0), worldPlaneCount(0), worldHeadNode(-1) {}
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -707,17 +695,6 @@ namespace
 	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
 		bool directGeometry)
 	{
-		if (directGeometry)
-		{
-			out.worldNodes = LumpData<Node>(bsp, header, LUMP_NODES, out.worldNodeCount);
-			out.worldLeaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, out.worldLeafCount);
-			out.worldPlanes = LumpData<Plane>(bsp, header, LUMP_PLANES, out.worldPlaneCount);
-			int worldModelCount = 0;
-			const Model *worldModels = LumpData<Model>(bsp, header, LUMP_MODELS, worldModelCount);
-			if (worldModelCount > 0)
-				out.worldHeadNode = worldModels[0].headNode[0];
-		}
-
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
 		int nextOwnerId = 1;
@@ -776,9 +753,6 @@ namespace
 
 			if (directGeometry)
 			{
-				if (className == "func_button")
-					out.buttonOwners.insert(ownerId);
-
 				// Preserve the existing func_breakable contract.
 				if (isBreakable)
 				{
@@ -1464,7 +1438,6 @@ namespace
 	{
 		int v[3];
 		float area;
-		int ownerId;
 	};
 
 	struct DirectPolygon
@@ -1473,7 +1446,6 @@ namespace
 		float normal[3];
 		float planeD;
 		float area;
-		int ownerId;
 	};
 
 	// Remove only redundant collinear boundary vertices. This preserves the
@@ -2137,483 +2109,6 @@ namespace
 	}
 
 
-
-	struct ButtonStitchPoint
-	{
-		float x, y, z;
-	};
-
-	struct ButtonStitchCandidate
-	{
-		int worldPoly, worldEdge;
-		float start, end;
-		float worldT0, worldT1;
-		float score;
-	};
-
-	struct ButtonStitchWorldEdge
-	{
-		int poly, edge;
-		float minX, maxX, minZ, maxZ;
-	};
-
-	float ButtonStitchCrossXZ(float ax, float az, float bx, float bz)
-	{
-		return ax * bz - az * bx;
-	}
-
-	ButtonStitchPoint ButtonStitchPointOnButtonEdge(const float *a, float dirX, float dirZ, float t)
-	{
-		ButtonStitchPoint point = { a[0] + dirX * t, a[1], a[2] + dirZ * t };
-		return point;
-	}
-
-	ButtonStitchPoint ButtonStitchPointOnWorldEdge(const float *a, const float *b,
-		float projectedT0, float projectedT1, float t)
-	{
-		const float denominator = projectedT1 - projectedT0;
-		const float fraction = fabsf(denominator) > 0.000001f ?
-			(t - projectedT0) / denominator : 0.0f;
-		ButtonStitchPoint point = {
-			a[0] + (b[0] - a[0]) * fraction,
-			a[1] + (b[1] - a[1]) * fraction,
-			a[2] + (b[2] - a[2]) * fraction
-		};
-		return point;
-	}
-
-	// Build a short sloped strip owned by the func_button. Its upper edge is
-	// coincident with the button polygon and its lower edge is coincident with
-	// a worldspawn polygon edge. ConformDirectPolygonEdges then splits either
-	// side as needed, so one long button edge can stitch to many short edges.
-	bool AppendButtonStitchQuad(const ButtonStitchPoint quad[4], int ownerId,
-		float slopeCosine, std::vector<float> &vertices,
-		std::vector<DirectPolygon> &bridges)
-	{
-		int triangleCorners[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
-		DirectPolygon triangles[2];
-
-		for (int triangle = 0; triangle < 2; triangle++)
-		{
-			int *corners = triangleCorners[triangle];
-			const ButtonStitchPoint &a = quad[corners[0]];
-			const ButtonStitchPoint &b = quad[corners[1]];
-			const ButtonStitchPoint &c = quad[corners[2]];
-			const float ab[3] = { b.x - a.x, b.y - a.y, b.z - a.z };
-			const float ac[3] = { c.x - a.x, c.y - a.y, c.z - a.z };
-			float normal[3] = {
-				ab[1] * ac[2] - ab[2] * ac[1],
-				ab[2] * ac[0] - ab[0] * ac[2],
-				ab[0] * ac[1] - ab[1] * ac[0]
-			};
-			float length = sqrtf(normal[0] * normal[0] +
-				normal[1] * normal[1] + normal[2] * normal[2]);
-			if (length <= 0.001f)
-				return false;
-			if (normal[1] < 0.0f)
-			{
-				const int swap = corners[1];
-				corners[1] = corners[2];
-				corners[2] = swap;
-				for (int axis = 0; axis < 3; axis++)
-					normal[axis] = -normal[axis];
-			}
-			if (normal[1] / length < slopeCosine)
-				return false;
-
-			DirectPolygon &polygon = triangles[triangle];
-			polygon.ownerId = ownerId;
-			polygon.normal[0] = normal[0] / length;
-			polygon.normal[1] = normal[1] / length;
-			polygon.normal[2] = normal[2] / length;
-			polygon.planeD = polygon.normal[0] * a.x +
-				polygon.normal[1] * a.y + polygon.normal[2] * a.z;
-			polygon.area = 0.5f * length;
-		}
-
-		const int base = static_cast<int>(vertices.size() / 3);
-		for (int corner = 0; corner < 4; corner++)
-		{
-			vertices.push_back(quad[corner].x);
-			vertices.push_back(quad[corner].y);
-			vertices.push_back(quad[corner].z);
-		}
-		for (int triangle = 0; triangle < 2; triangle++)
-		{
-			DirectPolygon &polygon = triangles[triangle];
-			for (int corner = 0; corner < 3; corner++)
-				polygon.verts.push_back(base + triangleCorners[triangle][corner]);
-			bridges.push_back(polygon);
-		}
-		return true;
-	}
-
-
-	bool IsWorldSolidAtStitchPoint(const Geometry &geometry, const ButtonStitchPoint &point)
-	{
-		if (!geometry.worldNodes || geometry.worldNodeCount <= 0 ||
-			!geometry.worldLeaves || geometry.worldLeafCount <= 0 ||
-			!geometry.worldPlanes || geometry.worldPlaneCount <= 0 ||
-			geometry.worldHeadNode < 0)
-			return false; // Synthetic/legacy BSPs may not include a hull-0 tree.
-
-		int child = geometry.worldHeadNode;
-		int visits = 0;
-		while (child >= 0)
-		{
-			if (++visits > geometry.worldNodeCount + 1 || child >= geometry.worldNodeCount)
-				return true; // Fail closed on a malformed or cyclic BSP tree.
-			const Node &node = geometry.worldNodes[child];
-			if (node.plane < 0 || node.plane >= geometry.worldPlaneCount)
-				return true;
-			const Plane &plane = geometry.worldPlanes[node.plane];
-			// Stitch points are Recast coordinates (X, height, -GoldSrc Y).
-			const float distance = point.x * plane.normal[0] -
-				point.z * plane.normal[1] + point.y * plane.normal[2] - plane.dist;
-			child = distance >= 0.0f ? node.children[0] : node.children[1];
-		}
-
-		const int leafIndex = -1 - child;
-		if (leafIndex < 0 || leafIndex >= geometry.worldLeafCount)
-			return true;
-		return geometry.worldLeaves[leafIndex].contents == -2;
-	}
-
-	bool IsInsideDirectObstacleAtStitchPoint(const DirectObstacle &obstacle,
-		const ButtonStitchPoint &point)
-	{
-		if (point.y < obstacle.minZ - 0.5f || point.y > obstacle.maxZ + 0.5f ||
-			obstacle.footprint.size() < 6)
-			return false;
-
-		float sign = 0.0f;
-		const size_t count = obstacle.footprint.size() / 2;
-		for (size_t edge = 0; edge < count; edge++)
-		{
-			const size_t next = (edge + 1) % count;
-			const float ax = obstacle.footprint[edge * 2];
-			const float az = obstacle.footprint[edge * 2 + 1];
-			const float bx = obstacle.footprint[next * 2];
-			const float bz = obstacle.footprint[next * 2 + 1];
-			const float cross = ButtonStitchCrossXZ(bx - ax, bz - az,
-				point.x - ax, point.z - az);
-			if (fabsf(cross) <= 0.001f)
-				continue;
-			if (sign == 0.0f)
-				sign = cross;
-			else if (sign * cross < -0.001f)
-				return false;
-		}
-		return true;
-	}
-
-	bool IsButtonStitchQuadClear(const ButtonStitchPoint quad[4], int ownerId,
-		const Geometry &geometry)
-	{
-		const float alongSamples[3] = { 0.2f, 0.5f, 0.8f };
-		const float acrossSamples[3] = { 0.25f, 0.5f, 0.75f };
-		for (int along = 0; along < 3; along++)
-		{
-			const float t = alongSamples[along];
-			const ButtonStitchPoint upper = {
-				quad[0].x + (quad[1].x - quad[0].x) * t,
-				quad[0].y + (quad[1].y - quad[0].y) * t,
-				quad[0].z + (quad[1].z - quad[0].z) * t
-			};
-			const ButtonStitchPoint lower = {
-				quad[3].x + (quad[2].x - quad[3].x) * t,
-				quad[3].y + (quad[2].y - quad[3].y) * t,
-				quad[3].z + (quad[2].z - quad[3].z) * t
-			};
-			for (int across = 0; across < 3; across++)
-			{
-				const float u = acrossSamples[across];
-				ButtonStitchPoint sample = {
-					upper.x + (lower.x - upper.x) * u,
-					upper.y + (lower.y - upper.y) * u + 1.0f,
-					upper.z + (lower.z - upper.z) * u
-				};
-				if (IsWorldSolidAtStitchPoint(geometry, sample))
-					return false;
-				for (size_t obstacle = 0; obstacle < geometry.directObstacles.size(); obstacle++)
-				{
-					const DirectObstacle &blocker = geometry.directObstacles[obstacle];
-					if (blocker.ownerId != ownerId &&
-						IsInsideDirectObstacleAtStitchPoint(blocker, sample))
-						return false;
-				}
-			}
-		}
-		return true;
-	}
-
-	// Connect only func_button perimeter edges to nearby worldspawn edges. The
-	// connection is deliberately local: horizontal separation is capped at one
-	// NPC radius, endpoint height gaps obey MAX_CLIMB, and the transition itself
-	// must satisfy the configured walkable slope. Worldspawn vertices are never
-	// moved or removed.
-	void StitchButtonEdgesToWorldspawn(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices, const Geometry &geometry, float maxSlope)
-	{
-		if (geometry.buttonOwners.empty() || polygons.empty())
-			return;
-
-		const float maxDistance = AGENT_RADIUS;
-		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
-		std::vector<ButtonStitchWorldEdge> worldEdges;
-		for (size_t poly = 0; poly < polygons.size(); poly++)
-		{
-			if (polygons[poly].ownerId != 0)
-				continue;
-			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
-			{
-				const float *a = &vertices[polygons[poly].verts[edge] * 3];
-				const float *b = &vertices[polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()] * 3];
-				ButtonStitchWorldEdge ref;
-				ref.poly = static_cast<int>(poly);
-				ref.edge = static_cast<int>(edge);
-				ref.minX = fminf(a[0], b[0]);
-				ref.maxX = fmaxf(a[0], b[0]);
-				ref.minZ = fminf(a[2], b[2]);
-				ref.maxZ = fmaxf(a[2], b[2]);
-				worldEdges.push_back(ref);
-			}
-		}
-		if (worldEdges.empty())
-			return;
-
-		std::vector<DirectPolygon> bridges;
-		const size_t maxBridgeTriangles = 32768;
-		for (size_t buttonPoly = 0; buttonPoly < polygons.size(); buttonPoly++)
-		{
-			const DirectPolygon &button = polygons[buttonPoly];
-			if (geometry.buttonOwners.find(button.ownerId) == geometry.buttonOwners.end())
-				continue;
-
-			float buttonCentreX = 0.0f, buttonCentreZ = 0.0f;
-			for (size_t vertex = 0; vertex < button.verts.size(); vertex++)
-			{
-				const float *p = &vertices[button.verts[vertex] * 3];
-				buttonCentreX += p[0];
-				buttonCentreZ += p[2];
-			}
-			buttonCentreX /= static_cast<float>(button.verts.size());
-			buttonCentreZ /= static_cast<float>(button.verts.size());
-
-			for (size_t buttonEdge = 0; buttonEdge < button.verts.size(); buttonEdge++)
-			{
-				if (bridges.size() >= maxBridgeTriangles)
-					break;
-				const float *buttonARef = &vertices[button.verts[buttonEdge] * 3];
-				const float *buttonBRef = &vertices[button.verts[(buttonEdge + 1) % button.verts.size()] * 3];
-				float buttonAValues[3], buttonBValues[3];
-				memcpy(buttonAValues, buttonARef, sizeof(buttonAValues));
-				memcpy(buttonBValues, buttonBRef, sizeof(buttonBValues));
-				const float *buttonA = buttonAValues;
-				const float *buttonB = buttonBValues;
-				const float edgeX = buttonB[0] - buttonA[0];
-				const float edgeZ = buttonB[2] - buttonA[2];
-				const float buttonLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
-				if (buttonLength <= 1.0f)
-					continue;
-				const float dirX = edgeX / buttonLength;
-				const float dirZ = edgeZ / buttonLength;
-				const float buttonMinX = fminf(buttonA[0], buttonB[0]) - maxDistance;
-				const float buttonMaxX = fmaxf(buttonA[0], buttonB[0]) + maxDistance;
-				const float buttonMinZ = fminf(buttonA[2], buttonB[2]) - maxDistance;
-				const float buttonMaxZ = fmaxf(buttonA[2], buttonB[2]) + maxDistance;
-
-				std::vector<ButtonStitchCandidate> candidates;
-				for (size_t worldIndex = 0; worldIndex < worldEdges.size(); worldIndex++)
-				{
-					const ButtonStitchWorldEdge &worldRef = worldEdges[worldIndex];
-					if (worldRef.maxX < buttonMinX || worldRef.minX > buttonMaxX ||
-						worldRef.maxZ < buttonMinZ || worldRef.minZ > buttonMaxZ)
-						continue;
-
-					const DirectPolygon &world = polygons[worldRef.poly];
-					const float *worldA = &vertices[world.verts[worldRef.edge] * 3];
-					const float *worldB = &vertices[world.verts[(worldRef.edge + 1) % world.verts.size()] * 3];
-					const float worldX = worldB[0] - worldA[0];
-					const float worldZ = worldB[2] - worldA[2];
-					const float worldLength = sqrtf(worldX * worldX + worldZ * worldZ);
-					if (worldLength <= 1.0f)
-						continue;
-					const float alignment = fabsf((worldX * dirX + worldZ * dirZ) / worldLength);
-					if (alignment < 0.90f)
-						continue;
-
-					const float worldT0 = (worldA[0] - buttonA[0]) * dirX +
-						(worldA[2] - buttonA[2]) * dirZ;
-					const float worldT1 = (worldB[0] - buttonA[0]) * dirX +
-						(worldB[2] - buttonA[2]) * dirZ;
-					if (fabsf(worldT1 - worldT0) <= 0.001f)
-						continue;
-					const float start = fmaxf(0.0f, fminf(worldT0, worldT1));
-					const float end = fminf(buttonLength, fmaxf(worldT0, worldT1));
-					if (end - start <= 1.0f)
-						continue;
-
-					// The bridge must sit outside both polygons, not cross their
-					// interiors or connect to a lower layer underneath the deck.
-					float worldCentreX = 0.0f, worldCentreZ = 0.0f;
-					for (size_t vertex = 0; vertex < world.verts.size(); vertex++)
-					{
-						const float *p = &vertices[world.verts[vertex] * 3];
-						worldCentreX += p[0];
-						worldCentreZ += p[2];
-					}
-					worldCentreX /= static_cast<float>(world.verts.size());
-					worldCentreZ /= static_cast<float>(world.verts.size());
-
-					const float midpointT = (start + end) * 0.5f;
-					const ButtonStitchPoint buttonMid =
-						ButtonStitchPointOnButtonEdge(buttonA, dirX, dirZ, midpointT);
-					const ButtonStitchPoint worldMid =
-						ButtonStitchPointOnWorldEdge(worldA, worldB, worldT0, worldT1, midpointT);
-					const float buttonInteriorSide = ButtonStitchCrossXZ(edgeX, edgeZ,
-						buttonCentreX - buttonA[0], buttonCentreZ - buttonA[2]);
-					const float worldBeyondButtonSide = ButtonStitchCrossXZ(edgeX, edgeZ,
-						worldMid.x - buttonA[0], worldMid.z - buttonA[2]);
-					const float worldInteriorSide = ButtonStitchCrossXZ(worldX, worldZ,
-						worldCentreX - worldA[0], worldCentreZ - worldA[2]);
-					const float buttonBeyondWorldSide = ButtonStitchCrossXZ(worldX, worldZ,
-						buttonMid.x - worldA[0], buttonMid.z - worldA[2]);
-					if (buttonInteriorSide * worldBeyondButtonSide >= -0.001f ||
-						worldInteriorSide * buttonBeyondWorldSide >= -0.001f)
-						continue;
-
-					float score = 0.0f;
-					bool valid = true;
-					const float samples[3] = { start, midpointT, end };
-					for (int sample = 0; sample < 3; sample++)
-					{
-						const ButtonStitchPoint upper =
-							ButtonStitchPointOnButtonEdge(buttonA, dirX, dirZ, samples[sample]);
-						const ButtonStitchPoint lower =
-							ButtonStitchPointOnWorldEdge(worldA, worldB, worldT0, worldT1, samples[sample]);
-						const float dx = upper.x - lower.x;
-						const float dz = upper.z - lower.z;
-						const float horizontalGap = sqrtf(dx * dx + dz * dz);
-						const float verticalGap = fabsf(upper.y - lower.y);
-						if (horizontalGap > maxDistance + 0.001f ||
-							verticalGap > MAX_CLIMB + 0.001f)
-						{
-							valid = false;
-							break;
-						}
-						score += horizontalGap + verticalGap * 0.25f;
-					}
-					if (!valid)
-						continue;
-
-					ButtonStitchCandidate candidate;
-					candidate.worldPoly = worldRef.poly;
-					candidate.worldEdge = worldRef.edge;
-					candidate.start = start;
-					candidate.end = end;
-					candidate.worldT0 = worldT0;
-					candidate.worldT1 = worldT1;
-					candidate.score = score / 3.0f;
-					candidates.push_back(candidate);
-				}
-
-				std::sort(candidates.begin(), candidates.end(),
-					[](const ButtonStitchCandidate &a, const ButtonStitchCandidate &b)
-					{
-						if (a.score != b.score) return a.score < b.score;
-						if (a.worldPoly != b.worldPoly) return a.worldPoly < b.worldPoly;
-						return a.worldEdge < b.worldEdge;
-					});
-
-				std::vector<std::pair<float, float> > claimed;
-				for (size_t candidateIndex = 0; candidateIndex < candidates.size(); candidateIndex++)
-				{
-					if (bridges.size() >= maxBridgeTriangles)
-						break;
-					const ButtonStitchCandidate &candidate = candidates[candidateIndex];
-					std::vector<std::pair<float, float> > remaining;
-					remaining.push_back(std::make_pair(candidate.start, candidate.end));
-					for (size_t used = 0; used < claimed.size() && !remaining.empty(); used++)
-					{
-						std::vector<std::pair<float, float> > next;
-						for (size_t range = 0; range < remaining.size(); range++)
-						{
-							const float rangeStart = remaining[range].first;
-							const float rangeEnd = remaining[range].second;
-							const float usedStart = claimed[used].first;
-							const float usedEnd = claimed[used].second;
-							if (usedEnd <= rangeStart + 0.001f || usedStart >= rangeEnd - 0.001f)
-								next.push_back(remaining[range]);
-							else
-							{
-								if (usedStart > rangeStart + 1.0f)
-									next.push_back(std::make_pair(rangeStart, fminf(usedStart, rangeEnd)));
-								if (usedEnd < rangeEnd - 1.0f)
-									next.push_back(std::make_pair(fmaxf(usedEnd, rangeStart), rangeEnd));
-							}
-						}
-						remaining.swap(next);
-					}
-
-					const DirectPolygon &world = polygons[candidate.worldPoly];
-					const float *worldARef = &vertices[world.verts[candidate.worldEdge] * 3];
-					const float *worldBRef = &vertices[world.verts[(candidate.worldEdge + 1) % world.verts.size()] * 3];
-					float worldAValues[3], worldBValues[3];
-					memcpy(worldAValues, worldARef, sizeof(worldAValues));
-					memcpy(worldBValues, worldBRef, sizeof(worldBValues));
-					const float *worldA = worldAValues;
-					const float *worldB = worldBValues;
-					for (size_t range = 0; range < remaining.size(); range++)
-					{
-						const float start = remaining[range].first;
-						const float end = remaining[range].second;
-						if (end - start <= 1.0f)
-							continue;
-
-						const ButtonStitchPoint upper0 =
-							ButtonStitchPointOnButtonEdge(buttonA, dirX, dirZ, start);
-						const ButtonStitchPoint upper1 =
-							ButtonStitchPointOnButtonEdge(buttonA, dirX, dirZ, end);
-						const ButtonStitchPoint lower0 =
-							ButtonStitchPointOnWorldEdge(worldA, worldB,
-								candidate.worldT0, candidate.worldT1, start);
-						const ButtonStitchPoint lower1 =
-							ButtonStitchPointOnWorldEdge(worldA, worldB,
-								candidate.worldT0, candidate.worldT1, end);
-
-						const float gap0X = upper0.x - lower0.x;
-						const float gap0Z = upper0.z - lower0.z;
-						const float gap1X = upper1.x - lower1.x;
-						const float gap1Z = upper1.z - lower1.z;
-						if (gap0X * gap0X + gap0Z * gap0Z <= 0.25f &&
-							gap1X * gap1X + gap1Z * gap1Z <= 0.25f)
-							continue; // Existing exact/near-edge linking is sufficient.
-
-						const ButtonStitchPoint quad[4] = {
-							upper0, upper1, lower1, lower0
-						};
-						if (!IsButtonStitchQuadClear(quad, button.ownerId, geometry))
-							continue;
-						const size_t oldBridgeCount = bridges.size();
-						if (AppendButtonStitchQuad(quad, button.ownerId, slopeCosine,
-							vertices, bridges))
-						{
-							claimed.push_back(std::make_pair(start, end));
-							std::sort(claimed.begin(), claimed.end(),
-								[](const std::pair<float, float> &a, const std::pair<float, float> &b)
-								{ return a.first < b.first; });
-						}
-						else
-							bridges.resize(oldBridgeCount);
-					}
-				}
-			}
-		}
-
-		polygons.insert(polygons.end(), bridges.begin(), bridges.end());
-	}
-
 	struct NearDirectEdgeCandidate
 	{
 		int leftPoly, leftEdge;
@@ -2972,7 +2467,6 @@ namespace
 						&polygon[0], &polygon[corner * 3], &polygon[(corner + 1) * 3]
 					};
 					DirectTriangle output;
-					output.ownerId = triangleOwner;
 					const float edgeA[3] = {
 						points[1][0] - points[0][0],
 						points[1][1] - points[0][1],
@@ -3054,7 +2548,6 @@ namespace
 				continue;
 
 			DirectPolygon polygon;
-			polygon.ownerId = triangle.ownerId;
 			polygon.verts.assign(triangle.v, triangle.v + 3);
 			for (int axis = 0; axis < 3; axis++)
 				polygon.normal[axis] = cross[axis] / length;
@@ -3123,8 +2616,6 @@ namespace
 
 						const DirectPolygon &left = polygons[poly];
 						const DirectPolygon &right = polygons[otherRef.poly];
-						if (left.ownerId != right.ownerId)
-							continue;
 						const float normalDot = left.normal[0] * right.normal[0] +
 							left.normal[1] * right.normal[1] + left.normal[2] * right.normal[2];
 						if (normalDot < 0.99999f ||
@@ -3146,7 +2637,6 @@ namespace
 							continue;
 
 						DirectPolygon combined;
-						combined.ownerId = left.ownerId;
 						combined.verts.swap(boundary);
 						memcpy(combined.normal, left.normal, sizeof(combined.normal));
 						combined.planeD = left.planeD;
@@ -3173,12 +2663,6 @@ namespace
 
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
-
-		// Extend only func_button boundaries to nearby worldspawn edges. The
-		// added strip is button-owned; worldspawn vertices and polygons stay intact.
-		StitchButtonEdgesToWorldspawn(polygons, vertices, geometry, settings.maxSlope);
-		if (polygons.size() > 60000)
-			return Fail(error, errorSize, "direct generator: button edge stitching exceeds Detour's single-tile polygon limit");
 
 		// Insert the endpoints of shorter shared edges into longer neighbours.
 		// When this pushes a polygon past Detour's six-vertex limit, cut it
@@ -3474,7 +2958,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 43;
+		const unsigned int version = 40;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3507,7 +2991,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 43 &&
+			magic == 0x4D4E5753 && version == 40 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
