@@ -2151,16 +2151,22 @@ namespace
 			};
 			std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
 				vertexLookup.find(key);
+			int vertexIndex = -1;
 			if (found != vertexLookup.end())
-				boundary.push_back(found->second);
+				vertexIndex = found->second;
 			else
 			{
-				const int index = static_cast<int>(vertices.size() / 3);
-				vertexLookup.insert(std::make_pair(key, index));
+				vertexIndex = static_cast<int>(vertices.size() / 3);
+				vertexLookup.insert(std::make_pair(key, vertexIndex));
 				vertices.insert(vertices.end(), point, point + 3);
-				boundary.push_back(index);
 			}
+			// Quantized welding can collapse two very close consecutive cut
+			// points. Remove those duplicates before convex decomposition.
+			if (boundary.empty() || boundary.back() != vertexIndex)
+				boundary.push_back(vertexIndex);
 		}
+		if (boundary.size() > 1 && boundary.front() == boundary.back())
+			boundary.pop_back();
 
 		RemoveCollinearDirectVertices(boundary, vertices);
 		if (boundary.size() < 3)
@@ -3384,7 +3390,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 41;
+		const unsigned int version = 42;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3417,7 +3423,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 41 &&
+			magic == 0x4D4E5753 && version == 42 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
