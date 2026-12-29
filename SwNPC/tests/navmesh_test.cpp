@@ -448,6 +448,11 @@ int main()
 		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
 		Check(selected && polygonLinkCount > 0,
 			"direct BSP debug: partial shared edge exposes its actual neighbour");
+		const Point nearEdgeAim = { -400, 268, 12 };
+		polygonLinkCount = 0;
+		const bool snapped = built && mesh.VisitPolygonLinks(nearEdgeAim, surface, 0);
+		Check(snapped && fabs(surface.y - 256.0f) < 1.0f && fabs(surface.z) < 1.0f,
+			"direct BSP debug: aim just beyond an edge snaps to the nearby active floor");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
