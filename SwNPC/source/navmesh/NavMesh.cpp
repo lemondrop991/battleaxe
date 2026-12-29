@@ -1322,8 +1322,6 @@ namespace
 			for (size_t i = 0; i < group.edges.size(); i++)
 			{
 				const DirectLineRef &left = group.edges[i];
-				const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
-				const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
 
 				for (int offsetDelta = -1; offsetDelta <= 1; offsetDelta++)
 				{
@@ -1354,6 +1352,8 @@ namespace
 					if (leftEdge.forward == right.forward)
 						continue;
 
+					const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
+					const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
 					const float rightLow = fminf(right.t0, right.t1);
 						const float rightHigh = fmaxf(right.t0, right.t1);
 						const float overlapLow = fmaxf(leftLow, rightLow);
@@ -1379,8 +1379,8 @@ namespace
 
 						float leftLowPoint[3], leftHighPoint[3];
 						float rightLowPoint[3], rightHighPoint[3];
-						DirectEdgePointAt(left, overlapLow, polygons, vertices, leftLowPoint);
-						DirectEdgePointAt(left, overlapHigh, polygons, vertices, leftHighPoint);
+						DirectEdgePointAt(leftEdge, overlapLow, polygons, vertices, leftLowPoint);
+						DirectEdgePointAt(leftEdge, overlapHigh, polygons, vertices, leftHighPoint);
 						DirectEdgePointAt(right, overlapLow, polygons, vertices, rightLowPoint);
 						DirectEdgePointAt(right, overlapHigh, polygons, vertices, rightHighPoint);
 						if (fabsf(leftLowPoint[1] - rightLowPoint[1]) > MAX_CLIMB + 0.001f ||
@@ -1398,7 +1398,7 @@ namespace
 							if (t <= leftLow + 0.0625f || t >= leftHigh - 0.0625f)
 								continue;
 							float localPoint[3];
-							DirectEdgePointAt(left, t, polygons, vertices, localPoint);
+							DirectEdgePointAt(leftEdge, t, polygons, vertices, localPoint);
 							if (fabsf(localPoint[1] - rightPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
 								AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge], t, rightPositions[endpoint]);
 						}
