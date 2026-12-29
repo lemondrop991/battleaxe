@@ -3408,14 +3408,203 @@ namespace
 	}
 
 	DirectObstacle DirectFootprintObstacle(const std::vector<float>&p){DirectObstacle o;o.minZ=-FLT_MAX;o.maxZ=FLT_MAX;o.ownerId=-1;for(size_t i=0;i<p.size();i+=3){o.footprint.push_back(p[i]);o.footprint.push_back(p[i+2]);}return o;}
-	void FinalizeDirectCrouchRegions(const std::vector<std::vector<float> >&candidates,const std::vector<std::vector<float> >&blocked,std::vector<std::vector<swnav::Point> >*out)
+	struct DirectCrouchBounds
 	{
-		if(!out)return;out->clear();std::vector<std::vector<float> > accepted;
-		for(size_t i=0;i<candidates.size();i++){if(candidates[i].size()<9)continue;std::vector<std::vector<float> > parts(1,candidates[i]);
-			for(size_t j=0;j<blocked.size()&&!parts.empty();j++){if(!DirectPolygonsShareFloorPlane(candidates[i],blocked[j]))continue;const DirectObstacle o=DirectFootprintObstacle(blocked[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
-			for(size_t j=0;j<accepted.size()&&!parts.empty();j++){if(!DirectPolygonsShareFloorPlane(candidates[i],accepted[j]))continue;const DirectObstacle o=DirectFootprintObstacle(accepted[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
-			for(size_t j=0;j<parts.size();j++)if(parts[j].size()>=9&&DirectClipAreaXZ(parts[j])>0.001f)accepted.push_back(parts[j]);}
-		out->reserve(accepted.size());for(size_t i=0;i<accepted.size();i++){std::vector<swnav::Point> p;for(size_t j=0;j+2<accepted[i].size();j+=3)p.push_back(ToGold(&accepted[i][j]));if(p.size()>=3)out->push_back(p);}
+		float minX, maxX, minZ, maxZ;
+	};
+
+	typedef std::unordered_map<unsigned long long, std::vector<int> > DirectCrouchGrid;
+
+	bool BuildDirectCrouchBounds(const std::vector<float> &polygon, DirectCrouchBounds &bounds)
+	{
+		if (polygon.size() < 9)
+			return false;
+
+		bounds.minX = bounds.minZ = FLT_MAX;
+		bounds.maxX = bounds.maxZ = -FLT_MAX;
+		for (size_t i = 0; i + 2 < polygon.size(); i += 3)
+		{
+			bounds.minX = fminf(bounds.minX, polygon[i]);
+			bounds.maxX = fmaxf(bounds.maxX, polygon[i]);
+			bounds.minZ = fminf(bounds.minZ, polygon[i + 2]);
+			bounds.maxZ = fmaxf(bounds.maxZ, polygon[i + 2]);
+		}
+		return true;
+	}
+
+	bool DirectCrouchBoundsOverlap(const DirectCrouchBounds &a, const DirectCrouchBounds &b)
+	{
+		return a.minX <= b.maxX + 0.001f && a.maxX + 0.001f >= b.minX &&
+			a.minZ <= b.maxZ + 0.001f && a.maxZ + 0.001f >= b.minZ;
+	}
+
+	void IndexDirectCrouchBounds(const DirectCrouchBounds &bounds, int index,
+		DirectCrouchGrid &grid, std::vector<int> &broad)
+	{
+		const int x0 = static_cast<int>(floorf(bounds.minX / 256.0f));
+		const int x1 = static_cast<int>(floorf(bounds.maxX / 256.0f));
+		const int z0 = static_cast<int>(floorf(bounds.minZ / 256.0f));
+		const int z1 = static_cast<int>(floorf(bounds.maxZ / 256.0f));
+		const long long cells = static_cast<long long>(x1 - x0 + 1) *
+			static_cast<long long>(z1 - z0 + 1);
+		if (cells > 256)
+		{
+			broad.push_back(index);
+			return;
+		}
+
+		for (int x = x0; x <= x1; x++)
+		{
+			for (int z = z0; z <= z1; z++)
+				grid[DirectCeilingCellKey(x, z)].push_back(index);
+		}
+	}
+
+	void CollectDirectCrouchCandidates(const DirectCrouchBounds &query,
+		const DirectCrouchGrid &grid, const std::vector<int> &broad,
+		const std::vector<DirectCrouchBounds> &allBounds,
+		std::vector<int> &marks, int mark, std::vector<int> &found)
+	{
+		found.clear();
+		auto append = [&](int index)
+		{
+			if (index < 0 || static_cast<size_t>(index) >= allBounds.size() ||
+				marks[index] == mark || !DirectCrouchBoundsOverlap(query, allBounds[index]))
+				return;
+			marks[index] = mark;
+			found.push_back(index);
+		};
+
+		for (size_t i = 0; i < broad.size(); i++)
+			append(broad[i]);
+
+		const int x0 = static_cast<int>(floorf(query.minX / 256.0f));
+		const int x1 = static_cast<int>(floorf(query.maxX / 256.0f));
+		const int z0 = static_cast<int>(floorf(query.minZ / 256.0f));
+		const int z1 = static_cast<int>(floorf(query.maxZ / 256.0f));
+		const long long cells = static_cast<long long>(x1 - x0 + 1) *
+			static_cast<long long>(z1 - z0 + 1);
+		if (cells > 4096)
+		{
+			for (size_t i = 0; i < allBounds.size(); i++)
+				append(static_cast<int>(i));
+			return;
+		}
+
+		for (int x = x0; x <= x1; x++)
+		{
+			for (int z = z0; z <= z1; z++)
+			{
+				DirectCrouchGrid::const_iterator cell = grid.find(DirectCeilingCellKey(x, z));
+				if (cell == grid.end())
+					continue;
+				for (size_t i = 0; i < cell->second.size(); i++)
+					append(cell->second[i]);
+			}
+		}
+	}
+
+	void FinalizeDirectCrouchRegions(const std::vector<std::vector<float> > &candidates,
+		const std::vector<std::vector<float> > &blocked,
+		std::vector<std::vector<swnav::Point> > *out)
+	{
+		if (!out)
+			return;
+		out->clear();
+
+		// The old finalizer compared every crouch candidate against every blocked
+		// and accepted polygon. On detailed BSP maps that made this stage O(N^2).
+		// Keep the exact same plane and polygon clipping tests, but only visit
+		// polygons whose XZ bounds share a 256-unit spatial cell.
+		std::vector<DirectCrouchBounds> blockedBounds;
+		std::vector<DirectObstacle> blockedObstacles;
+		DirectCrouchGrid blockedGrid;
+		std::vector<int> broadBlocked;
+		blockedBounds.reserve(blocked.size());
+		blockedObstacles.reserve(blocked.size());
+		for (size_t i = 0; i < blocked.size(); i++)
+		{
+			DirectCrouchBounds bounds;
+			if (!BuildDirectCrouchBounds(blocked[i], bounds))
+				continue;
+			blockedBounds.push_back(bounds);
+			blockedObstacles.push_back(DirectFootprintObstacle(blocked[i]));
+			IndexDirectCrouchBounds(bounds, static_cast<int>(blockedBounds.size() - 1),
+				blockedGrid, broadBlocked);
+		}
+
+		std::vector<std::vector<float> > accepted;
+		std::vector<DirectCrouchBounds> acceptedBounds;
+		std::vector<DirectObstacle> acceptedObstacles;
+		DirectCrouchGrid acceptedGrid;
+		std::vector<int> broadAccepted;
+		std::vector<int> blockedMarks(blockedBounds.size(), -1);
+		std::vector<int> acceptedMarks;
+		std::vector<int> nearbyBlocked, nearbyAccepted;
+
+		for (size_t i = 0; i < candidates.size(); i++)
+		{
+			DirectCrouchBounds candidateBounds;
+			if (!BuildDirectCrouchBounds(candidates[i], candidateBounds))
+				continue;
+
+			std::vector<std::vector<float> > parts(1, candidates[i]);
+			CollectDirectCrouchCandidates(candidateBounds, blockedGrid, broadBlocked,
+				blockedBounds, blockedMarks, static_cast<int>(i), nearbyBlocked);
+			for (size_t j = 0; j < nearbyBlocked.size() && !parts.empty(); j++)
+			{
+				const int index = nearbyBlocked[j];
+				if (!DirectPolygonsShareFloorPlane(candidates[i], blocked[index]))
+					continue;
+
+				const DirectObstacle &obstacle = blockedObstacles[index];
+				std::vector<std::vector<float> > next;
+				for (size_t k = 0; k < parts.size(); k++)
+					SubtractDirectObstacle(parts[k], obstacle, 0.0f, next);
+				parts.swap(next);
+			}
+
+			CollectDirectCrouchCandidates(candidateBounds, acceptedGrid, broadAccepted,
+				acceptedBounds, acceptedMarks, static_cast<int>(i), nearbyAccepted);
+			for (size_t j = 0; j < nearbyAccepted.size() && !parts.empty(); j++)
+			{
+				const int index = nearbyAccepted[j];
+				if (!DirectPolygonsShareFloorPlane(candidates[i], accepted[index]))
+					continue;
+
+				const DirectObstacle &obstacle = acceptedObstacles[index];
+				std::vector<std::vector<float> > next;
+				for (size_t k = 0; k < parts.size(); k++)
+					SubtractDirectObstacle(parts[k], obstacle, 0.0f, next);
+				parts.swap(next);
+			}
+
+			for (size_t j = 0; j < parts.size(); j++)
+			{
+				if (parts[j].size() < 9 || DirectClipAreaXZ(parts[j]) <= 0.001f)
+					continue;
+
+				DirectCrouchBounds bounds;
+				if (!BuildDirectCrouchBounds(parts[j], bounds))
+					continue;
+				const int index = static_cast<int>(accepted.size());
+				accepted.push_back(parts[j]);
+				acceptedBounds.push_back(bounds);
+				acceptedObstacles.push_back(DirectFootprintObstacle(accepted.back()));
+				acceptedMarks.push_back(-1);
+				IndexDirectCrouchBounds(bounds, index, acceptedGrid, broadAccepted);
+			}
+		}
+
+		out->reserve(accepted.size());
+		for (size_t i = 0; i < accepted.size(); i++)
+		{
+			std::vector<swnav::Point> polygon;
+			for (size_t j = 0; j + 2 < accepted[i].size(); j += 3)
+				polygon.push_back(ToGold(&accepted[i][j]));
+			if (polygon.size() >= 3)
+				out->push_back(polygon);
+		}
 	}
 	void BuildCrouchBounds(const std::vector<std::vector<swnav::Point> >&regions,std::vector<float>&bounds)
 	{
