@@ -334,21 +334,11 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
 
-	if (!forceBuild)
+	if (!forceBuild && g_navMesh.Load(navPath, settings))
 	{
-		if (g_navMesh.Load(navPath, settings))
-		{
-			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
-				navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
-				settings.standClearance, settings.crouchClearance);
-			return;
-		}
-
-		// Keep startup free of expensive BSP/Recast generation. Existing cache files
-		// still load automatically; a missing or stale cache is rebuilt only when an
-		// administrator explicitly runs npc_navmesh_generate.
-		LogToFile("[NavMesh] No usable cached mesh at %s; automatic generation is disabled", navPath);
-		ALERT(at_console, "[NavMesh] No usable cached mesh. Run npc_navmesh_generate to build manually.\n");
+		LogToFile("[NavMesh] Loaded %s: %d polygons (%s, stand/crouch clearance %.2f/%.2f)",
+			navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
+			settings.standClearance, settings.crouchClearance);
 		return;
 	}
 
@@ -492,11 +482,6 @@ static bool NavMeshDebugLineOfSight(const swnav::Point &from, const swnav::Point
 	return result.flFraction == 1.0f;
 }
 
-static void DrawCrouchPolygon(const swnav::Point *vertices,int count)
-{
-	if(!vertices||count<3)return;const Color orange(255,128,0,220);for(int i=0;i<count;i++){const swnav::Point&a=vertices[i],&b=vertices[(i+1)%count];DrawLine(g_hostEntity,Vector(a.x,a.y,a.z+1.0f),Vector(b.x,b.y,b.z+1.0f),orange,6,0,0,NAVMESH_DEBUG_BEAM_LIFE,LINE_SIMPLE);}
-}
-
 static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
 	(void)crouch;
@@ -619,7 +604,6 @@ void NavMeshFrame(void)
 			cursorPoint.x, cursorPoint.y, cursorPoint.z
 		};
 		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
-		g_navMesh.VisitCrouchPolygonsNear(edgeCentre,1024.0f,96,DrawCrouchPolygon);
 		DrawAimCross(cursorPoint, onNavMesh);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}

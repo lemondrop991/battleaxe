@@ -4,8 +4,6 @@
 #ifndef SWNPC_NAVMESH_H
 #define SWNPC_NAVMESH_H
 
-#include <vector>
-
 class dtNavMesh;
 class dtNavMeshQuery;
 
@@ -98,9 +96,6 @@ namespace swnav
 		int Validate(PointTest test);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
-		typedef void (*CrouchPolygonVisitor)(const Point *vertices, int count);
-		bool IsCrouchAt(const Point &position) const;
-		void VisitCrouchPolygonsNear(const Point &centre, float radius, int maxPolygons, CrouchPolygonVisitor visit) const;
 		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
 		// Select the highest active polygon directly beneath a world trace point
@@ -117,8 +112,6 @@ namespace swnav
 
 		dtNavMesh *m_mesh;
 		dtNavMeshQuery *m_query;
-		std::vector<std::vector<Point> > m_crouchPolygons;
-		std::vector<float> m_crouchBounds; // minX, minY, minZ, maxX, maxY, maxZ per region.
 	};
 }
 
