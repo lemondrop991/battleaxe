@@ -19,6 +19,9 @@ struct Map
 	std::vector<unsigned short> edges;
 	std::vector<int> surfEdges;
 	int numFaces = 0;
+	int worldFaceCount = 0;
+	bool entityFace = false;
+	std::string brushEntityClass;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
 	{
@@ -45,12 +48,21 @@ struct Map
 		memcpy(face + 10, &tex, 2);
 		faces.insert(faces.end(), face, face + 20);
 		numFaces++;
+		if (!entityFace)
+			worldFaceCount++;
 	}
 
 	void Floor(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
 		Face(q, 0, 0, 1);
+	}
+
+	void EntityFloor(float x0, float y0, float x1, float y1, float z)
+	{
+		entityFace = true;
+		Floor(x0, y0, x1, y1, z);
+		entityFace = false;
 	}
 
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
@@ -68,9 +80,16 @@ struct Map
 
 	std::vector<unsigned char> Bsp()
 	{
-		int model[16] = { 0 };
-		model[15] = numFaces;
-		const char entities[] = "{\n\"classname\" \"worldspawn\"\n}\n";
+		int models[32] = { 0 };
+		models[15] = worldFaceCount;
+		std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
+		if (numFaces > worldFaceCount && !brushEntityClass.empty())
+		{
+			models[30] = worldFaceCount;
+			models[31] = numFaces - worldFaceCount;
+			entities += "{\n\"classname\" \"" + brushEntityClass +
+				"\"\n\"model\" \"*1\"\n}\n";
+		}
 
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
 		const int version = 30;
@@ -85,13 +104,13 @@ struct Map
 			memcpy(&out[4 + index * 8], &offset, 4);
 			memcpy(&out[8 + index * 8], &length, 4);
 		};
-		lump(0, entities, sizeof(entities));
+		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
 		lump(3, verts.data(), verts.size() * 4);
 		lump(7, faces.data(), faces.size());
 		lump(12, edges.data(), edges.size() * 2);
 		lump(13, surfEdges.data(), surfEdges.size() * 4);
-		lump(14, model, sizeof(model));
+		lump(14, models, sizeof(models));
 		return out;
 	}
 };
@@ -282,6 +301,19 @@ int main()
 		const int disconnected = Path(m, low, isolated, p, isolatedPartial, &settings);
 		Check(disconnected == 0 || isolatedPartial,
 			"direct BSP: neighbour index does not jump to the following unrelated polygon");
+	}
+	{ // direct mode includes static func_wall_toggle brush geometry
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.brushEntityClass = "func_wall_toggle";
+		m.EntityFloor(0, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: func_wall_toggle walkable brush faces are included");
 	}
 	{ // one large quad connects to a smaller quad sharing only part of its edge
 		Map m;
