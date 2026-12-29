@@ -981,9 +981,9 @@ namespace
 		}
 	}
 
-	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
+	bool IsConvexDirectBoundary(const std::vector<int> &indices, const std::vector<float> &vertices)
 	{
-		if (indices.size() < 3 || indices.size() > 6)
+		if (indices.size() < 3)
 			return false;
 
 		float sign = 0.0f;
@@ -1002,6 +1002,11 @@ namespace
 				return false;
 		}
 		return sign != 0.0f;
+	}
+
+	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
+	{
+		return indices.size() <= 6 && IsConvexDirectBoundary(indices, vertices);
 	}
 
 	struct DirectEdgeRef
@@ -1170,11 +1175,123 @@ namespace
 		return area;
 	}
 
+	float DirectCrossXZ(const float *a, const float *b, const float *point)
+	{
+		return (b[0] - a[0]) * (point[2] - a[2]) -
+			(b[2] - a[2]) * (point[0] - a[0]);
+	}
+
+	bool PointInsideDirectTriangleXZ(const float *point, const float *a,
+		const float *b, const float *c, float orientation)
+	{
+		const float ab = DirectCrossXZ(a, b, point);
+		const float bc = DirectCrossXZ(b, c, point);
+		const float ca = DirectCrossXZ(c, a, point);
+		const float epsilon = 0.001f;
+		if (orientation > 0.0f)
+			return ab >= -epsilon && bc >= -epsilon && ca >= -epsilon;
+		return ab <= epsilon && bc <= epsilon && ca <= epsilon;
+	}
+
+	// A near-coincident BSP edge can nudge inserted T-junction vertices just
+	// off the original line. If that makes the outline slightly concave, use
+	// ear clipping so every original boundary segment is still represented by
+	// a convex triangle instead of rejecting the whole map.
+	bool AppendConformingPolygonTriangles(const DirectPolygon &source,
+		const std::vector<int> &boundary, const std::vector<float> &vertices,
+		std::vector<DirectPolygon> &output)
+	{
+		if (boundary.size() < 3)
+			return false;
+
+		double signedArea = 0.0;
+		for (size_t i = 0; i < boundary.size(); i++)
+		{
+			const float *a = &vertices[boundary[i] * 3];
+			const float *b = &vertices[boundary[(i + 1) % boundary.size()] * 3];
+			signedArea += static_cast<double>(a[0]) * b[2] -
+				static_cast<double>(b[0]) * a[2];
+		}
+		if (fabs(signedArea) <= 0.002)
+			return false;
+		const float orientation = signedArea > 0.0 ? 1.0f : -1.0f;
+
+		std::vector<int> remaining(boundary);
+		std::vector<DirectPolygon> pieces;
+		pieces.reserve(boundary.size() - 2);
+		while (remaining.size() > 3)
+		{
+			bool clipped = false;
+			for (size_t i = 0; i < remaining.size(); i++)
+			{
+				const size_t previous = (i + remaining.size() - 1) % remaining.size();
+				const size_t next = (i + 1) % remaining.size();
+				const int aIndex = remaining[previous];
+				const int bIndex = remaining[i];
+				const int cIndex = remaining[next];
+				const float *a = &vertices[aIndex * 3];
+				const float *b = &vertices[bIndex * 3];
+				const float *c = &vertices[cIndex * 3];
+				if (orientation * DirectCrossXZ(a, b, c) <= 0.001f)
+					continue;
+
+				bool containsVertex = false;
+				for (size_t test = 0; test < remaining.size(); test++)
+				{
+					if (test == previous || test == i || test == next)
+						continue;
+					const float *point = &vertices[remaining[test] * 3];
+					if (PointInsideDirectTriangleXZ(point, a, b, c, orientation))
+					{
+						containsVertex = true;
+						break;
+					}
+				}
+				if (containsVertex)
+					continue;
+
+				DirectPolygon triangle = source;
+				triangle.verts.clear();
+				triangle.verts.push_back(aIndex);
+				triangle.verts.push_back(bIndex);
+				triangle.verts.push_back(cIndex);
+				triangle.area = DirectPolygonArea(triangle.verts, vertices);
+				if (triangle.area <= 0.001f)
+					continue;
+				pieces.push_back(triangle);
+				remaining.erase(remaining.begin() + i);
+				clipped = true;
+				break;
+			}
+
+			if (!clipped || output.size() + pieces.size() >= 65534)
+				return false;
+		}
+
+		DirectPolygon last = source;
+		last.verts.swap(remaining);
+		last.area = DirectPolygonArea(last.verts, vertices);
+		if (last.area <= 0.001f)
+			return false;
+		pieces.push_back(last);
+		if (output.size() + pieces.size() >= 65534)
+			return false;
+
+		output.insert(output.end(), pieces.begin(), pieces.end());
+		return true;
+	}
+
 	bool AppendConformingPolygonPieces(const DirectPolygon &source,
 		const std::vector<int> &boundary, const std::vector<float> &vertices,
 		std::vector<DirectPolygon> &output)
 	{
+		if (boundary.size() < 3)
+			return false;
+		if (!IsConvexDirectBoundary(boundary, vertices))
+			return AppendConformingPolygonTriangles(source, boundary, vertices, output);
+
 		std::vector<std::vector<int> > pending;
+		std::vector<DirectPolygon> pieces;
 		pending.push_back(boundary);
 
 		while (!pending.empty())
@@ -1193,8 +1310,9 @@ namespace
 				DirectPolygon piece = source;
 				piece.verts.swap(current);
 				piece.area = DirectPolygonArea(piece.verts, vertices);
-				if (piece.area > 0.001f)
-					output.push_back(piece);
+				if (piece.area <= 0.001f)
+					return false;
+				pieces.push_back(piece);
 				continue;
 			}
 
@@ -1267,6 +1385,7 @@ namespace
 				return false;
 		}
 
+		output.insert(output.end(), pieces.begin(), pieces.end());
 		return true;
 	}
 
@@ -1469,15 +1588,15 @@ namespace
 			if (boundary.size() <= 6)
 			{
 				DirectPolygon piece = source;
-				piece.verts.swap(boundary);
+				piece.verts = boundary;
 				piece.area = DirectPolygonArea(piece.verts, vertices);
 				if (piece.area > 0.001f && IsConvexDirectPolygon(piece.verts, vertices))
 					result.push_back(piece);
-				else
-					return false;
+				else if (!AppendConformingPolygonPieces(source, boundary, vertices, result))
+					result.push_back(source); // Preserve BSP coverage if this one outline is malformed.
 			}
 			else if (!AppendConformingPolygonPieces(source, boundary, vertices, result))
-				return false;
+				result.push_back(source); // Do not let one malformed T-junction abort the complete map.
 
 			if (result.size() >= 65534)
 				return false;
@@ -1997,7 +2116,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 32;
+		const unsigned int version = 33;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2030,7 +2149,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 32 &&
+			magic == 0x4D4E5753 && version == 33 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
