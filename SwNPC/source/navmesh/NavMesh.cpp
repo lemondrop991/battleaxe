@@ -106,8 +106,8 @@ namespace
 			material++;
 		const bool liquid = strncmp(material, "water", 5) == 0 ||
 			strncmp(material, "lava", 4) == 0 || strncmp(material, "slime", 5) == 0;
-		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 ||
-			strcmp(name, "origin") == 0 || liquid;
+		return strncmp(material, "sky", 3) == 0 || strcmp(material, "aaatrigger") == 0 ||
+			strcmp(material, "origin") == 0 || liquid;
 	}
 
 	void RotateGoldVector(const float *input, const float *angles, float *output)
@@ -1348,13 +1348,13 @@ namespace
 							orderedLeft = right;
 							right = swap;
 						}
-					const DirectLineRef &leftEdge = orderedLeft;
-					if (leftEdge.forward == right.forward)
-						continue;
+						const DirectLineRef &leftEdge = orderedLeft;
+						if (leftEdge.forward == right.forward)
+							continue;
 
-					const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
-					const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
-					const float rightLow = fminf(right.t0, right.t1);
+						const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
+						const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
+						const float rightLow = fminf(right.t0, right.t1);
 						const float rightHigh = fmaxf(right.t0, right.t1);
 						const float overlapLow = fmaxf(leftLow, rightLow);
 						const float overlapHigh = fminf(leftHigh, rightHigh);
