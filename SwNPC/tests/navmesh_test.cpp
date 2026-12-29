@@ -291,6 +291,23 @@ int main()
 		Check(allNeighboursConnected,
 			"direct BSP: T-junction splitting connects all four stepped neighbours");
 	}
+	{ // T-junctions stay sparse instead of triangulating every boundary segment
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -160, 4);
+		m.Floor(0, -96, 512, -32, 8);
+		m.Floor(0, 32, 512, 96, 12);
+		m.Floor(0, 160, 512, 256, 16);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() <= 8,
+			"direct BSP: split T-junction boundaries remain a small convex polygon set");
+	}
 	{ // partial projected edges must not bridge over-height drops
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
