@@ -20,6 +20,14 @@ namespace swnav
 		bool crouch;
 	};
 
+	struct PolygonDebugInfo
+	{
+		int polygonIndex;
+		int vertexCount;
+		int connectedPolygons;
+		bool crouch;
+	};
+
 	// Recast generation controls. Distances are GoldSrc world units unless
 	// the field name explicitly says "Area" or "Cells".
 	struct BuildSettings
@@ -85,6 +93,9 @@ namespace swnav
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
+		// Only succeeds when the point's X/Y projection is actually over an active
+		// polygon. It never substitutes a nearby polygon across an empty gap.
+		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
 
 		// Finds the active polygon under a world-space point and reports its
 		// linked neighbours as short segments crossing each shared edge.
