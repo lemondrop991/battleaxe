@@ -64,6 +64,18 @@ struct Map
 		Face(q, 0, 0, 1);
 	}
 
+
+	void RampX(float x0, float y0, float x1, float y1, float z0, float z1)
+	{
+		const float q[4][3] = {
+			{ x0, y0, z0 }, { x1, y0, z1 },
+			{ x1, y1, z1 }, { x0, y1, z0 }
+		};
+		const float slope = (z1 - z0) / (x1 - x0);
+		const float normalLength = sqrtf(slope * slope + 1.0f);
+		Face(q, -slope / normalLength, 0.0f, 1.0f / normalLength);
+	}
+
 	void EntityFloor(float x0, float y0, float x1, float y1, float z)
 	{
 		entityFace = true;
@@ -529,6 +541,58 @@ int main()
 			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
 			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
 	}
+
+	{ // button/ramp upper-envelope boolean also conforms vertices into affected neighbours
+		Map m;
+		m.RampX(-256, -128, 256, 128, 48, 96);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBox(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonSide = { -32, 0, 100 };
+		const Point rampSide = { 32, 0, 100 };
+		const Point buriedRamp = { -32, 0, 70 };
+		const bool buttonWins = built && mesh.VisitPolygonAtPoint(buttonSide, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
+		const bool rampWins = built && mesh.VisitPolygonAtPoint(rampSide, info, 0) &&
+			fabsf(info.surfacePosition.z - 75.0f) < 0.1f;
+		Check(buttonWins && rampWins && !mesh.VisitPolygonAtPoint(buriedRamp, info, 0),
+			"direct BSP: button/ramp overlay keeps the upper surface and removes buried ramp geometry");
+
+		const Point rampStart = { -160, 0, 57 };
+		const Point rampEnd = { 160, 0, 87 };
+		const int pathCount = Path(m, rampStart, rampEnd, p, partial, &settings);
+		Check(pathCount >= 2 && !partial,
+			"direct BSP: path crosses the boolean intersection without a detached seam");
+	}
+
+	{ // a lower floor below the button base remains a separate storey
+		Map m;
+		m.Floor(-512, -256, 512, 256, -32);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point lowerFloor = { 0, 0, -32 };
+		Check(built && mesh.VisitPolygonAtPoint(lowerFloor, info, 0) &&
+			fabsf(info.surfacePosition.z + 32.0f) < 0.1f,
+			"direct BSP: boolean preserves a floor below the button's brush base");
+	}
+
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
 		platform.brushEntityClass = "func_plat";
