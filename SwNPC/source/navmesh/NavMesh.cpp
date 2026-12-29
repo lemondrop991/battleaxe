@@ -1101,9 +1101,9 @@ namespace
 
 	// Split long polygon edges wherever an opposing BSP edge begins or ends.
 	// Detour stores one neighbour per polygon edge, so matching a long edge to
-	// several shorter edges requires conforming both boundaries first. Oversized
-	// results are fanned around an interior point so every boundary segment keeps
-	// its own Detour edge and can connect to the correct neighbour.
+	// several shorter edges requires conforming both boundaries first. Only
+	// endpoints of genuinely overlapping, climb-compatible edges are inserted.
+	// Oversized convex boundaries are partitioned into larger convex polygons.
 	bool SplitDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
 		std::vector<float> &vertices)
 	{
@@ -1173,12 +1173,16 @@ namespace
 					if (overlapHigh - overlapLow <= 0.125f)
 						continue;
 
+					const float *edgeEnd = &vertices[polygons[edge.poly].verts[
+						(edge.edge + 1) % polygons[edge.poly].verts.size()] * 3];
+					const float edgeEndOffset = -group.dirZ * edgeEnd[0] + group.dirX * edgeEnd[2];
 					const float *otherStart = &vertices[polygons[other.poly].verts[other.edge] * 3];
 					const float *otherEnd = &vertices[polygons[other.poly].verts[
 						(other.edge + 1) % polygons[other.poly].verts.size()] * 3];
 					const float otherStartOffset = -group.dirZ * otherStart[0] + group.dirX * otherStart[2];
 					const float otherEndOffset = -group.dirZ * otherEnd[0] + group.dirX * otherEnd[2];
-					if (fabsf(otherStartOffset - edgeOffset) > 0.125f ||
+					if (fabsf(edgeEndOffset - edgeOffset) > 0.125f ||
+						fabsf(otherStartOffset - edgeOffset) > 0.125f ||
 						fabsf(otherEndOffset - edgeOffset) > 0.125f)
 						continue;
 
