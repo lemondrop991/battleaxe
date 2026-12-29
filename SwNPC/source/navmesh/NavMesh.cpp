@@ -1680,6 +1680,10 @@ namespace
 	}
 
 
+	bool AppendConformingPolygonPieces(const DirectPolygon &source,
+		const std::vector<int> &boundary, const std::vector<float> &vertices,
+		std::vector<DirectPolygon> &output);
+
 	struct DirectFootprintPoint
 	{
 		float x, z;
@@ -2970,6 +2974,7 @@ namespace
 						&polygon[0], &polygon[corner * 3], &polygon[(corner + 1) * 3]
 					};
 					DirectTriangle output;
+					output.ownerId = triangleOwner;
 					const float edgeA[3] = {
 						points[1][0] - points[0][0],
 						points[1][1] - points[0][1],
