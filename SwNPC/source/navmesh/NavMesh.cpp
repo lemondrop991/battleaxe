@@ -883,9 +883,9 @@ namespace
 	}
 
 	// Direct BSP floor geometry path. Upward-facing BSP triangles are retained
-	// without refinement, then merged into convex Detour polygons. Shared
-	// edges become internal links; GoldSrc-sized steps may connect. No Recast
-	// heightfield or contour stage is used.
+	// without refinement, then merged into convex Detour polygons. Exact shared
+	// edges use internal links; partial/offset step boundaries use explicit
+	// bidirectional off-mesh links. No Recast heightfield or contour stage is used.
 	struct DirectVertexKey
 	{
 		int x, y, z;
@@ -1516,6 +1516,8 @@ namespace
 
 		// Connect exact opposing BSP edge segments. Store the neighbour's
 		// zero-based polygon index: dtCreateNavMeshData adds Detour's +1 encoding.
+		// Partial and offset boundaries are connected separately through
+		// bidirectional off-mesh step links, without changing ground polygons.
 		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
 		edgeMap.reserve(polygons.size() * 2);
 		for (size_t poly = 0; poly < polygons.size(); poly++)
