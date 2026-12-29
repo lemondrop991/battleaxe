@@ -29,6 +29,7 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float MAX_CLIMB = 17.0f;
+	const int SF_BREAK_TRIGGER_ONLY = 1;
 
 	const unsigned char AREA_STAND = 1;
 	const unsigned char AREA_CROUCH = 2;
@@ -245,9 +246,11 @@ namespace
 	}
 
 	// Include solid brush models that occupy geometry in the map's initial
-	// state. Moving doors, platforms, trains and rotating brushes are excluded;
-	// breakables are included while their BSP collision geometry exists.
-	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out)
+	// state. Direct mode includes conveyors and breakables as current BSP
+	// collision geometry; moving doors, platforms, trains and rotating brushes
+	// remain excluded. Recast keeps its older trigger-only breakable rule.
+	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out,
+		bool directGeometry)
 	{
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
@@ -265,6 +268,7 @@ namespace
 			std::string key, value, className, model;
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
 			float angles[3] = { 0.0f, 0.0f, 0.0f };
+			int spawnFlags = 0;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
 				if (key == "classname")
@@ -282,14 +286,18 @@ namespace
 					else if (angle == -2.0f) angles[0] = 90.0f; // GoldSrc special down direction.
 					else angles[1] = angle;
 				}
+				else if (key == "spawnflags")
+					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
 
-			// These brush entities are static in the map's initial state. Include
-			// wall toggles, buttons, conveyors and breakables consistently in both
-			// generators so direct mode does not silently omit their walkable faces.
-			const bool staticBrush = className == "func_wall" ||
-				className == "func_wall_toggle" || className == "func_button" ||
-				className == "func_conveyor" || className == "func_breakable";
+			const bool triggerOnlyBreakable =
+				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
+			const bool staticBrush = directGeometry ?
+				(className == "func_wall" || className == "func_wall_toggle" ||
+					className == "func_button" || className == "func_conveyor" ||
+					className == "func_breakable") :
+				(className == "func_wall" || className == "func_wall_toggle" ||
+					className == "func_button" || triggerOnlyBreakable);
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
 				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
 		}
@@ -2091,7 +2099,7 @@ namespace swnav
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
-		AddSolidEntities(bsp, header, geometry);
+		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
