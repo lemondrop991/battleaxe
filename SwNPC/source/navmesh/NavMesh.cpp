@@ -1053,6 +1053,13 @@ namespace
 		float y0, y1;
 	};
 
+	struct DirectLineGroup
+	{
+		float dirX, dirZ;
+		std::vector<DirectLineRef> edges;
+		DirectLineGroup() : dirX(0.0f), dirZ(0.0f) {}
+	};
+
 	struct DirectSplitPoint
 	{
 		float t, x, z;
