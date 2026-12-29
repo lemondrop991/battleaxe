@@ -3145,9 +3145,9 @@ namespace
 		std::sort(candidates.begin(), candidates.end(),
 			[](const DirectStepEdgeCandidate &a, const DirectStepEdgeCandidate &b)
 			{
-				if (fabsf(a.horizontalOffset - b.horizontalOffset) > 0.001f)
+				if (a.horizontalOffset != b.horizontalOffset)
 					return a.horizontalOffset < b.horizontalOffset;
-				if (fabsf(a.maximumHeightGap - b.maximumHeightGap) > 0.001f)
+				if (a.maximumHeightGap != b.maximumHeightGap)
 					return a.maximumHeightGap < b.maximumHeightGap;
 				return a.overlapLength > b.overlapLength;
 			});
@@ -3898,7 +3898,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 56;
+		const unsigned int version = 57;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3931,7 +3931,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 56 &&
+			magic == 0x4D4E5753 && version == 57 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
