@@ -482,6 +482,11 @@ static bool NavMeshDebugLineOfSight(const swnav::Point &from, const swnav::Point
 	return result.flFraction == 1.0f;
 }
 
+static void DrawCrouchPolygon(const swnav::Point *vertices,int count)
+{
+	if(!vertices||count<3)return;const Color orange(255,128,0,220);for(int i=0;i<count;i++){const swnav::Point&a=vertices[i],&b=vertices[(i+1)%count];DrawLine(g_hostEntity,Vector(a.x,a.y,a.z+1.0f),Vector(b.x,b.y,b.z+1.0f),orange,6,0,0,NAVMESH_DEBUG_BEAM_LIFE,LINE_SIMPLE);}
+}
+
 static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
 	(void)crouch;
@@ -604,6 +609,7 @@ void NavMeshFrame(void)
 			cursorPoint.x, cursorPoint.y, cursorPoint.z
 		};
 		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+		g_navMesh.VisitCrouchPolygonsNear(edgeCentre,1024.0f,96,DrawCrouchPolygon);
 		DrawAimCross(cursorPoint, onNavMesh);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}

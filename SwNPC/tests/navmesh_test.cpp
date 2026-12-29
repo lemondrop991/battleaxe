@@ -1010,6 +1010,18 @@ int main()
 		const int n = Path(m, a, high, p, partial);
 		Check(n == 0 || partial, "64 unit ledge: no full path");
 	}
+
+	{ // direct BSP crouch overlay is independent, hull-expanded, and marks route transitions
+		Map m;m.Floor(-512,-256,512,256,0);m.Ceiling(-64,-256,64,256,48);swnav::BuildSettings settings;settings.generatorMode=2;NavMesh mesh;char error[128]="";
+		const std::vector<unsigned char>bsp=m.Bsp();const bool built=mesh.Build(bsp.data(),(int)bsp.size(),settings,error,sizeof(error));const Point inside={0,0,0},expanded={78,0,0},outside={90,0,0};PathPoint route[32];bool partial=false;
+		const int count=built?mesh.FindPath(Point{-400,0,0},Point{400,0,0},route,32,0.0f,&partial):0;bool crouches=false;for(int i=0;i<count;i++)crouches=crouches||route[i].crouch;
+		Check(built&&mesh.IsCrouchAt(inside)&&mesh.IsCrouchAt(expanded)&&!mesh.IsCrouchAt(outside)&&count>=3&&!partial&&crouches,"direct BSP: separate crouch overlay expands by hull and inserts route transitions");
+	}
+	{ // clearance below the crouching hull removes floor geometry
+		Map m;m.Floor(-512,-256,512,256,0);m.Ceiling(-64,-256,64,256,24);swnav::BuildSettings settings;settings.generatorMode=2;NavMesh mesh;char error[128]="";const std::vector<unsigned char>bsp=m.Bsp();const bool built=mesh.Build(bsp.data(),(int)bsp.size(),settings,error,sizeof(error));swnav::PolygonDebugInfo info;
+		Check(built&&!mesh.VisitPolygonAtPoint(Point{0,0,0},info,0)&&mesh.VisitPolygonAtPoint(Point{200,0,0},info,0)&&!mesh.IsCrouchAt(Point{0,0,0}),"direct BSP: clearance below 36 units removes underlying floor geometry");
+	}
+
 	{ // 48 unit high tunnel section needs crouching
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
