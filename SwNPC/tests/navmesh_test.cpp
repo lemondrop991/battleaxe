@@ -283,6 +283,66 @@ int main()
 		Check(disconnected == 0 || isolatedPartial,
 			"direct BSP: neighbour index does not jump to the following unrelated polygon");
 	}
+	{ // one long boundary joins four shorter, separately elevated neighbours
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -160, 4);
+		m.Floor(0, -96, 512, -32, 8);
+		m.Floor(0, 32, 512, 96, 12);
+		m.Floor(0, 160, 512, 256, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point starts[4] = {
+			{ -400, -208, 0 }, { -400, -64, 0 },
+			{ -400, 64, 0 }, { -400, 208, 0 }
+		};
+		const Point goals[4] = {
+			{ 400, -208, 4 }, { 400, -64, 8 },
+			{ 400, 64, 12 }, { 400, 208, 16 }
+		};
+		bool allConnected = true;
+		for (int neighbour = 0; neighbour < 4; neighbour++)
+		{
+			bool stepPartial = false;
+			const int n = Path(m, starts[neighbour], goals[neighbour], p, stepPartial, &settings);
+			if (n < 2 || stepPartial)
+				allConnected = false;
+		}
+		Check(allConnected,
+			"direct BSP: partial shared edge connects all four adjacent floor sections");
+	}
+	{ // a long boundary must not generate a dense triangle fan
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -160, 4);
+		m.Floor(0, -96, 512, -32, 8);
+		m.Floor(0, 32, 512, 96, 12);
+		m.Floor(0, 160, 512, 256, 16);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() <= 8,
+			"direct BSP: partial-edge conformity keeps the polygon count compact");
+	}
+	{ // partial overlaps separated by more than the step limit stay disconnected
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -256, 512, -160, 64);
+		m.Floor(0, -96, 512, -32, 65);
+		m.Floor(0, 32, 512, 96, 66);
+		m.Floor(0, 160, 512, 256, 67);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, -208, 0 };
+		const Point high = { 400, -208, 64 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: partial-edge conformity rejects over-height boundaries");
+	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
