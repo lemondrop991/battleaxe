@@ -1022,6 +1022,25 @@ int main()
 		Check(built&&!mesh.VisitPolygonAtPoint(Point{0,0,0},info,0)&&mesh.VisitPolygonAtPoint(Point{200,0,0},info,0)&&!mesh.IsCrouchAt(Point{0,0,0}),"direct BSP: clearance below 36 units removes underlying floor geometry");
 	}
 
+
+	{ // a lower overlapping ceiling takes precedence over crouch-height overhead
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.Ceiling(-64, -256, 64, 256, 48);
+		m.Ceiling(-64, -256, 64, 256, 24);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		Check(built && !mesh.IsCrouchAt(Point{ 0, 0, 0 }) &&
+			!mesh.VisitPolygonAtPoint(Point{ 0, 0, 0 }, info, 0),
+			"direct BSP: lower overlapping ceiling blocks crouch and removes floor geometry");
+	}
+
 	{ // 48 unit high tunnel section needs crouching
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);

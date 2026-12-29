@@ -3365,14 +3365,56 @@ namespace
 		else for(size_t i=0;i<ceilings.size();i++)if(marks[i]!=mark){marks[i]=mark;candidates.push_back((int)i);}
 		for(size_t i=0;i<candidates.size()&&!fragments.empty();i++){const DirectCeiling&q=ceilings[candidates[i]];if(q.maxX<minX||q.minX>maxX||q.maxZ<minZ||q.minZ>maxZ)continue;DirectClearanceSplit(fragments,q,fx,fz,fo,crouch,blocked);}
 	}
-	float DirectPolygonAverageHeight(const std::vector<float>&p){const size_t n=p.size()/3;if(!n)return 0;double total=0;for(size_t i=0;i<n;i++)total+=p[i*3+1];return(float)(total/n);}
+
+	bool DirectPolygonsShareFloorPlane(const std::vector<float> &left,
+		const std::vector<float> &right)
+	{
+		auto getPlane = [](const std::vector<float> &polygon,
+			float *normal, float &distance) -> bool
+		{
+			const size_t count = polygon.size() / 3;
+			if (count < 3)
+				return false;
+			const float *a = &polygon[0];
+			for (size_t i = 1; i + 1 < count; i++)
+			{
+				const float *b = &polygon[i * 3];
+				const float *c = &polygon[(i + 1) * 3];
+				const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+				const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+				const float n[3] = {
+					ab[1] * ac[2] - ab[2] * ac[1],
+					ab[2] * ac[0] - ab[0] * ac[2],
+					ab[0] * ac[1] - ab[1] * ac[0]
+				};
+				const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+				if (length <= 0.001f)
+					continue;
+				for (int axis = 0; axis < 3; axis++)
+					normal[axis] = n[axis] / length;
+				distance = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2];
+				return normal[1] > 0.0f;
+			}
+			return false;
+		};
+
+		float leftNormal[3], rightNormal[3];
+		float leftDistance = 0.0f, rightDistance = 0.0f;
+		if (!getPlane(left, leftNormal, leftDistance) ||
+			!getPlane(right, rightNormal, rightDistance))
+			return false;
+		const float alignment = leftNormal[0] * rightNormal[0] +
+			leftNormal[1] * rightNormal[1] + leftNormal[2] * rightNormal[2];
+		return alignment >= 0.9999f && fabsf(leftDistance - rightDistance) <= 1.0f;
+	}
+
 	DirectObstacle DirectFootprintObstacle(const std::vector<float>&p){DirectObstacle o;o.minZ=-FLT_MAX;o.maxZ=FLT_MAX;o.ownerId=-1;for(size_t i=0;i<p.size();i+=3){o.footprint.push_back(p[i]);o.footprint.push_back(p[i+2]);}return o;}
 	void FinalizeDirectCrouchRegions(const std::vector<std::vector<float> >&candidates,const std::vector<std::vector<float> >&blocked,std::vector<std::vector<swnav::Point> >*out)
 	{
 		if(!out)return;out->clear();std::vector<std::vector<float> > accepted;
-		for(size_t i=0;i<candidates.size();i++){if(candidates[i].size()<9)continue;std::vector<std::vector<float> > parts(1,candidates[i]);const float h=DirectPolygonAverageHeight(candidates[i]);
-			for(size_t j=0;j<blocked.size()&&!parts.empty();j++){if(fabsf(h-DirectPolygonAverageHeight(blocked[j]))>1.0f)continue;const DirectObstacle o=DirectFootprintObstacle(blocked[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
-			for(size_t j=0;j<accepted.size()&&!parts.empty();j++){if(fabsf(h-DirectPolygonAverageHeight(accepted[j]))>1.0f)continue;const DirectObstacle o=DirectFootprintObstacle(accepted[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
+		for(size_t i=0;i<candidates.size();i++){if(candidates[i].size()<9)continue;std::vector<std::vector<float> > parts(1,candidates[i]);
+			for(size_t j=0;j<blocked.size()&&!parts.empty();j++){if(!DirectPolygonsShareFloorPlane(candidates[i],blocked[j]))continue;const DirectObstacle o=DirectFootprintObstacle(blocked[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
+			for(size_t j=0;j<accepted.size()&&!parts.empty();j++){if(!DirectPolygonsShareFloorPlane(candidates[i],accepted[j]))continue;const DirectObstacle o=DirectFootprintObstacle(accepted[j]);std::vector<std::vector<float> > next;for(size_t k=0;k<parts.size();k++)SubtractDirectObstacle(parts[k],o,0.0f,next);parts.swap(next);}
 			for(size_t j=0;j<parts.size();j++)if(parts[j].size()>=9&&DirectClipAreaXZ(parts[j])>0.001f)accepted.push_back(parts[j]);}
 		out->reserve(accepted.size());for(size_t i=0;i<accepted.size();i++){std::vector<swnav::Point> p;for(size_t j=0;j+2<accepted[i].size();j+=3)p.push_back(ToGold(&accepted[i][j]));if(p.size()>=3)out->push_back(p);}
 	}
