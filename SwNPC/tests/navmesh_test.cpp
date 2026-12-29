@@ -575,6 +575,27 @@ int main()
 			"direct BSP: ramp path crosses the shared button/ramp intersection without a separate link");
 	}
 
+
+	{ // a separate lower floor below a func_button's brush volume is not boolean-merged away
+		Map m;
+		m.Floor(-512, -256, 512, 256, -32);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point lowerFloor = { 0, 0, -32 };
+		Check(built && mesh.VisitPolygonAtPoint(lowerFloor, info, 0) &&
+			fabsf(info.surfacePosition.z + 32.0f) < 0.1f,
+			"direct BSP: lower storey below the func_button base remains a separate walkable layer");
+	}
+
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
 		platform.brushEntityClass = "func_plat";

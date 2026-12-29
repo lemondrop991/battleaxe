@@ -2059,15 +2059,48 @@ namespace
 			overlap.swap(remaining);
 	}
 
-	bool ClipDirectFootprintToUpperSurface(const std::vector<DirectFootprintPoint> &overlap,
+
+	void SplitDirectFootprintAtHeight(const std::vector<DirectFootprintPoint> &source,
+		const DirectPolygon &plane, float height,
+		std::vector<DirectFootprintPoint> &above,
+		std::vector<DirectFootprintPoint> &below)
+	{
+		const float inverseY = 1.0f / plane.normal[1];
+		const float lineA = -plane.normal[0] * inverseY;
+		const float lineB = -plane.normal[2] * inverseY;
+		const float lineC = plane.planeD * inverseY - height;
+		SplitDirectFootprintByHalfPlane(source, lineA, lineB, lineC, above, below);
+	}
+
+	void ClipDirectOverlapToButtonVolume(const std::vector<DirectFootprintPoint> &overlap,
 		const DirectPolygon &source, const DirectPolygon &other, bool sourceIsButton,
-		std::vector<DirectFootprintPoint> &kept)
+		float buttonBottom, std::vector<std::vector<DirectFootprintPoint> > &kept)
 	{
 		kept.clear();
 		if (overlap.size() < 3 ||
 			fabsf(source.normal[1]) <= 0.000001f ||
 			fabsf(other.normal[1]) <= 0.000001f)
-			return false;
+			return;
+
+		// The lower cut boundary is the actual bottom of this func_button brush.
+		// Keep geometry below it as a separate floor layer; only surfaces that
+		// enter the brush volume participate in the upper-surface union.
+		std::vector<DirectFootprintPoint> active, belowBottom;
+		if (buttonBottom <= -FLT_MAX * 0.5f)
+		{
+			active = overlap;
+		}
+		else
+		{
+			const DirectPolygon &bottomTestPlane = sourceIsButton ? other : source;
+			SplitDirectFootprintAtHeight(overlap, bottomTestPlane, buttonBottom,
+				active, belowBottom);
+			if (belowBottom.size() >= 3)
+				kept.push_back(belowBottom);
+		}
+
+		if (active.size() < 3)
+			return;
 
 		const float sourceInvY = 1.0f / source.normal[1];
 		const float otherInvY = 1.0f / other.normal[1];
@@ -2076,39 +2109,40 @@ namespace
 		const float lineC = source.planeD * sourceInvY - other.planeD * otherInvY;
 
 		float minimum = FLT_MAX, maximum = -FLT_MAX;
-		for (size_t i = 0; i < overlap.size(); i++)
+		for (size_t i = 0; i < active.size(); i++)
 		{
-			const float difference = lineA * overlap[i].x + lineB * overlap[i].z + lineC;
+			const float difference = lineA * active[i].x + lineB * active[i].z + lineC;
 			if (difference < minimum) minimum = difference;
 			if (difference > maximum) maximum = difference;
 		}
 
-		// Button owns exact ties. This avoids duplicate coplanar polygons and
-		// gives a deterministic result for a button flush with the floor bed.
+		// Button owns exact ties. The worldspawn surface is retained only where
+		// it is strictly higher, which avoids duplicate coplanar polygons.
 		if (sourceIsButton)
 		{
 			if (maximum < -0.001f)
-				return false;
+				return;
 			if (minimum >= -0.001f)
 			{
-				kept = overlap;
-				return true;
+				kept.push_back(active);
+				return;
 			}
 		}
 		else
 		{
 			if (maximum <= 0.001f)
-				return false;
+				return;
 			if (minimum > 0.001f)
 			{
-				kept = overlap;
-				return true;
+				kept.push_back(active);
+				return;
 			}
 		}
 
-		std::vector<DirectFootprintPoint> discarded;
-		SplitDirectFootprintByHalfPlane(overlap, lineA, lineB, lineC, kept, discarded);
-		return kept.size() >= 3;
+		std::vector<DirectFootprintPoint> upper, lower;
+		SplitDirectFootprintByHalfPlane(active, lineA, lineB, lineC, upper, lower);
+		if (upper.size() >= 3)
+			kept.push_back(upper);
 	}
 
 	void GetDirectFootprintBounds(const std::vector<DirectFootprintPoint> &footprint,
@@ -2182,21 +2216,28 @@ namespace
 	// all exposed polygon remainder is preserved. Both sides use the same
 	// analytic intersection, so their resulting cut edges coincide.
 	bool MergeButtonAndWorldspawnSurfaces(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices, const std::unordered_set<int> &buttonOwners,
+		std::vector<float> &vertices, const Geometry &geometry,
 		std::unordered_map<DirectVertexKey, int, DirectVertexHash> &vertexLookup,
 		float vertexTolerance)
 	{
-		if (buttonOwners.empty() || polygons.empty())
+		if (geometry.buttonOwners.empty() || polygons.empty())
 			return true;
 
 		const std::vector<DirectPolygon> original = polygons;
+		std::unordered_map<int, float> buttonBottoms;
+		for (size_t obstacle = 0; obstacle < geometry.directObstacles.size(); obstacle++)
+		{
+			const DirectObstacle &bounds = geometry.directObstacles[obstacle];
+			if (buttonOwners.find(bounds.ownerId) != buttonOwners.end())
+				buttonBottoms[bounds.ownerId] = bounds.minZ - 0.5f;
+		}
 		std::vector<std::vector<DirectFootprintPoint> > footprints(original.size());
 		std::vector<float> minX(original.size()), minZ(original.size());
 		std::vector<float> maxX(original.size()), maxZ(original.size());
 		std::vector<int> buttonPolygons, worldPolygons;
 		for (size_t poly = 0; poly < original.size(); poly++)
 		{
-			const bool isButton = buttonOwners.find(original[poly].ownerId) != buttonOwners.end();
+			const bool isButton = geometry.buttonOwners.find(original[poly].ownerId) != geometry.buttonOwners.end();
 			if (isButton)
 				buttonPolygons.push_back(static_cast<int>(poly));
 			else if (original[poly].ownerId == 0)
@@ -2219,7 +2260,7 @@ namespace
 		{
 			const DirectPolygon &source = original[sourceIndex];
 			const bool sourceIsButton =
-				buttonOwners.find(source.ownerId) != buttonOwners.end();
+				geometry.buttonOwners.find(source.ownerId) != geometry.buttonOwners.end();
 			const bool sourceIsWorld = source.ownerId == 0;
 			if ((!sourceIsButton && !sourceIsWorld) || footprints[sourceIndex].size() < 3)
 			{
@@ -2258,14 +2299,22 @@ namespace
 					}
 
 					const float overlapArea = fabsf(DirectFootprintSignedArea(overlap));
-					const bool hasKept = ClipDirectFootprintToUpperSurface(overlap,
-						source, other, sourceIsButton, kept);
-					const float keptArea = hasKept ?
-						fabsf(DirectFootprintSignedArea(kept)) : 0.0f;
-					if (hasKept && keptArea >= overlapArea - 0.001f)
+					float buttonBottom = -FLT_MAX;
+					const int buttonOwner = sourceIsButton ? source.ownerId : other.ownerId;
+					std::unordered_map<int, float>::const_iterator bottomIt =
+						buttonBottoms.find(buttonOwner);
+					if (bottomIt != buttonBottoms.end())
+						buttonBottom = bottomIt->second;
+					std::vector<std::vector<DirectFootprintPoint> > keptPieces;
+					ClipDirectOverlapToButtonVolume(overlap, source, other,
+						sourceIsButton, buttonBottom, keptPieces);
+					float keptArea = 0.0f;
+					for (size_t keptPiece = 0; keptPiece < keptPieces.size(); keptPiece++)
+						keptArea += fabsf(DirectFootprintSignedArea(keptPieces[keptPiece]));
+					if (keptArea >= overlapArea - 0.001f)
 					{
-						// This source is already the upper surface over the complete
-						// overlap; do not introduce an unnecessary polygon seam.
+						// This source is unchanged over the overlap, including a
+						// lower floor that remains below the button's actual base.
 						nextFragments.push_back(fragments[fragmentIndex]);
 						continue;
 					}
@@ -2273,8 +2322,8 @@ namespace
 					changed = true;
 					for (size_t outsideIndex = 0; outsideIndex < outside.size(); outsideIndex++)
 						nextFragments.push_back(outside[outsideIndex]);
-					if (hasKept)
-						nextFragments.push_back(kept);
+					for (size_t keptPiece = 0; keptPiece < keptPieces.size(); keptPiece++)
+						nextFragments.push_back(keptPieces[keptPiece]);
 					if (nextFragments.size() > 8192)
 						return false;
 				}
@@ -3092,7 +3141,7 @@ namespace
 		if (polygons.empty())
 			return Fail(error, errorSize, "direct generator: no valid merged floor polygons");
 
-		if (!MergeButtonAndWorldspawnSurfaces(polygons, vertices, geometry.buttonOwners,
+		if (!MergeButtonAndWorldspawnSurfaces(polygons, vertices, geometry,
 			vertexLookup, settings.bspVertexTolerance))
 			return Fail(error, errorSize, "direct generator: func_button/worldspawn surface union exceeded polygon limits or produced invalid geometry");
 
@@ -3390,7 +3439,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 42;
+		const unsigned int version = 43;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3423,7 +3472,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 42 &&
+			magic == 0x4D4E5753 && version == 43 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
