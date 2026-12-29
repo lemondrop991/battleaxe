@@ -315,6 +315,7 @@ namespace
 			return;
 
 		std::vector<ObstaclePoint> hull;
+		hull.reserve(unique.size() * 2);
 		for (size_t i = 0; i < unique.size(); i++)
 		{
 			while (hull.size() >= 2 &&
@@ -322,11 +323,11 @@ namespace
 				hull.pop_back();
 			hull.push_back(unique[i]);
 		}
-		const size_t lowerSize = hull.size();
+		const size_t lowerSize = hull.size() + 1;
 		for (size_t i = unique.size() - 1; i > 0; i--)
 		{
 			const ObstaclePoint &point = unique[i - 1];
-			while (hull.size() > lowerSize &&
+			while (hull.size() >= lowerSize &&
 				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], point) <= 0.001f)
 				hull.pop_back();
 			hull.push_back(point);
@@ -342,7 +343,7 @@ namespace
 		for (size_t i = 0; i < hull.size(); i++)
 		{
 			obstacle.footprint.push_back(hull[i].x);
-			obstacle.footprint.push_back(hull[i].y);
+			obstacle.footprint.push_back(-hull[i].y);
 		}
 		out.directObstacles.push_back(obstacle);
 	}
@@ -1941,7 +1942,25 @@ namespace
 						&polygon[0], &polygon[corner * 3], &polygon[(corner + 1) * 3]
 					};
 					DirectTriangle output;
-					output.area = normalLength * 0.5f;
+					const float edgeA[3] = {
+						points[1][0] - points[0][0],
+						points[1][1] - points[0][1],
+						points[1][2] - points[0][2]
+					};
+					const float edgeB[3] = {
+						points[2][0] - points[0][0],
+						points[2][1] - points[0][1],
+						points[2][2] - points[0][2]
+					};
+					const float fragmentCross[3] = {
+						edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1],
+						edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2],
+						edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0]
+					};
+					output.area = 0.5f * sqrtf(fragmentCross[0] * fragmentCross[0] +
+						fragmentCross[1] * fragmentCross[1] + fragmentCross[2] * fragmentCross[2]);
+					if (output.area <= 0.0005f)
+						continue;
 					for (int vertex = 0; vertex < 3; vertex++)
 					{
 						const float *point = points[vertex];
