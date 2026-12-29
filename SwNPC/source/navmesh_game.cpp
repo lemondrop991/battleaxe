@@ -48,6 +48,7 @@ NAVMESH_CVAR("npc_navmesh_gap_fill_max_distance", "56", s_gapFillMaxDistance);
 NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCells);
 
 // Direct BSP generator tuning. Distances are GoldSrc world units.
+NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
@@ -117,7 +118,9 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.maxGridCells = ClampNavMeshInt(CVAR_GET_FLOAT(s_maxGridCellsName), 10000, 10000000);
 	settings.filterLedgeEdges = CVAR_GET_FLOAT(s_filterLedgeEdgesName) >= 0.5f ? 1 : 0;
 	settings.edgeSupportOverhang = ClampNavMeshFloat(CVAR_GET_FLOAT(s_edgeSupportOverhangName), 0.0f, 48.0f);
-	settings.maxSlope = ClampNavMeshFloat(CVAR_GET_FLOAT(s_maxSlopeName), 1.0f, 89.0f);
+	settings.maxSlope = settings.generatorMode == 2 ?
+		ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspMaxSlopeName), 1.0f, 89.0f) :
+		ClampNavMeshFloat(CVAR_GET_FLOAT(s_maxSlopeName), 1.0f, 89.0f);
 	settings.regionMinArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMinAreaName), 0, 100000);
 	settings.regionMergeArea = ClampNavMeshInt(CVAR_GET_FLOAT(s_regionMergeAreaName), 0, 200000);
 	if (settings.regionMergeArea < settings.regionMinArea)
@@ -155,6 +158,7 @@ static void PrintNavMeshSettings(void)
 	if (s.generatorMode == 2)
 	{
 		ALERT(at_console, "[NavMesh] direct BSP: trigger-only breakable footprints are clipped from floor faces; paths wrap around their expanded solid area. GoldSrc hull traces validate.\n");
+		ALERT(at_console, "[NavMesh] bsp_max_slope %.1f degrees\n", s.maxSlope);
 		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
 		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
@@ -241,6 +245,7 @@ static void ApplyHighNavMeshPreset(void)
 
 static void ApplyBspPrecisePreset(void)
 {
+	SetNavMeshPresetValue(s_bspMaxSlopeName, 46.0f);
 	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.03125f);
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
 	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
@@ -255,15 +260,13 @@ void NavMeshReset(void)
 		CVAR_REGISTER(&s_cvar);
 	if (CVAR_GET_POINTER(s_debugName) == null)
 		CVAR_REGISTER(&s_debugCvar);
-	if (CVAR_GET_POINTER(s_standClearanceName) == null)
-		CVAR_REGISTER(&s_standClearanceCvar);
-	if (CVAR_GET_POINTER(s_crouchClearanceName) == null)
-		CVAR_REGISTER(&s_crouchClearanceCvar);
+	// Recast-only stand/crouch clearance cvars are archived and not registered.
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
 
 	// Recast cvars remain in source for later reactivation, but are intentionally
 	// not registered in the console while NavMesh 2 is the active generator.
+	if (CVAR_GET_POINTER(s_bspMaxSlopeName) == null) CVAR_REGISTER(&s_bspMaxSlopeCvar);
 	if (CVAR_GET_POINTER(s_bspVertexToleranceName) == null) CVAR_REGISTER(&s_bspVertexToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspEdgeToleranceName) == null) CVAR_REGISTER(&s_bspEdgeToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);

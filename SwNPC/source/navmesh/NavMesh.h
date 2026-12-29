@@ -28,8 +28,8 @@ namespace swnav
 		bool crouch;
 	};
 
-	// Recast generation controls. Distances are GoldSrc world units unless
-	// the field name explicitly says "Area" or "Cells".
+	// Legacy Recast generation controls. Kept in the API but not registered
+	// in the game console while NavMesh 2 is the active generator.
 	struct BuildSettings
 	{
 		int generatorMode; // 1=Recast heightfield, 2=direct BSP floor geometry.
