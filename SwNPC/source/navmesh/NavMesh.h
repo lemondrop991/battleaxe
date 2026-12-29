@@ -131,20 +131,26 @@ namespace swnav
 		int Validate(PointTest test);
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
+		typedef void (*PolygonVisitor)(const Point *vertices, int count);
+		typedef void (*ConnectionVisitor)(const Point &from, const Point &to, bool step);
 		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
 		typedef void (*CrouchPolygonVisitor)(const Point *vertices, int count);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
+		void VisitPolygonsNear(const Point &centre, float radius, int maxPolygons,
+			int excludedPolygonIndex, int areaFilter, PolygonVisitor visit) const;
 		bool IsCrouchAt(const Point &position) const;
 		void VisitCrouchPolygonsNear(const Point &centre, float radius,
 			int maxPolygons, CrouchPolygonVisitor visit) const;
 		int CrouchRegionCount(void) const { return static_cast<int>(m_crouchPolygons.size()); }
-		// Select the highest active polygon directly beneath a world trace point
-		// (5 units above, at most 120 units below), like ZBot's GetNavArea.
+		// Original edge visitors remain for existing callers and tests.
 		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
-		// Fallback matching ZBot's GetNearestNavArea: nearest visible polygon from
-		// a ground position, with visibility supplied by the game engine.
 		bool VisitNearestPolygon(const Point &groundPosition, PolygonVisibilityTest visible,
 			PolygonDebugInfo &info, EdgeVisitor visit) const;
+		// Detailed variants draw the complete selected outline and linked portals.
+		bool VisitPolygonAtPointDetailed(const Point &position, PolygonDebugInfo &info,
+			PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const;
+		bool VisitNearestPolygonDetailed(const Point &groundPosition, PolygonVisibilityTest visible,
+			PolygonDebugInfo &info, PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const;
 
 	private:
 		NavMesh(const NavMesh &);

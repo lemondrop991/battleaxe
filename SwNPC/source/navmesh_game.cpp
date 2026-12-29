@@ -11,10 +11,12 @@ static char s_debugName[] = "npc_navmesh_debug";
 static char s_debugValue[] = "0";
 static cvar_t s_debugCvar = { s_debugName, s_debugValue, FCVAR_ARCHIVE };
 
-// Scales the amount of nearby navmesh geometry drawn by npc_navmesh_debug.
-static char s_debugDensityName[] = "npc_navmesh_debug_density";
-static char s_debugDensityValue[] = "1";
-static cvar_t s_debugDensityCvar = { s_debugDensityName, s_debugDensityValue, FCVAR_ARCHIVE };
+static char s_debugRadiusName[] = "npc_navmesh_debug_radius";
+static char s_debugRadiusValue[] = "1024";
+static cvar_t s_debugRadiusCvar = { s_debugRadiusName, s_debugRadiusValue, FCVAR_ARCHIVE };
+static char s_debugMaxBeamsName[] = "npc_navmesh_debug_max_beams";
+static char s_debugMaxBeamsValue[] = "128";
+static cvar_t s_debugMaxBeamsCvar = { s_debugMaxBeamsName, s_debugMaxBeamsValue, FCVAR_ARCHIVE };
 
 // Extra horizontal clearance from vertical walls, in GoldSrc units.
 // Decimal values are supported; open ledge edges are not eroded.
@@ -89,9 +91,6 @@ static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
-static const int NAVMESH_DEBUG_MAX_EDGES = 8;
-static const int NAVMESH_DEBUG_MAX_CROUCH_POLYGONS = 2;
-static const int NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE = 16;
 static int s_debugBeamsRemaining = 0;
 
 static bool ConsumeNavMeshDebugBeam(void)
@@ -179,9 +178,10 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d, debug_density %d/3\n",
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d, radius %.0f, max_beams %d\n",
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0,
-		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugDensityName), 1, 3));
+		ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f),
+		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 512));
 	if (s.generatorMode == 2)
 	{
 		ALERT(at_console, "[NavMesh] direct BSP: solid brush entities add walkable faces and clip floors through their occupied volumes; trigger-only breakables remain obstacles; damageable breakables are ignored. No hull filtering.\n");
@@ -304,8 +304,10 @@ void NavMeshReset(void)
 		CVAR_REGISTER(&s_cvar);
 	if (CVAR_GET_POINTER(s_debugName) == null)
 		CVAR_REGISTER(&s_debugCvar);
-	if (CVAR_GET_POINTER(s_debugDensityName) == null)
-		CVAR_REGISTER(&s_debugDensityCvar);
+	if (CVAR_GET_POINTER(s_debugRadiusName) == null)
+		CVAR_REGISTER(&s_debugRadiusCvar);
+	if (CVAR_GET_POINTER(s_debugMaxBeamsName) == null)
+		CVAR_REGISTER(&s_debugMaxBeamsCvar);
 	// Recast-only stand/crouch clearance cvars are archived and not registered.
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
@@ -499,12 +501,57 @@ static void ForceNavMeshGeneration(void)
 	BuildForCurrentMap(true);
 }
 
-static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
+static void DrawPolygonOutline(const swnav::Point *vertices, int count,
+	const Color &color, int width, float heightOffset)
 {
-	if (!ConsumeNavMeshDebugBeam())
-		return;
-	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 2.0f), Vector(b.x, b.y, b.z + 2.0f),
-		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (!vertices || count < 3 || count > s_debugBeamsRemaining) return;
+	s_debugBeamsRemaining -= count;
+	for (int edge = 0; edge < count; edge++)
+	{
+		const swnav::Point &a = vertices[edge], &b = vertices[(edge + 1) % count];
+		DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + heightOffset),
+			Vector(b.x, b.y, b.z + heightOffset), color, width, 0, 0,
+			NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	}
+}
+static void DrawCrouchOverlayPolygon(const swnav::Point *vertices, int count)
+{
+	DrawPolygonOutline(vertices, count, Color(255, 128, 0, 230), 6, 1.0f);
+}
+static void DrawNearbyCrouchPolygon(const swnav::Point *vertices, int count)
+{
+	DrawPolygonOutline(vertices, count, Color(255, 145, 0, 220), 5, 1.5f);
+}
+static void DrawNearbyNavMeshPolygon(const swnav::Point *vertices, int count)
+{
+	DrawPolygonOutline(vertices, count, Color(0, 150, 255, 210), 4, 2.0f);
+}
+static void DrawSelectedNavMeshPolygon(const swnav::Point *vertices, int count)
+{
+	DrawPolygonOutline(vertices, count, Color(0, 255, 0, 255), 9, 4.0f);
+}
+static void DrawNavMeshConnection(const swnav::Point &from, const swnav::Point &to, bool step)
+{
+	if (!ConsumeNavMeshDebugBeam()) return;
+	const Color color = step ? Color(255, 65, 190, 255) : Color(255, 220, 0, 255);
+	DrawLine(g_hostEntity, Vector(from.x, from.y, from.z + 3.0f),
+		Vector(to.x, to.y, to.z + 3.0f), color, 8, 0, 0,
+		NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+}
+static void DrawAimCross(const Vector &point)
+{
+	const Color color(255, 255, 255, 245);
+	const float size = 8.0f;
+	const Vector centre(point.x, point.y, point.z + 2.0f);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(size, 0.0f, 0.0f),
+			centre + Vector(size, 0.0f, 0.0f), color, 9, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(0.0f, size, 0.0f),
+			centre + Vector(0.0f, size, 0.0f), color, 9, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	if (ConsumeNavMeshDebugBeam())
+		DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
+			centre + Vector(0.0f, 0.0f, size), color, 9, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
 static void DrawCrouchOverlayPolygon(const swnav::Point *vertices, int count)
@@ -608,14 +655,7 @@ static bool NavMeshDebugLineOfSight(const swnav::Point &from, const swnav::Point
 	return result.flFraction == 1.0f;
 }
 
-static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
-{
-	(void)crouch;
-	if (!ConsumeNavMeshDebugBeam())
-		return;
-	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 3.0f), Vector(b.x, b.y, b.z + 3.0f),
-		Color(0, 255, 0, 255), 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
-}
+
 
 static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
 {
@@ -695,12 +735,10 @@ void NavMeshFrame(void)
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
-		const int debugDensity = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugDensityName), 1, 3);
-		s_debugBeamsRemaining = NAVMESH_DEBUG_MAX_BEAMS_PER_UPDATE * debugDensity;
+		const float debugRadius = ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f);
+		const int maxBeams = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 512);
+		s_debugBeamsRemaining = maxBeams;
 
-		// Match ZBot bot_nav_edit: trace to the world hit, then find the nav
-		// polygon immediately beneath it. If none overlaps that point, find the
-		// nearest polygon visible from the ground below the cursor.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
 		const Vector aimEnd = eye + gpGlobals->v_forward * 1000.0f;
@@ -709,35 +747,38 @@ void NavMeshFrame(void)
 		const bool traceHit = tr.flFraction < 1.0f && !tr.fStartSolid && !tr.fAllSolid;
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
+		DrawAimCross(aimPoint);
+
+		// Crouch regions get first claim on their reserved budget. Selection,
+		// connections and then nearby walkable areas use the remaining beams.
+		const int initialBudget = s_debugBeamsRemaining;
+		const int selectedReserve = maxBeams / 3 > 8 ? maxBeams / 3 : 8;
+		const int crouchBudget = initialBudget > selectedReserve ? initialBudget - selectedReserve : 0;
+		s_debugBeamsRemaining = crouchBudget;
+		g_navMesh.VisitCrouchPolygonsNear(hitPoint, debugRadius,
+			g_navMesh.CrouchRegionCount(), DrawCrouchOverlayPolygon);
+		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, 1000000,
+			-1, 1, DrawNearbyCrouchPolygon);
+		const int crouchUsed = crouchBudget - s_debugBeamsRemaining;
+		s_debugBeamsRemaining = initialBudget - crouchUsed;
 
 		swnav::PolygonDebugInfo polygonInfo;
-		bool onNavMesh = traceHit && g_navMesh.VisitPolygonAtPoint(
-			hitPoint, polygonInfo, DrawSelectedPolygonEdge);
-
+		bool onNavMesh = traceHit && g_navMesh.VisitPolygonAtPointDetailed(
+			hitPoint, polygonInfo, DrawSelectedNavMeshPolygon, DrawNavMeshConnection);
 		if (traceHit && !onNavMesh)
 		{
 			Vector groundPosition;
 			if (GetNavMeshDebugGroundPosition(aimPoint, groundPosition))
 			{
-				const swnav::Point groundPoint = {
-					groundPosition.x, groundPosition.y, groundPosition.z
-				};
-				onNavMesh = g_navMesh.VisitNearestPolygon(groundPoint,
-					NavMeshDebugLineOfSight, polygonInfo, DrawSelectedPolygonEdge);
+				const swnav::Point groundPoint = { groundPosition.x, groundPosition.y, groundPosition.z };
+				onNavMesh = g_navMesh.VisitNearestPolygonDetailed(groundPoint,
+					NavMeshDebugLineOfSight, polygonInfo,
+					DrawSelectedNavMeshPolygon, DrawNavMeshConnection);
 			}
 		}
-
-		const Vector cursorPoint = onNavMesh ?
-			Vector(polygonInfo.surfacePosition.x, polygonInfo.surfacePosition.y,
-				polygonInfo.surfacePosition.z) : aimPoint;
-		const swnav::Point edgeCentre = {
-			cursorPoint.x, cursorPoint.y, cursorPoint.z
-		};
-		DrawAimCross(cursorPoint, onNavMesh);
-		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f,
-			NAVMESH_DEBUG_MAX_CROUCH_POLYGONS * debugDensity, DrawCrouchOverlayPolygon);
-		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f,
-			NAVMESH_DEBUG_MAX_EDGES * debugDensity, DrawEdge);
+		const swnav::Point debugCentre = onNavMesh ? polygonInfo.surfacePosition : hitPoint;
+		g_navMesh.VisitPolygonsNear(debugCentre, debugRadius, 1000000,
+			onNavMesh ? polygonInfo.polygonIndex : -1, 0, DrawNearbyNavMeshPolygon);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }

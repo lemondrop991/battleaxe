@@ -4905,52 +4905,83 @@ namespace swnav
 	void NavMesh::VisitCrouchPolygonsNear(const Point &centre, float radius,
 		int maxPolygons, CrouchPolygonVisitor visit) const
 	{
-		if (!visit || radius < 0.0f || maxPolygons <= 0 || m_crouchCellRefs.empty())
+		if (!visit || radius < 0.0f || maxPolygons <= 0 ||
+			m_crouchCellRefs.empty() || m_crouchPolygons.empty())
 			return;
-
 		const int minX = static_cast<int>(floorf((centre.x - radius) / CROUCH_CELL_SIZE));
 		const int maxX = static_cast<int>(floorf((centre.x + radius) / CROUCH_CELL_SIZE));
 		const int minZ = static_cast<int>(floorf((-centre.y - radius) / CROUCH_CELL_SIZE));
 		const int maxZ = static_cast<int>(floorf((-centre.y + radius) / CROUCH_CELL_SIZE));
 		const float radiusSquared = radius * radius;
-		int drawn = 0;
-		std::vector<int> visitedPolygons;
-		visitedPolygons.reserve(maxPolygons);
-
-		for (int x = minX; x <= maxX && drawn < maxPolygons; x++)
+		struct NearbyCrouchPolygon { int polygonIndex; float distanceSquared; };
+		std::vector<unsigned char> visited(m_crouchPolygons.size(), 0);
+		std::vector<NearbyCrouchPolygon> nearby;
+		nearby.reserve(64);
+		for (int x = minX; x <= maxX; x++)
 		{
-			for (int z = minZ; z <= maxZ && drawn < maxPolygons; z++)
+			for (int z = minZ; z <= maxZ; z++)
 			{
 				const unsigned long long key = CrouchCellKey(x, z);
 				std::vector<CrouchCellRef>::const_iterator it = std::lower_bound(
 					m_crouchCellRefs.begin(), m_crouchCellRefs.end(), key,
-					[](const CrouchCellRef &ref, unsigned long long value)
-					{
-						return ref.key < value;
-					});
-				for (; it != m_crouchCellRefs.end() && it->key == key && drawn < maxPolygons; ++it)
+					[](const CrouchCellRef &ref, unsigned long long value) { return ref.key < value; });
+				for (; it != m_crouchCellRefs.end() && it->key == key; ++it)
 				{
-					if (it->polygonIndex < 0 ||
-						static_cast<size_t>(it->polygonIndex) >= m_crouchPolygons.size() ||
-						std::find(visitedPolygons.begin(), visitedPolygons.end(), it->polygonIndex) != visitedPolygons.end())
+					const int index = it->polygonIndex;
+					if (index < 0 || static_cast<size_t>(index) >= m_crouchPolygons.size() || visited[index])
 						continue;
-					const std::vector<Point> &polygon = m_crouchPolygons[it->polygonIndex];
+					visited[index] = 1;
+					const std::vector<Point> &polygon = m_crouchPolygons[index];
+					const int count = static_cast<int>(polygon.size());
+					if (count < 3) continue;
 					float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-					for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+					for (int i = 0; i < count; i++)
 					{
-						cx += polygon[vertex].x * 0.25f;
-						cy += polygon[vertex].y * 0.25f;
-						cz += polygon[vertex].z * 0.25f;
+						cx += polygon[i].x; cy += polygon[i].y; cz += polygon[i].z;
 					}
-					const float dx = cx - centre.x;
-					const float dy = cy - centre.y;
-					if (fabsf(cz - centre.z) > 72.0f || dx * dx + dy * dy > radiusSquared)
-						continue;
-					visit(&polygon[0], static_cast<int>(polygon.size()));
-					visitedPolygons.push_back(it->polygonIndex);
-					drawn++;
+					cx /= static_cast<float>(count);
+					cy /= static_cast<float>(count);
+					cz /= static_cast<float>(count);
+					if (fabsf(cz - centre.z) > 128.0f) continue;
+
+					bool inside = false;
+					float distanceSquared = FLT_MAX;
+					for (int i = 0, j = count - 1; i < count; j = i++)
+					{
+						const Point &a = polygon[j], &b = polygon[i];
+						if (((a.y > centre.y) != (b.y > centre.y)) &&
+							centre.x < (b.x - a.x) * (centre.y - a.y) /
+								((b.y - a.y) + 0.000001f) + a.x)
+							inside = !inside;
+						const float dx = b.x - a.x, dy = b.y - a.y;
+						const float len2 = dx * dx + dy * dy;
+						float t = len2 > 0.000001f ?
+							((centre.x - a.x) * dx + (centre.y - a.y) * dy) / len2 : 0.0f;
+						t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+						const float ox = a.x + dx * t - centre.x;
+						const float oy = a.y + dy * t - centre.y;
+						const float edgeD2 = ox * ox + oy * oy;
+						if (edgeD2 < distanceSquared) distanceSquared = edgeD2;
+					}
+					if (inside) distanceSquared = 0.0f;
+					if (distanceSquared <= radiusSquared)
+					{
+						NearbyCrouchPolygon candidate = { index, distanceSquared };
+						nearby.push_back(candidate);
+					}
 				}
 			}
+		}
+		std::sort(nearby.begin(), nearby.end(),
+			[](const NearbyCrouchPolygon &a, const NearbyCrouchPolygon &b) {
+				return a.distanceSquared < b.distanceSquared;
+			});
+		const size_t limit = nearby.size() < static_cast<size_t>(maxPolygons) ?
+			nearby.size() : static_cast<size_t>(maxPolygons);
+		for (size_t i = 0; i < limit; i++)
+		{
+			const std::vector<Point> &polygon = m_crouchPolygons[nearby[i].polygonIndex];
+			visit(&polygon[0], static_cast<int>(polygon.size()));
 		}
 	}
 
@@ -5172,47 +5203,158 @@ namespace swnav
 	}
 
 	// Populate the information and perimeter for a selected active ground polygon.
+	static float DebugHorizontalDistanceSquared(const float *a, const float *b)
+	{
+		const float dx = a[0] - b[0], dz = a[2] - b[2];
+		return dx * dx + dz * dz;
+	}
+	static void DebugPolygonCentre(const dtMeshTile *tile, const dtPoly *poly, float centre[3])
+	{
+		centre[0] = centre[1] = centre[2] = 0.0f;
+		for (int i = 0; i < poly->vertCount; i++)
+		{
+			const float *v = &tile->verts[poly->verts[i] * 3];
+			centre[0] += v[0]; centre[1] += v[1]; centre[2] += v[2];
+		}
+		const float inv = 1.0f / static_cast<float>(poly->vertCount);
+		centre[0] *= inv; centre[1] *= inv; centre[2] *= inv;
+	}
+	static void DebugClosestPointOnEdgeXZ(const float *point, const float *a,
+		const float *b, float closest[3])
+	{
+		const float dx = b[0] - a[0], dz = b[2] - a[2];
+		const float len2 = dx * dx + dz * dz;
+		float t = len2 > 0.000001f ? ((point[0] - a[0]) * dx + (point[2] - a[2]) * dz) / len2 : 0.0f;
+		t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+		closest[0] = a[0] + (b[0] - a[0]) * t;
+		closest[1] = a[1] + (b[1] - a[1]) * t;
+		closest[2] = a[2] + (b[2] - a[2]) * t;
+	}
+	static bool BuildConnectionDebugEndpoints(const dtNavMesh *mesh,
+		const dtMeshTile *sourceTile, const dtPoly *sourcePoly, const dtLink &link,
+		Point &from, Point &to, bool &step)
+	{
+		const dtMeshTile *targetTile = 0;
+		const dtPoly *targetPoly = 0;
+		if (!link.ref || dtStatusFailed(mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
+			!targetTile || !targetPoly || targetPoly->flags == 0 ||
+			targetPoly->getType() != DT_POLYTYPE_GROUND || targetPoly->vertCount < 3)
+			return false;
+
+		float sourceCentre[3], targetCentre[3];
+		DebugPolygonCentre(sourceTile, sourcePoly, sourceCentre);
+		DebugPolygonCentre(targetTile, targetPoly, targetCentre);
+		float sourceMid[3], targetMid[3];
+		bool matchedPortal = link.edge < sourcePoly->vertCount;
+		if (matchedPortal)
+		{
+			const float *a = &sourceTile->verts[sourcePoly->verts[link.edge] * 3];
+			const float *b = &sourceTile->verts[sourcePoly->verts[(link.edge + 1) % sourcePoly->vertCount] * 3];
+			float tMin = 0.0f, tMax = 1.0f;
+			if (link.side != 0xff)
+			{
+				tMin = static_cast<float>(link.bmin) / 255.0f;
+				tMax = static_cast<float>(link.bmax) / 255.0f;
+				if (tMax - tMin < 0.001f) { tMin = 0.0f; tMax = 1.0f; }
+			}
+			float portalA[3], portalB[3];
+			for (int k = 0; k < 3; k++)
+			{
+				portalA[k] = a[k] + (b[k] - a[k]) * tMin;
+				portalB[k] = a[k] + (b[k] - a[k]) * tMax;
+			}
+			float bestCost = FLT_MAX, bestA[3] = {0,0,0}, bestB[3] = {0,0,0};
+			for (int edge = 0; edge < targetPoly->vertCount; edge++)
+			{
+				const float *ta = &targetTile->verts[targetPoly->verts[edge] * 3];
+				const float *tb = &targetTile->verts[targetPoly->verts[(edge + 1) % targetPoly->vertCount] * 3];
+				float pa[3], pb[3];
+				DebugClosestPointOnEdgeXZ(portalA, ta, tb, pa);
+				DebugClosestPointOnEdgeXZ(portalB, ta, tb, pb);
+				const float cost = DebugHorizontalDistanceSquared(portalA, pa) +
+					DebugHorizontalDistanceSquared(portalB, pb);
+				if (cost < bestCost) { bestCost = cost; memcpy(bestA, pa, sizeof(bestA)); memcpy(bestB, pb, sizeof(bestB)); }
+			}
+			if (bestCost <= 4096.0f)
+			{
+				for (int k = 0; k < 3; k++)
+				{
+					sourceMid[k] = (portalA[k] + portalB[k]) * 0.5f;
+					targetMid[k] = (bestA[k] + bestB[k]) * 0.5f;
+				}
+			}
+			else matchedPortal = false;
+		}
+		if (!matchedPortal)
+		{
+			memcpy(sourceMid, sourceCentre, sizeof(sourceMid));
+			memcpy(targetMid, targetCentre, sizeof(targetMid));
+		}
+		// Nudge each endpoint into its own polygon so a level shared portal has
+		// a visible connector rather than a zero-length line.
+		const float sdx = sourceCentre[0] - sourceMid[0], sdz = sourceCentre[2] - sourceMid[2];
+		const float sl = sqrtf(sdx * sdx + sdz * sdz);
+		if (sl > 0.001f) { sourceMid[0] += sdx * 4.0f / sl; sourceMid[2] += sdz * 4.0f / sl; }
+		const float tdx = targetCentre[0] - targetMid[0], tdz = targetCentre[2] - targetMid[2];
+		const float tl = sqrtf(tdx * tdx + tdz * tdz);
+		if (tl > 0.001f) { targetMid[0] += tdx * 4.0f / tl; targetMid[2] += tdz * 4.0f / tl; }
+		from = ToGold(sourceMid);
+		to = ToGold(targetMid);
+		step = fabsf(sourceMid[1] - targetMid[1]) >= 1.0f;
+		return true;
+	}
 	static void PopulatePolygonDebugInfo(const dtNavMesh *mesh,
 		const dtMeshTile *tile, const dtPoly *poly, int polygonIndex,
-		const float *surfacePosition, PolygonDebugInfo &info, NavMesh::EdgeVisitor visit)
+		const float *surfacePosition, PolygonDebugInfo &info,
+		NavMesh::EdgeVisitor edgeVisit, NavMesh::PolygonVisitor polygonVisit,
+		NavMesh::ConnectionVisitor connectionVisit)
 	{
 		info.polygonIndex = polygonIndex;
 		info.vertexCount = poly->vertCount;
 		info.connectedPolygons = 0;
 		info.crouch = poly->getArea() == AREA_CROUCH;
 		info.surfacePosition = ToGold(surfacePosition);
-
 		std::vector<dtPolyRef> connected;
-		for (unsigned int linkIndex = poly->firstLink;
-			linkIndex != DT_NULL_LINK &&
-			linkIndex < static_cast<unsigned int>(tile->header->maxLinkCount);
-			linkIndex = tile->links[linkIndex].next)
+		std::vector<const dtLink *> links;
+		for (unsigned int index = poly->firstLink;
+			index != DT_NULL_LINK && index < static_cast<unsigned int>(tile->header->maxLinkCount);
+			index = tile->links[index].next)
 		{
-			const dtLink &link = tile->links[linkIndex];
-			if (!link.ref)
-				continue;
-
+			const dtLink &link = tile->links[index];
+			if (!link.ref) continue;
 			const dtMeshTile *targetTile = 0;
 			const dtPoly *targetPoly = 0;
-			if (dtStatusFailed(mesh->getTileAndPolyByRef(
-				link.ref, &targetTile, &targetPoly)) ||
+			if (dtStatusFailed(mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
 				!targetTile || !targetPoly || targetPoly->flags == 0 ||
 				targetPoly->getType() != DT_POLYTYPE_GROUND)
 				continue;
-
-			if (std::find(connected.begin(), connected.end(), link.ref) == connected.end())
-				connected.push_back(link.ref);
+			if (std::find(connected.begin(), connected.end(), link.ref) != connected.end()) continue;
+			connected.push_back(link.ref);
+			links.push_back(&link);
 		}
 		info.connectedPolygons = static_cast<int>(connected.size());
-
-		if (visit)
+		if (edgeVisit)
 		{
 			for (int edge = 0; edge < poly->vertCount; edge++)
 			{
-				const int a = poly->verts[edge];
-				const int b = poly->verts[(edge + 1) % poly->vertCount];
-				visit(ToGold(&tile->verts[a * 3]),
-					ToGold(&tile->verts[b * 3]), info.crouch);
+				const int a = poly->verts[edge], b = poly->verts[(edge + 1) % poly->vertCount];
+				edgeVisit(ToGold(&tile->verts[a * 3]), ToGold(&tile->verts[b * 3]), info.crouch);
+			}
+		}
+		if (polygonVisit)
+		{
+			Point vertices[DT_VERTS_PER_POLYGON];
+			for (int i = 0; i < poly->vertCount; i++)
+				vertices[i] = ToGold(&tile->verts[poly->verts[i] * 3]);
+			polygonVisit(vertices, poly->vertCount);
+		}
+		if (connectionVisit)
+		{
+			for (size_t i = 0; i < links.size(); i++)
+			{
+				Point from, to; bool step = false;
+				if (BuildConnectionDebugEndpoints(mesh, tile, poly, *links[i], from, to, step))
+					connectionVisit(from, to, step);
 			}
 		}
 	}
@@ -5289,7 +5431,7 @@ namespace swnav
 			return false;
 
 		PopulatePolygonDebugInfo(mesh, bestTile, bestPoly, bestIndex,
-			bestSurface, info, visit);
+			bestSurface, info, visit, 0, 0);
 		return true;
 	}
 
@@ -5374,8 +5516,55 @@ namespace swnav
 			return false;
 
 		PopulatePolygonDebugInfo(mesh, bestTile, bestPoly, bestIndex,
-			bestSurface, info, visit);
+			bestSurface, info, visit, 0, 0);
 		return true;
+	}
+
+
+	
+	static bool VisitPolygonDebugByIndex(const dtNavMesh *mesh, int index,
+		PolygonDebugInfo &info, NavMesh::PolygonVisitor polygonVisit,
+		NavMesh::ConnectionVisitor connectionVisit)
+	{
+		if (!mesh || index < 0) return false;
+		int offset = 0;
+		for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); tileIndex++)
+		{
+			const dtMeshTile *tile = mesh->getTile(tileIndex);
+			if (!tile || !tile->header) continue;
+			if (index >= offset && index < offset + tile->header->polyCount)
+			{
+				const int local = index - offset;
+				if (!tile->verts || !tile->polys) return false;
+				const dtPoly *poly = &tile->polys[local];
+				if (poly->flags == 0 || poly->getType() != DT_POLYTYPE_GROUND) return false;
+				float surface[3];
+				const float gold[3] = { info.surfacePosition.x, info.surfacePosition.y, info.surfacePosition.z };
+				ToRecast(gold, surface);
+				PopulatePolygonDebugInfo(mesh, tile, poly, index, surface, info, 0,
+					polygonVisit, connectionVisit);
+				return true;
+			}
+			offset += tile->header->polyCount;
+		}
+		return false;
+	}
+
+	bool NavMesh::VisitPolygonAtPointDetailed(const Point &position, PolygonDebugInfo &info,
+		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const
+	{
+		if (!VisitPolygonAtPoint(position, info, 0)) return false;
+		return VisitPolygonDebugByIndex(static_cast<const dtNavMesh *>(m_mesh),
+			info.polygonIndex, info, polygonVisit, connectionVisit);
+	}
+
+	bool NavMesh::VisitNearestPolygonDetailed(const Point &groundPosition,
+		PolygonVisibilityTest visible, PolygonDebugInfo &info,
+		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const
+	{
+		if (!VisitNearestPolygon(groundPosition, visible, info, 0)) return false;
+		return VisitPolygonDebugByIndex(static_cast<const dtNavMesh *>(m_mesh),
+			info.polygonIndex, info, polygonVisit, connectionVisit);
 	}
 
 	int NavMesh::Validate(PointTest test)
@@ -5471,4 +5660,58 @@ namespace swnav
 			}
 		}
 	}
+	
+	void NavMesh::VisitPolygonsNear(const Point &centre, float radius, int maxPolygons,
+		int excludedPolygonIndex, int areaFilter, PolygonVisitor visit) const
+	{
+		if (!IsLoaded() || !visit || radius < 0.0f || maxPolygons <= 0) return;
+		struct NearbyPolygon { const dtMeshTile *tile; int polygonIndex; int globalIndex; float distanceSquared; };
+		const float goldCentre[3] = { centre.x, centre.y, centre.z };
+		float query[3]; ToRecast(goldCentre, query);
+		const float radiusSquared = radius * radius;
+		const dtNavMesh *mesh = static_cast<const dtNavMesh *>(m_mesh);
+		std::vector<NearbyPolygon> nearby;
+		int globalPolyOffset = 0;
+		for (int tileIndex = 0; tileIndex < mesh->getMaxTiles(); tileIndex++)
+		{
+			const dtMeshTile *tile = mesh->getTile(tileIndex);
+			if (!tile || !tile->header) continue;
+			if (!tile->verts || !tile->polys) { globalPolyOffset += tile->header->polyCount; continue; }
+			const dtPolyRef base = mesh->getPolyRefBase(tile);
+			for (int i = 0; i < tile->header->polyCount; i++)
+			{
+				const dtPoly &poly = tile->polys[i];
+				if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount < 3) continue;
+				const bool crouch = poly.getArea() == AREA_CROUCH;
+				if ((areaFilter == 0 && crouch) || (areaFilter == 1 && !crouch)) continue;
+				const int globalIndex = globalPolyOffset + i;
+				if (globalIndex == excludedPolygonIndex) continue;
+				float closest[3];
+				if (dtStatusFailed(m_query->closestPointOnPoly(
+					base | static_cast<dtPolyRef>(i), query, closest, 0)))
+					continue;
+				const float dx = closest[0] - query[0], dy = closest[1] - query[1], dz = closest[2] - query[2];
+				const float distanceSquared = dx * dx + dy * dy + dz * dz;
+				if (distanceSquared <= radiusSquared)
+				{
+					NearbyPolygon candidate = { tile, i, globalIndex, distanceSquared };
+					nearby.push_back(candidate);
+				}
+			}
+			globalPolyOffset += tile->header->polyCount;
+		}
+		std::sort(nearby.begin(), nearby.end(),
+			[](const NearbyPolygon &a, const NearbyPolygon &b) { return a.distanceSquared < b.distanceSquared; });
+		const size_t limit = nearby.size() < static_cast<size_t>(maxPolygons) ?
+			nearby.size() : static_cast<size_t>(maxPolygons);
+		for (size_t candidate = 0; candidate < limit; candidate++)
+		{
+			const dtPoly &poly = nearby[candidate].tile->polys[nearby[candidate].polygonIndex];
+			Point vertices[DT_VERTS_PER_POLYGON];
+			for (int vertex = 0; vertex < poly.vertCount; vertex++)
+				vertices[vertex] = ToGold(&nearby[candidate].tile->verts[poly.verts[vertex] * 3]);
+			visit(vertices, poly.vertCount);
+		}
+	}
+
 }
