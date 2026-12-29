@@ -3289,7 +3289,6 @@ namespace
 	}
 
 
-	struct DirectFootprintPoint { float x,z; };
 	float DirectFootprintCross(const DirectFootprintPoint&a,const DirectFootprintPoint&b,const DirectFootprintPoint&c)
 	{return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x);}
 	struct DirectCeiling { std::vector<float> footprint;float minX,maxX,minZ,maxZ,heightX,heightZ,heightOffset; };
