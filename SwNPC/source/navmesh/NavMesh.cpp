@@ -3083,8 +3083,11 @@ namespace
 					continue;
 				const bool isButtonObstacle =
 					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
-				if (isButtonObstacle && triangleOwner == 0 &&
-					normal[1] / normalLength < 0.9999f)
+				const float minimumTriangleHeight = fminf(a[1], fminf(b[1], c[1]));
+				const float maximumTriangleHeight = fmaxf(a[1], fmaxf(b[1], c[1]));
+			const bool slopedWorldspawn = triangleOwner == 0 &&
+				maximumTriangleHeight - minimumTriangleHeight > 0.01f;
+				if (isButtonObstacle && slopedWorldspawn)
 					continue; // Let the planar overlay cut sloped worldspawn faces exactly.
 				const bool liesOnObstacleTop =
 					fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
@@ -3628,7 +3631,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 51;
+		const unsigned int version = 52;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3661,7 +3664,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 51 &&
+			magic == 0x4D4E5753 && version == 52 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
