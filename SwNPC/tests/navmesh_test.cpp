@@ -350,6 +350,42 @@ int main()
 			"direct BSP: max polygon vertices tunes polygon simplification");
 	}
 
+	{ // direct BSP inset defaults to zero and pulls only the outer perimeter inward
+		Map m;
+		m.Floor(-64, -64, 64, 64, 0);
+		NavMesh originalMesh, insetMesh;
+		swnav::BuildSettings originalSettings, insetSettings;
+		originalSettings.generatorMode = insetSettings.generatorMode = 2;
+		insetSettings.bspInset = 8.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool originalBuilt = originalMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			originalSettings, error, sizeof(error));
+		const bool insetBuilt = insetMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			insetSettings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point nearOriginalEdge = { 60, 0, 0 };
+		const Point nearInsetEdge = { 55, 0, 0 };
+		Check(originalSettings.bspInset == 0.0f && originalBuilt &&
+			originalMesh.VisitPolygonAtPoint(nearOriginalEdge, info, 0) &&
+			insetBuilt && insetMesh.VisitPolygonAtPoint(nearInsetEdge, info, 0) &&
+			!insetMesh.VisitPolygonAtPoint(nearOriginalEdge, info, 0),
+			"direct BSP: inset defaults to zero and shrinks the exterior floor boundary");
+	}
+	{ // direct BSP inset does not break connected polygons across a walkable step
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(0, -256, 512, 256, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspInset = 8.0f;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: inset preserves shared walkable step portals");
+	}
 	{ // direct BSP geometry: open floor is triangulated without Recast rasterization
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);

@@ -1113,7 +1113,7 @@ namespace
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance, settings.bspVertexTolerance,
-			settings.bspEdgeTolerance, settings.bspObstaclePadding
+			settings.bspEdgeTolerance, settings.bspObstaclePadding, settings.bspInset
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
@@ -1985,6 +1985,125 @@ namespace
 		}
 	}
 
+
+	// Move only unshared polygon boundaries inward. Vertices are offset once
+	// globally, so polygons that share a vertex continue to share it and their
+	// internal portals remain connected.
+	void ApplyDirectNavMeshInset(std::vector<DirectPolygon> &polygons,
+		std::vector<float> &vertices, const std::vector<std::vector<int> > &neighbours,
+		float inset, std::vector<unsigned char> &validPolygons)
+	{
+		validPolygons.assign(polygons.size(), 1);
+		if (inset <= 0.001f || polygons.empty())
+			return;
+
+		struct InsetAccumulator
+		{
+			float normalX, normalZ, gradientX, gradientZ;
+			int samples;
+			InsetAccumulator() : normalX(0.0f), normalZ(0.0f),
+				gradientX(0.0f), gradientZ(0.0f), samples(0) {}
+		};
+
+		std::vector<InsetAccumulator> accumulated(vertices.size() / 3);
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			const DirectPolygon &polygon = polygons[poly];
+			if (polygon.verts.size() < 3 || poly >= neighbours.size() ||
+				neighbours[poly].size() != polygon.verts.size())
+				continue;
+
+			double signedArea = 0.0;
+			for (size_t edge = 0; edge < polygon.verts.size(); edge++)
+			{
+				const float *a = &vertices[polygon.verts[edge] * 3];
+				const float *b = &vertices[polygon.verts[(edge + 1) % polygon.verts.size()] * 3];
+				signedArea += static_cast<double>(a[0]) * b[2] -
+					static_cast<double>(b[0]) * a[2];
+			}
+			if (fabs(signedArea) <= 0.001)
+				continue;
+
+			const bool positiveWinding = signedArea > 0.0;
+			const float gradientX = fabsf(polygon.normal[1]) > 0.001f ?
+				-polygon.normal[0] / polygon.normal[1] : 0.0f;
+			const float gradientZ = fabsf(polygon.normal[1]) > 0.001f ?
+				-polygon.normal[2] / polygon.normal[1] : 0.0f;
+
+			for (size_t edge = 0; edge < polygon.verts.size(); edge++)
+			{
+				if (neighbours[poly][edge] >= 0)
+					continue;
+
+				const int from = polygon.verts[edge];
+				const int to = polygon.verts[(edge + 1) % polygon.verts.size()];
+				if (from < 0 || to < 0 ||
+					static_cast<size_t>(from) >= accumulated.size() ||
+					static_cast<size_t>(to) >= accumulated.size())
+					continue;
+
+				const float *a = &vertices[from * 3];
+				const float *b = &vertices[to * 3];
+				const float edgeX = b[0] - a[0];
+				const float edgeZ = b[2] - a[2];
+				const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
+				if (edgeLength <= 0.001f)
+					continue;
+
+				// For positive XZ winding the interior is to the left;
+				// upward-facing GoldSrc polygons normally use negative winding.
+				const float inwardX = (positiveWinding ? -edgeZ : edgeZ) / edgeLength;
+				const float inwardZ = (positiveWinding ? edgeX : -edgeX) / edgeLength;
+				const int endpoints[2] = { from, to };
+				for (int endpoint = 0; endpoint < 2; endpoint++)
+				{
+					InsetAccumulator &entry = accumulated[endpoints[endpoint]];
+					entry.normalX += inwardX;
+					entry.normalZ += inwardZ;
+					entry.gradientX += gradientX;
+					entry.gradientZ += gradientZ;
+					entry.samples++;
+				}
+			}
+		}
+
+		for (size_t vertex = 0; vertex < accumulated.size(); vertex++)
+		{
+			const InsetAccumulator &entry = accumulated[vertex];
+			if (entry.samples <= 0)
+				continue;
+
+			const float normalLength = sqrtf(entry.normalX * entry.normalX +
+				entry.normalZ * entry.normalZ);
+			if (normalLength <= 0.001f)
+				continue;
+
+			// Intersect the shifted boundary directions with a bounded miter.
+			// Straight edges move by exactly inset; ordinary corners use the
+			// expected diagonal miter without allowing extreme spikes.
+			const float miterLength = fminf(inset * 4.0f,
+				inset * static_cast<float>(entry.samples) / normalLength);
+			const float moveX = entry.normalX / normalLength * miterLength;
+			const float moveZ = entry.normalZ / normalLength * miterLength;
+			const float averageGradientX = entry.gradientX / entry.samples;
+			const float averageGradientZ = entry.gradientZ / entry.samples;
+			vertices[vertex * 3] += moveX;
+			vertices[vertex * 3 + 1] += averageGradientX * moveX + averageGradientZ * moveZ;
+			vertices[vertex * 3 + 2] += moveZ;
+		}
+
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			polygons[poly].area = DirectPolygonArea(polygons[poly].verts, vertices);
+			if (polygons[poly].area <= 0.001f ||
+				!IsConvexDirectPolygon(polygons[poly].verts, vertices))
+			{
+				polygons[poly].area = 0.0f;
+				validPolygons[poly] = 0;
+			}
+		}
+	}
+
 	bool BuildDirectNavData(const Geometry &geometry, const swnav::BuildSettings &settings,
 		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
 	{
@@ -2333,6 +2452,10 @@ namespace
 			}
 		}
 
+		// Inset only the free perimeter edges; connected polygon edges remain intact.
+		std::vector<unsigned char> validPolygons;
+		ApplyDirectNavMeshInset(polygons, vertices, neighbours, settings.bspInset, validPolygons);
+
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
@@ -2343,8 +2466,10 @@ namespace
 			if (visited[seed])
 				continue;
 			stack.clear();
-			stack.push_back(static_cast<int>(seed));
 			visited[seed] = 1;
+			if (!validPolygons[seed])
+				continue;
+			stack.push_back(static_cast<int>(seed));
 			float componentArea = 0.0f;
 			for (size_t cursor = 0; cursor < stack.size(); cursor++)
 			{
@@ -2353,7 +2478,7 @@ namespace
 				for (size_t edge = 0; edge < neighbours[poly].size(); edge++)
 				{
 					const int next = neighbours[poly][edge];
-					if (next >= 0 && !visited[next])
+					if (next >= 0 && validPolygons[next] && !visited[next])
 					{
 						visited[next] = 1;
 						stack.push_back(next);
@@ -2552,7 +2677,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 37;
+		const unsigned int version = 38;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2585,7 +2710,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 37 &&
+			magic == 0x4D4E5753 && version == 38 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 

@@ -52,6 +52,7 @@ NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_inset", "0", s_bspInset);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
 
@@ -126,6 +127,7 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspVertexTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspVertexToleranceName), 0.005f, 1.0f);
 	settings.bspEdgeTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspEdgeToleranceName), 0.03125f, 1.0f);
 	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
+	settings.bspInset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspInsetName), 0.0f, 64.0f);
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
 	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
 	return settings;
@@ -153,6 +155,7 @@ static void PrintNavMeshSettings(void)
 		ALERT(at_console, "[NavMesh] bsp_max_slope %.1f degrees\n", s.maxSlope);
 		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
+		ALERT(at_console, "[NavMesh] bsp_inset %.1f units (0=disabled)\n", s.bspInset);
 		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
 			s.bspMergePasses, s.bspMaxPolygonVertices);
 	}
@@ -241,6 +244,7 @@ static void ApplyBspPrecisePreset(void)
 	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.03125f);
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
 	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
+	SetNavMeshPresetValue(s_bspInsetName, 0.0f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
 	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
@@ -262,6 +266,7 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspVertexToleranceName) == null) CVAR_REGISTER(&s_bspVertexToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspEdgeToleranceName) == null) CVAR_REGISTER(&s_bspEdgeToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
+	if (CVAR_GET_POINTER(s_bspInsetName) == null) CVAR_REGISTER(&s_bspInsetCvar);
 	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
 	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
 
