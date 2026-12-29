@@ -2901,6 +2901,268 @@ namespace
 		}
 	}
 
+
+	struct DirectStepEdgeCandidate
+	{
+		int upperPoly, upperEdge;
+		int lowerPoly, lowerEdge;
+		float horizontalOffset;
+		float maximumHeightGap;
+		float overlapLength;
+	};
+
+	// Link step boundaries using downward probes from the upper walkable edge.
+	// The riser itself is deliberately irrelevant: vertical and inward-angled
+	// wall faces are not walkable polygons and never participate here.
+	//
+	// All three probes (both vertices and the midpoint) must land on one
+	// opposing lower polygon edge. The lower edge must cover the complete upper
+	// edge, and the height difference must stay on one side of zero and within
+	// GoldSrc's climb limit. This accepts a ramp-shaped height profile along the
+	// edge, but rejects a pair of unrelated polygons or separate height levels
+	// which happen to lie beneath different vertices.
+	void LinkDirectStepEdges(const std::vector<DirectPolygon> &polygons,
+		const std::vector<float> &vertices, float edgeTolerance,
+		std::vector<std::vector<int> > &neighbours)
+	{
+		const float MAX_STEP_EDGE_OFFSET = 16.0f;
+		const float MIN_STEP_EDGE_OVERLAP = 4.0f;
+		const float HEIGHT_EPSILON = 0.25f;
+		const int maximumOffsetBucket = static_cast<int>(ceilf(MAX_STEP_EDGE_OFFSET * 8.0f));
+		const int minimumOffsetBucket = static_cast<int>(ceilf(edgeTolerance * 8.0f)) + 1;
+
+		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
+		groups.reserve(polygons.size() * 2);
+		for (size_t poly = 0; poly < polygons.size(); poly++)
+		{
+			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
+			{
+				if (neighbours[poly][edge] >= 0)
+					continue;
+				const float *a = &vertices[polygons[poly].verts[edge] * 3];
+				const float *b = &vertices[polygons[poly].verts[(edge + 1) % polygons[poly].verts.size()] * 3];
+				bool forward = false;
+				float dirX = 0.0f, dirZ = 0.0f;
+				const DirectLineKey key = MakeDirectLineKey(a, b, forward, dirX, dirZ);
+				const float t0 = DirectLineParameter(a, dirX, dirZ);
+				const float t1 = DirectLineParameter(b, dirX, dirZ);
+				if (fabsf(t1 - t0) < MIN_STEP_EDGE_OVERLAP)
+					continue;
+
+				DirectLineGroup &group = groups[key];
+				if (group.edges.empty())
+				{
+					group.dirX = dirX;
+					group.dirZ = dirZ;
+				}
+				DirectLineRef ref;
+				ref.poly = static_cast<int>(poly);
+				ref.edge = static_cast<int>(edge);
+				ref.forward = forward;
+				ref.t0 = t0;
+				ref.t1 = t1;
+				group.edges.push_back(ref);
+			}
+		}
+
+		std::vector<DirectLineKey> keys;
+		keys.reserve(groups.size());
+		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+			it = groups.begin(); it != groups.end(); ++it)
+			keys.push_back(it->first);
+		std::sort(keys.begin(), keys.end(), [](const DirectLineKey &a, const DirectLineKey &b)
+		{
+			if (a.dx != b.dx) return a.dx < b.dx;
+			if (a.dz != b.dz) return a.dz < b.dz;
+			return a.offset < b.offset;
+		});
+
+		std::vector<DirectStepEdgeCandidate> candidates;
+		for (size_t groupIndex = 0; groupIndex < keys.size(); groupIndex++)
+		{
+			const DirectLineKey &leftKey = keys[groupIndex];
+			const DirectLineGroup &leftGroup = groups[leftKey];
+			for (size_t otherIndex = groupIndex + 1; otherIndex < keys.size(); otherIndex++)
+			{
+				const DirectLineKey &rightKey = keys[otherIndex];
+				if (rightKey.dx != leftKey.dx || rightKey.dz != leftKey.dz)
+					break;
+				const int offsetDifference = rightKey.offset - leftKey.offset;
+				if (offsetDifference > maximumOffsetBucket)
+					break;
+				if (offsetDifference <= minimumOffsetBucket)
+					continue;
+
+				const DirectLineGroup &rightGroup = groups[rightKey];
+				for (size_t i = 0; i < leftGroup.edges.size(); i++)
+				{
+					const DirectLineRef &left = leftGroup.edges[i];
+					if (neighbours[left.poly][left.edge] >= 0)
+						continue;
+					const float leftLow = fminf(left.t0, left.t1);
+					const float leftHigh = fmaxf(left.t0, left.t1);
+					for (size_t j = 0; j < rightGroup.edges.size(); j++)
+					{
+						const DirectLineRef &right = rightGroup.edges[j];
+						if (left.poly == right.poly || left.forward == right.forward ||
+							neighbours[right.poly][right.edge] >= 0)
+							continue;
+
+						const float rightLow = fminf(right.t0, right.t1);
+						const float rightHigh = fmaxf(right.t0, right.t1);
+						const float overlapLow = fmaxf(leftLow, rightLow);
+						const float overlapHigh = fminf(leftHigh, rightHigh);
+						if (overlapHigh - overlapLow < MIN_STEP_EDGE_OVERLAP)
+							continue;
+
+						const float *leftA = &vertices[polygons[left.poly].verts[left.edge] * 3];
+						const float *leftB = &vertices[polygons[left.poly].verts[
+							(left.edge + 1) % polygons[left.poly].verts.size()] * 3];
+						const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
+						const float *rightB = &vertices[polygons[right.poly].verts[
+							(right.edge + 1) % polygons[right.poly].verts.size()] * 3];
+
+						float leftCentre[3] = { 0.0f, 0.0f, 0.0f };
+						float rightCentre[3] = { 0.0f, 0.0f, 0.0f };
+						for (size_t corner = 0; corner < polygons[left.poly].verts.size(); corner++)
+						{
+							const float *point = &vertices[polygons[left.poly].verts[corner] * 3];
+							leftCentre[0] += point[0];
+							leftCentre[2] += point[2];
+						}
+						for (size_t corner = 0; corner < polygons[right.poly].verts.size(); corner++)
+						{
+							const float *point = &vertices[polygons[right.poly].verts[corner] * 3];
+							rightCentre[0] += point[0];
+							rightCentre[2] += point[2];
+						}
+						leftCentre[0] /= static_cast<float>(polygons[left.poly].verts.size());
+						leftCentre[2] /= static_cast<float>(polygons[left.poly].verts.size());
+						rightCentre[0] /= static_cast<float>(polygons[right.poly].verts.size());
+						rightCentre[2] /= static_cast<float>(polygons[right.poly].verts.size());
+
+						float leftMiddle[3], rightMiddle[3];
+						DirectEdgePointAt(left, (overlapLow + overlapHigh) * 0.5f,
+							polygons, vertices, leftMiddle);
+						DirectEdgePointAt(right, (overlapLow + overlapHigh) * 0.5f,
+							polygons, vertices, rightMiddle);
+						const float leftSide = DirectLineOffset(leftCentre,
+							leftGroup.dirX, leftGroup.dirZ) -
+							DirectLineOffset(leftMiddle, leftGroup.dirX, leftGroup.dirZ);
+						const float rightSide = DirectLineOffset(rightCentre,
+							leftGroup.dirX, leftGroup.dirZ) -
+							DirectLineOffset(rightMiddle, leftGroup.dirX, leftGroup.dirZ);
+						// The walkable interiors must face one another. This rejects
+						// stacked floors whose projected boundary lines merely overlap.
+						if (leftSide * rightSide >= -0.001f)
+							continue;
+
+						float leftPoints[3][3], rightPoints[3][3];
+						const float sampleT[3] = {
+							overlapLow, (overlapLow + overlapHigh) * 0.5f, overlapHigh
+						};
+						float gaps[3];
+						float horizontalOffset = 0.0f;
+						for (int sample = 0; sample < 3; sample++)
+						{
+							DirectEdgePointAt(left, sampleT[sample], polygons, vertices, leftPoints[sample]);
+							DirectEdgePointAt(right, sampleT[sample], polygons, vertices, rightPoints[sample]);
+							gaps[sample] = leftPoints[sample][1] - rightPoints[sample][1];
+							const float dx = leftPoints[sample][0] - rightPoints[sample][0];
+							const float dz = leftPoints[sample][2] - rightPoints[sample][2];
+							horizontalOffset = fmaxf(horizontalOffset, sqrtf(dx * dx + dz * dz));
+						}
+						if (horizontalOffset > MAX_STEP_EDGE_OFFSET + 0.001f)
+							continue;
+
+						bool leftIsUpper = true, rightIsUpper = true;
+						float leftMaximumGap = 0.0f, rightMaximumGap = 0.0f;
+						for (int sample = 0; sample < 3; sample++)
+						{
+							if (gaps[sample] < -HEIGHT_EPSILON)
+								leftIsUpper = false;
+							if (gaps[sample] > HEIGHT_EPSILON)
+								rightIsUpper = false;
+							leftMaximumGap = fmaxf(leftMaximumGap, gaps[sample]);
+							rightMaximumGap = fmaxf(rightMaximumGap, -gaps[sample]);
+						}
+						leftIsUpper = leftIsUpper && leftMaximumGap > 0.5f;
+						rightIsUpper = rightIsUpper && rightMaximumGap > 0.5f;
+						if (leftIsUpper == rightIsUpper)
+							continue; // Equal-height or crossing height profiles are not a step.
+
+						const DirectLineRef &upper = leftIsUpper ? left : right;
+						const DirectLineRef &lower = leftIsUpper ? right : left;
+						const float upperLow = fminf(upper.t0, upper.t1);
+						const float upperHigh = fmaxf(upper.t0, upper.t1);
+						const float lowerLow = fminf(lower.t0, lower.t1);
+						const float lowerHigh = fmaxf(lower.t0, lower.t1);
+						// Every upper-edge vertex ray must be supported by this one
+						// lower edge. Two partial lower edges at different heights
+						// cannot combine to manufacture a stair.
+						if (upperLow < lowerLow - 0.5f || upperHigh > lowerHigh + 0.5f)
+							continue;
+
+						float maximumHeightGap = 0.0f;
+						bool coherentHeightProfile = true;
+						for (int sample = 0; sample < 3; sample++)
+						{
+							const float gap = leftIsUpper ? gaps[sample] : -gaps[sample];
+							if (gap < -HEIGHT_EPSILON || gap > MAX_CLIMB + 0.001f)
+							{
+								coherentHeightProfile = false;
+								break;
+							}
+							maximumHeightGap = fmaxf(maximumHeightGap, gap);
+						}
+						if (!coherentHeightProfile || maximumHeightGap <= 0.5f)
+							continue;
+
+						DirectStepEdgeCandidate candidate;
+						candidate.upperPoly = upper.poly;
+						candidate.upperEdge = upper.edge;
+						candidate.lowerPoly = lower.poly;
+						candidate.lowerEdge = lower.edge;
+						candidate.horizontalOffset = horizontalOffset;
+						candidate.maximumHeightGap = maximumHeightGap;
+						candidate.overlapLength = upperHigh - upperLow;
+						candidates.push_back(candidate);
+						if (candidates.size() > 250000)
+							break;
+					}
+					if (candidates.size() > 250000)
+						break;
+				}
+				if (candidates.size() > 250000)
+					break;
+			}
+			if (candidates.size() > 250000)
+				break;
+		}
+
+		// Prefer the closest projected edge, then the first lower surface hit.
+		// One boundary can connect to only one opposing boundary in Detour.
+		std::sort(candidates.begin(), candidates.end(),
+			[](const DirectStepEdgeCandidate &a, const DirectStepEdgeCandidate &b)
+			{
+				if (fabsf(a.horizontalOffset - b.horizontalOffset) > 0.001f)
+					return a.horizontalOffset < b.horizontalOffset;
+				if (fabsf(a.maximumHeightGap - b.maximumHeightGap) > 0.001f)
+					return a.maximumHeightGap < b.maximumHeightGap;
+				return a.overlapLength > b.overlapLength;
+			});
+		for (size_t candidateIndex = 0; candidateIndex < candidates.size(); candidateIndex++)
+		{
+			const DirectStepEdgeCandidate &candidate = candidates[candidateIndex];
+			if (neighbours[candidate.upperPoly][candidate.upperEdge] >= 0 ||
+				neighbours[candidate.lowerPoly][candidate.lowerEdge] >= 0)
+				continue;
+			neighbours[candidate.upperPoly][candidate.upperEdge] = candidate.lowerPoly;
+			neighbours[candidate.lowerPoly][candidate.lowerEdge] = candidate.upperPoly;
+		}
+	}
+
+
 	float DirectClipAreaXZ(const std::vector<float> &polygon)
 	{
 		double area = 0.0;
@@ -3414,6 +3676,8 @@ namespace
 		// Then bridge small near-coincident edge seams (for example, button tops
 		// meeting worldspawn floors whose BSP vertices differ by a fraction).
 		LinkNearDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance, neighbours);
+		// Link nearby lower walkable edges using coherent downward edge probes.
+		LinkDirectStepEdges(polygons, vertices, settings.bspEdgeTolerance, neighbours);
 
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
@@ -3634,7 +3898,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 55;
+		const unsigned int version = 56;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3667,7 +3931,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 55 &&
+			magic == 0x4D4E5753 && version == 56 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
