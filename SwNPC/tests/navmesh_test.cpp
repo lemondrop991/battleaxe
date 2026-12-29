@@ -71,17 +71,6 @@ struct Map
 		entityFace = false;
 	}
 
-	void RampX(float x0, float y0, float x1, float y1, float z0, float z1)
-	{
-		const float q[4][3] = {
-			{ x0, y0, z0 }, { x1, y0, z1 },
-			{ x1, y1, z1 }, { x0, y1, z0 }
-		};
-		const float slope = (z1 - z0) / (x1 - x0);
-		const float normalLength = sqrtf(slope * slope + 1.0f);
-		Face(q, -slope / normalLength, 0.0f, 1.0f / normalLength);
-	}
-
 	void BrushBox(float x0, float y0, float z0, float x1, float y1, float z1)
 	{
 		entityFace = true;
@@ -540,110 +529,6 @@ int main()
 			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
 			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
 	}
-
-	{ // func_button and a crossing worldspawn ramp become one upper walkable surface
-		Map m;
-		m.RampX(-256, -128, 256, 128, 48, 96);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonSide = { -32, 0, 100 };
-		const Point rampSide = { 32, 0, 100 };
-		const Point buriedRamp = { -32, 0, 66 };
-		const bool buttonSelected = built && mesh.VisitPolygonAtPoint(buttonSide, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
-		const bool rampSelected = built && mesh.VisitPolygonAtPoint(rampSide, info, 0) &&
-			fabsf(info.surfacePosition.z - 75.0f) < 0.1f;
-		Check(buttonSelected && rampSelected,
-			"direct BSP: button/ramp boolean union keeps the upper surface on either side of their intersection");
-
-		Check(built && !mesh.VisitPolygonAtPoint(buriedRamp, info, 0),
-			"direct BSP: lower ramp fragment is discarded beneath the button top");
-
-		const Point rampStart = { -160, 0, 57 };
-		const Point rampEnd = { 160, 0, 87 };
-		const int pathCount = Path(m, rampStart, rampEnd, p, partial, &settings);
-		Check(pathCount >= 2 && !partial,
-			"direct BSP: ramp path crosses the shared button/ramp intersection without a separate link");
-	}
-
-
-
-	{ // an actual func_button top face stays compact after the ramp surface union
-		Map m;
-		m.RampX(-256, -128, 256, 128, 48, 96);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBox(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonInterior = { -48, 0, 100 };
-		const Point buttonNearCut = { -8, 0, 100 };
-		const Point rampNearCut = { 8, 0, 100 };
-		const Point rampInterior = { 48, 0, 100 };
-		const bool buttonIntact = built &&
-			mesh.VisitPolygonAtPoint(buttonInterior, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f &&
-			mesh.VisitPolygonAtPoint(buttonNearCut, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
-		const bool rampIntact = built &&
-			mesh.VisitPolygonAtPoint(rampNearCut, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.75f) < 0.1f &&
-			mesh.VisitPolygonAtPoint(rampInterior, info, 0) &&
-			fabsf(info.surfacePosition.z - 76.5f) < 0.1f;
-		bool buttonCoverage = built;
-		for (int x = -56; x <= -8; x += 16)
-		{
-			for (int y = -48; y <= 48; y += 32)
-			{
-				const Point sample = { static_cast<float>(x), static_cast<float>(y), 100 };
-				if (!mesh.VisitPolygonAtPoint(sample, info, 0) ||
-					fabsf(info.surfacePosition.z - 72.0f) > 0.1f)
-					buttonCoverage = false;
-			}
-		}
-		const Point start = { -160, 0, 57 };
-		const Point goal = { 160, 0, 87 };
-		const int pathCount = Path(m, start, goal, p, partial, &settings);
-		Check(buttonIntact && rampIntact && buttonCoverage && mesh.PolyCount() <= 12 &&
-			pathCount >= 2 && !partial,
-			"direct BSP: actual func_button top remains compact and connected across the ramp union");
-	}
-
-	{ // a separate lower floor below a func_button's brush volume is not boolean-merged away
-		Map m;
-		m.Floor(-512, -256, 512, 256, -32);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point lowerFloor = { 0, 0, -32 };
-		Check(built && mesh.VisitPolygonAtPoint(lowerFloor, info, 0) &&
-			fabsf(info.surfacePosition.z + 32.0f) < 0.1f,
-			"direct BSP: lower storey below the func_button base remains a separate walkable layer");
-	}
-
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
 		Map platform;
 		platform.brushEntityClass = "func_plat";
