@@ -1026,6 +1026,7 @@ namespace
 	}
 
 
+
 	struct DirectLineKey
 	{
 		int dx, dz, offset;
@@ -1061,9 +1062,11 @@ namespace
 		DirectLineGroup() : dirX(0.0f), dirZ(0.0f) {}
 	};
 
-	struct DirectSplitPoint
+	struct DirectStepConnection
 	{
-		float t, x, z;
+		int polyA, polyB;
+		float start[3], end[3];
+		float score;
 	};
 
 	DirectLineKey MakeDirectLineKey(const float *a, const float *b, bool &forward,
@@ -1114,26 +1117,61 @@ namespace
 		return edge.y0 + (edge.y1 - edge.y0) * fraction;
 	}
 
-	void AddDirectSplitPoint(std::vector<DirectSplitPoint> &points, float parameter,
-		const float *position)
+	void DirectEdgePointAt(const DirectLineRef &edge, float parameter,
+		const std::vector<DirectPolygon> &polygons, const std::vector<float> &vertices,
+		float *point)
 	{
-		DirectSplitPoint point;
-		point.t = parameter;
-		point.x = position[0];
-		point.z = position[2];
-		points.push_back(point);
+		const std::vector<int> &indices = polygons[edge.poly].verts;
+		const float *a = &vertices[indices[edge.edge] * 3];
+		const float *b = &vertices[indices[(edge.edge + 1) % indices.size()] * 3];
+		const float fraction = (parameter - edge.t0) / (edge.t1 - edge.t0);
+		for (int axis = 0; axis < 3; axis++)
+			point[axis] = a[axis] + (b[axis] - a[axis]) * fraction;
 	}
 
-	// Conform only genuinely overlapping, oppositely-oriented BSP boundaries.
-	// A long edge is split at the endpoints of each shorter neighbour, allowing
-	// Detour's one-neighbour-per-edge representation to describe T-junctions.
-	// Unrelated edges on the same infinite line are never split.
-	bool SplitDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices)
+	void InsetDirectConnectionPoint(float *point, const DirectPolygon &polygon,
+		const std::vector<float> &vertices)
 	{
+		float centre[3] = { 0.0f, 0.0f, 0.0f };
+		for (size_t corner = 0; corner < polygon.verts.size(); corner++)
+		{
+			const float *vertex = &vertices[polygon.verts[corner] * 3];
+			centre[0] += vertex[0];
+			centre[1] += vertex[1];
+			centre[2] += vertex[2];
+		}
+		const float inverseCount = 1.0f / static_cast<float>(polygon.verts.size());
+		centre[0] *= inverseCount;
+		centre[1] *= inverseCount;
+		centre[2] *= inverseCount;
+
+		const float dx = centre[0] - point[0];
+		const float dy = centre[1] - point[1];
+		const float dz = centre[2] - point[2];
+		const float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+		if (distance <= 0.001f)
+			return;
+		const float amount = fminf(2.0f, distance) / distance;
+		point[0] += dx * amount;
+		point[1] += dy * amount;
+		point[2] += dz * amount;
+	}
+
+	// Add a point-to-point Detour link for short stair/curb transitions whose
+	// opposing floor boundaries are close and overlap along their length. These
+	// links preserve the original BSP polygon outlines and avoid fake portals
+	// between edges that do not physically coincide.
+	void BuildDirectStepConnections(const std::vector<DirectPolygon> &polygons,
+		const std::vector<float> &vertices,
+		const std::vector<std::vector<int> > &neighbours,
+		std::vector<DirectStepConnection> &connections)
+	{
+		const float MAX_STEP_HORIZONTAL = 17.0f;
+		const float MIN_OVERLAP_LENGTH = 8.0f;
+		const int MAX_OFFSET_BUCKETS = static_cast<int>(ceilf(MAX_STEP_HORIZONTAL * 4.0f));
+
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
-
 		for (size_t poly = 0; poly < polygons.size(); poly++)
 		{
 			for (size_t edge = 0; edge < polygons[poly].verts.size(); edge++)
@@ -1144,7 +1182,7 @@ namespace
 				float dirX = 0.0f, dirZ = 0.0f;
 				const DirectLineKey key = MakeDirectLineKey(a, b, forward, dirX, dirZ);
 				if (fabsf(DirectLineParameter(b, dirX, dirZ) -
-					DirectLineParameter(a, dirX, dirZ)) <= 0.125f)
+					DirectLineParameter(a, dirX, dirZ)) < MIN_OVERLAP_LENGTH)
 					continue;
 
 				DirectLineGroup &group = groups[key];
@@ -1153,7 +1191,6 @@ namespace
 					group.dirX = dirX;
 					group.dirZ = dirZ;
 				}
-
 				DirectLineRef ref;
 				ref.poly = static_cast<int>(poly);
 				ref.edge = static_cast<int>(edge);
@@ -1166,186 +1203,107 @@ namespace
 			}
 		}
 
-		std::vector<std::vector<std::vector<DirectSplitPoint> > > splits(polygons.size());
-		for (size_t poly = 0; poly < polygons.size(); poly++)
-			splits[poly].resize(polygons[poly].verts.size());
-
-		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::iterator
+		std::unordered_map<unsigned long long, DirectStepConnection> bestConnections;
+		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
 			groupIt = groups.begin(); groupIt != groups.end(); ++groupIt)
 		{
-			DirectLineGroup &group = groupIt->second;
-			for (size_t i = 0; i < group.edges.size(); i++)
+			const DirectLineKey &groupKey = groupIt->first;
+			const DirectLineGroup &group = groupIt->second;
+			for (int offsetDelta = 0; offsetDelta <= MAX_OFFSET_BUCKETS; offsetDelta++)
 			{
-				const DirectLineRef &left = group.edges[i];
-				const float leftLow = fminf(left.t0, left.t1);
-				const float leftHigh = fmaxf(left.t0, left.t1);
-				const float *leftA = &vertices[polygons[left.poly].verts[left.edge] * 3];
-				const float *leftB = &vertices[polygons[left.poly].verts[
-					(left.edge + 1) % polygons[left.poly].verts.size()] * 3];
-				const float leftOffsetA = DirectLineOffset(leftA, group.dirX, group.dirZ);
-				const float leftOffsetB = DirectLineOffset(leftB, group.dirX, group.dirZ);
+				DirectLineKey otherKey = groupKey;
+				otherKey.offset += offsetDelta;
+				std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+					otherIt = groups.find(otherKey);
+				if (otherIt == groups.end())
+					continue;
+				const DirectLineGroup &otherGroup = otherIt->second;
 
-				for (size_t j = i + 1; j < group.edges.size(); j++)
+				for (size_t i = 0; i < group.edges.size(); i++)
 				{
-					const DirectLineRef &right = group.edges[j];
-					if (left.poly == right.poly || left.forward == right.forward)
-						continue;
+					const DirectLineRef &left = group.edges[i];
+					const float leftLow = fminf(left.t0, left.t1);
+					const float leftHigh = fmaxf(left.t0, left.t1);
+					const float *leftA = &vertices[polygons[left.poly].verts[left.edge] * 3];
+					const float leftOffset = DirectLineOffset(leftA, group.dirX, group.dirZ);
 
-					const float overlapLow = fmaxf(leftLow, fminf(right.t0, right.t1));
-					const float overlapHigh = fminf(leftHigh, fmaxf(right.t0, right.t1));
-					if (overlapHigh - overlapLow <= 0.125f)
-						continue;
-
-					const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
-					const float *rightB = &vertices[polygons[right.poly].verts[
-						(right.edge + 1) % polygons[right.poly].verts.size()] * 3];
-					const float rightOffsetA = DirectLineOffset(rightA, group.dirX, group.dirZ);
-					const float rightOffsetB = DirectLineOffset(rightB, group.dirX, group.dirZ);
-					if (fabsf(rightOffsetA - leftOffsetA) > 0.125f ||
-						fabsf(rightOffsetA - leftOffsetB) > 0.125f ||
-						fabsf(rightOffsetB - leftOffsetA) > 0.125f ||
-						fabsf(rightOffsetB - leftOffsetB) > 0.125f)
-						continue;
-
-					// Both overlap endpoints must be within the GoldSrc step limit.
-					const float leftY0 = DirectEdgeHeightAt(left, overlapLow);
-					const float leftY1 = DirectEdgeHeightAt(left, overlapHigh);
-					const float rightY0 = DirectEdgeHeightAt(right, overlapLow);
-					const float rightY1 = DirectEdgeHeightAt(right, overlapHigh);
-					if (fabsf(leftY0 - rightY0) > MAX_CLIMB + 0.001f ||
-						fabsf(leftY1 - rightY1) > MAX_CLIMB + 0.001f)
-						continue;
-
-					// Insert right endpoints into the left edge when they fall
-					// strictly inside its span.
-					const float rightParameters[2] = { right.t0, right.t1 };
-					const float *rightPositions[2] = { rightA, rightB };
-					for (int endpoint = 0; endpoint < 2; endpoint++)
+					const size_t firstRight = offsetDelta == 0 ? i + 1 : 0;
+					for (size_t j = firstRight; j < otherGroup.edges.size(); j++)
 					{
-						const float t = rightParameters[endpoint];
-						if (t <= leftLow + 0.0625f || t >= leftHigh - 0.0625f)
+						const DirectLineRef &right = otherGroup.edges[j];
+						if (left.poly == right.poly || left.forward == right.forward)
 							continue;
-						const float leftY = DirectEdgeHeightAt(left, t);
-						if (fabsf(leftY - rightPositions[endpoint][1]) > MAX_CLIMB + 0.001f)
+						if (left.edge < static_cast<int>(neighbours[left.poly].size()) &&
+							neighbours[left.poly][left.edge] == right.poly)
 							continue;
-						AddDirectSplitPoint(splits[left.poly][left.edge], t, rightPositions[endpoint]);
-					}
 
-					// Insert left endpoints into the right edge for partial overlaps.
-					const float leftParameters[2] = { left.t0, left.t1 };
-					const float *leftPositions[2] = { leftA, leftB };
-					for (int endpoint = 0; endpoint < 2; endpoint++)
-					{
-						const float t = leftParameters[endpoint];
+						const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
+						const float horizontalGap = fabsf(DirectLineOffset(rightA,
+							group.dirX, group.dirZ) - leftOffset);
+						if (horizontalGap > MAX_STEP_HORIZONTAL + 0.25f)
+							continue;
+
 						const float rightLow = fminf(right.t0, right.t1);
 						const float rightHigh = fmaxf(right.t0, right.t1);
-						if (t <= rightLow + 0.0625f || t >= rightHigh - 0.0625f)
+						const float overlapLow = fmaxf(leftLow, rightLow);
+						const float overlapHigh = fminf(leftHigh, rightHigh);
+						const float overlapLength = overlapHigh - overlapLow;
+						if (overlapLength < MIN_OVERLAP_LENGTH)
 							continue;
-						const float rightY = DirectEdgeHeightAt(right, t);
-						if (fabsf(rightY - leftPositions[endpoint][1]) > MAX_CLIMB + 0.001f)
+
+						const float leftY0 = DirectEdgeHeightAt(left, overlapLow);
+						const float leftY1 = DirectEdgeHeightAt(left, overlapHigh);
+						const float rightY0 = DirectEdgeHeightAt(right, overlapLow);
+						const float rightY1 = DirectEdgeHeightAt(right, overlapHigh);
+						const float verticalGap = fmaxf(fabsf(leftY0 - rightY0),
+							fabsf(leftY1 - rightY1));
+						if (verticalGap > MAX_CLIMB + 0.001f)
 							continue;
-						AddDirectSplitPoint(splits[right.poly][right.edge], t, leftPositions[endpoint]);
+						// Do not bridge an ordinary same-height gap/wall. Horizontal
+						// displacement is accepted for actual step-height transitions.
+						if (horizontalGap > 1.0f && verticalGap < 1.0f)
+							continue;
+
+						const int firstPoly = left.poly < right.poly ? left.poly : right.poly;
+						const int secondPoly = left.poly < right.poly ? right.poly : left.poly;
+						const unsigned long long pairKey =
+							(static_cast<unsigned long long>(static_cast<unsigned int>(firstPoly)) << 32) |
+							static_cast<unsigned int>(secondPoly);
+
+						const float middle = (overlapLow + overlapHigh) * 0.5f;
+						float leftPoint[3], rightPoint[3];
+						DirectEdgePointAt(left, middle, polygons, vertices, leftPoint);
+						DirectEdgePointAt(right, middle, polygons, vertices, rightPoint);
+						InsetDirectConnectionPoint(leftPoint, polygons[left.poly], vertices);
+						InsetDirectConnectionPoint(rightPoint, polygons[right.poly], vertices);
+
+						const float dx = leftPoint[0] - rightPoint[0];
+						const float dy = leftPoint[1] - rightPoint[1];
+						const float dz = leftPoint[2] - rightPoint[2];
+						const float score = dx * dx + dy * dy + dz * dz -
+							fminf(overlapLength, 256.0f) * 0.001f;
+
+						std::unordered_map<unsigned long long, DirectStepConnection>::iterator
+							found = bestConnections.find(pairKey);
+						if (found == bestConnections.end() || score < found->second.score)
+						{
+							DirectStepConnection connection;
+							connection.polyA = left.poly;
+							connection.polyB = right.poly;
+							memcpy(connection.start, leftPoint, sizeof(connection.start));
+							memcpy(connection.end, rightPoint, sizeof(connection.end));
+							connection.score = score;
+							bestConnections[pairKey] = connection;
+						}
 					}
 				}
 			}
 		}
 
-		std::vector<DirectPolygon> result;
-		result.reserve(polygons.size());
-		for (size_t poly = 0; poly < polygons.size(); poly++)
-		{
-			const DirectPolygon &source = polygons[poly];
-			std::vector<int> boundary;
-			boundary.reserve(source.verts.size() + 4);
-			for (size_t edge = 0; edge < source.verts.size(); edge++)
-			{
-				const int from = source.verts[edge];
-				const int to = source.verts[(edge + 1) % source.verts.size()];
-				boundary.push_back(from);
-
-				std::vector<DirectSplitPoint> &edgeSplits = splits[poly][edge];
-				if (edgeSplits.empty())
-					continue;
-
-				const float *a = &vertices[from * 3];
-				const float *b = &vertices[to * 3];
-				bool forward = false;
-				float dirX = 0.0f, dirZ = 0.0f;
-				MakeDirectLineKey(a, b, forward, dirX, dirZ);
-				const float t0 = DirectLineParameter(a, dirX, dirZ);
-				const float t1 = DirectLineParameter(b, dirX, dirZ);
-				const float startY = a[1], endY = b[1];
-				std::sort(edgeSplits.begin(), edgeSplits.end(),
-					[forward](const DirectSplitPoint &left, const DirectSplitPoint &right)
-					{ return forward ? left.t < right.t : left.t > right.t; });
-
-				float previousT = forward ? -FLT_MAX : FLT_MAX;
-				for (size_t split = 0; split < edgeSplits.size(); split++)
-				{
-					const DirectSplitPoint &point = edgeSplits[split];
-					if (fabsf(point.t - previousT) <= 0.0625f ||
-						fabsf(point.t - t0) <= 0.0625f || fabsf(point.t - t1) <= 0.0625f)
-						continue;
-					const float fraction = (point.t - t0) / (t1 - t0);
-					if (fraction <= 0.0f || fraction >= 1.0f)
-						continue;
-
-					const int vertex = static_cast<int>(vertices.size() / 3);
-					vertices.push_back(point.x);
-					vertices.push_back(startY + (endY - startY) * fraction);
-					vertices.push_back(point.z);
-					boundary.push_back(vertex);
-					previousT = point.t;
-				}
-			}
-
-			if (boundary.size() <= 6)
-			{
-				DirectPolygon piece = source;
-				piece.verts.swap(boundary);
-				result.push_back(piece);
-				continue;
-			}
-
-			// The original polygon is convex. Divide only where necessary, keeping
-			// each piece at the Detour six-vertex limit and sharing clean diagonals.
-			size_t first = 1;
-			while (first < boundary.size() - 1)
-			{
-				const size_t last = first + 4 < boundary.size() - 1 ?
-					first + 4 : boundary.size() - 1;
-				DirectPolygon piece;
-				piece.verts.push_back(boundary[0]);
-				for (size_t corner = first; corner <= last; corner++)
-					piece.verts.push_back(boundary[corner]);
-				memcpy(piece.normal, source.normal, sizeof(piece.normal));
-				piece.planeD = source.planeD;
-				piece.area = 0.0f;
-				const float *origin = &vertices[boundary[0] * 3];
-				for (size_t corner = first; corner < last; corner++)
-				{
-					const float *a = &vertices[boundary[corner] * 3];
-					const float *b = &vertices[boundary[corner + 1] * 3];
-					const float ab[3] = { a[0] - origin[0], a[1] - origin[1], a[2] - origin[2] };
-					const float ac[3] = { b[0] - origin[0], b[1] - origin[1], b[2] - origin[2] };
-					const float cross[3] = {
-						ab[1] * ac[2] - ab[2] * ac[1],
-						ab[2] * ac[0] - ab[0] * ac[2],
-						ab[0] * ac[1] - ab[1] * ac[0]
-					};
-					piece.area += 0.5f * sqrtf(cross[0] * cross[0] +
-						cross[1] * cross[1] + cross[2] * cross[2]);
-				}
-				if (piece.verts.size() >= 3 && piece.area > 0.001f)
-					result.push_back(piece);
-				if (result.size() >= 65534)
-					return false;
-				first = last;
-			}
-		}
-
-		polygons.swap(result);
-		return !polygons.empty();
+		connections.reserve(bestConnections.size());
+		for (std::unordered_map<unsigned long long, DirectStepConnection>::const_iterator
+			it = bestConnections.begin(); it != bestConnections.end(); ++it)
+			connections.push_back(it->second);
 	}
 
 	bool BuildDirectNavData(const Geometry &geometry, float maxSlope,
@@ -1568,11 +1526,6 @@ namespace
 		if (polygons.size() > 24000)
 			return Fail(error, errorSize, "direct generator: simplified mesh exceeds 24000 polygons; reduce source geometry or adjust map");
 
-		// Match partial BSP boundary overlaps before building Detour's
-		// one-neighbour-per-edge adjacency table.
-		if (!SplitDirectPolygonEdges(polygons, vertices))
-			return Fail(error, errorSize, "direct generator: boundary conformity exceeds the Detour polygon limit");
-
 		// Connect exact opposing BSP edge segments. Store the neighbour's
 		// zero-based polygon index: dtCreateNavMeshData adds Detour's +1 encoding.
 		std::unordered_map<DirectEdgeKey, std::vector<DirectEdgeRef>, DirectEdgeHash> edgeMap;
@@ -1635,6 +1588,17 @@ namespace
 			}
 		}
 
+		// Add true point-to-point links for adjacent stair/curb edges that are
+		// horizontally offset but still within the GoldSrc step limits.
+		std::vector<DirectStepConnection> stepConnections;
+		BuildDirectStepConnections(polygons, vertices, neighbours, stepConnections);
+		std::vector<std::vector<int> > stepNeighbours(polygons.size());
+		for (size_t i = 0; i < stepConnections.size(); i++)
+		{
+			stepNeighbours[stepConnections[i].polyA].push_back(stepConnections[i].polyB);
+			stepNeighbours[stepConnections[i].polyB].push_back(stepConnections[i].polyA);
+		}
+
 		// Filter tiny isolated floor islands using true polygon area.
 		const float MIN_DIRECT_COMPONENT_AREA = 0.001f;
 		std::vector<unsigned char> visited(polygons.size(), 0);
@@ -1655,6 +1619,15 @@ namespace
 				for (size_t edge = 0; edge < neighbours[poly].size(); edge++)
 				{
 					const int next = neighbours[poly][edge];
+					if (next >= 0 && !visited[next])
+					{
+						visited[next] = 1;
+						stack.push_back(next);
+					}
+				}
+				for (size_t link = 0; link < stepNeighbours[poly].size(); link++)
+				{
+					const int next = stepNeighbours[poly][link];
 					if (next >= 0 && !visited[next])
 					{
 						visited[next] = 1;
@@ -1697,6 +1670,26 @@ namespace
 			return Fail(error, errorSize, "direct generator: all floor geometry was below the minimum island area");
 		if (keptPolygons.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
 			return Fail(error, errorSize, "direct generator: simplified map exceeds Detour's single-tile 65535 polygon/vertex limit");
+
+		std::vector<float> offMeshVerts;
+		std::vector<float> offMeshRadii;
+		std::vector<unsigned short> offMeshFlags;
+		std::vector<unsigned char> offMeshAreas;
+		std::vector<unsigned char> offMeshDirs;
+		for (size_t i = 0; i < stepConnections.size(); i++)
+		{
+			const DirectStepConnection &connection = stepConnections[i];
+			if (polyRemap[connection.polyA] < 0 || polyRemap[connection.polyB] < 0)
+				continue;
+			offMeshVerts.insert(offMeshVerts.end(), connection.start, connection.start + 3);
+			offMeshVerts.insert(offMeshVerts.end(), connection.end, connection.end + 3);
+			offMeshRadii.push_back(4.0f);
+			offMeshFlags.push_back(1);
+			offMeshAreas.push_back(AREA_STAND);
+			offMeshDirs.push_back(DT_OFFMESH_CON_BIDIR);
+		}
+		if (keptPolygons.size() + offMeshFlags.size() >= 0xffff)
+			return Fail(error, errorSize, "direct generator: ground and step connections exceed Detour's single-tile polygon limit");
 
 		const int nvp = 6;
 		const int polyCount = static_cast<int>(keptPolygons.size());
@@ -1770,6 +1763,12 @@ namespace
 		params.polyFlags = &flags[0];
 		params.polyCount = polyCount;
 		params.nvp = nvp;
+		params.offMeshConVerts = offMeshVerts.empty() ? 0 : &offMeshVerts[0];
+		params.offMeshConRad = offMeshRadii.empty() ? 0 : &offMeshRadii[0];
+		params.offMeshConFlags = offMeshFlags.empty() ? 0 : &offMeshFlags[0];
+		params.offMeshConAreas = offMeshAreas.empty() ? 0 : &offMeshAreas[0];
+		params.offMeshConDir = offMeshDirs.empty() ? 0 : &offMeshDirs[0];
+		params.offMeshConCount = static_cast<int>(offMeshFlags.size());
 		params.walkableHeight = CROUCH_HEIGHT;
 		params.walkableRadius = 0.0f;
 		params.walkableClimb = MAX_CLIMB;
@@ -1854,7 +1853,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 23;
+		const unsigned int version = 24;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -1887,7 +1886,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 23 &&
+			magic == 0x4D4E5753 && version == 24 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
