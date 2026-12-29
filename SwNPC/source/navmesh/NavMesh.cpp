@@ -4934,13 +4934,9 @@ namespace swnav
 					const std::vector<Point> &polygon = m_crouchPolygons[index];
 					const int count = static_cast<int>(polygon.size());
 					if (count < 3) continue;
-					float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+					float cz = 0.0f;
 					for (int i = 0; i < count; i++)
-					{
-						cx += polygon[i].x; cy += polygon[i].y; cz += polygon[i].z;
-					}
-					cx /= static_cast<float>(count);
-					cy /= static_cast<float>(count);
+						cz += polygon[i].z;
 					cz /= static_cast<float>(count);
 					if (fabsf(cz - centre.z) > 128.0f) continue;
 
