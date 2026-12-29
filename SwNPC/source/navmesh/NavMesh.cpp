@@ -2907,6 +2907,9 @@ namespace
 				const bool buttonObstacle =
 					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
 				if (buttonObstacle &&
+					(fabsf(normal[0]) > 0.001f || fabsf(normal[2]) > 0.001f))
+					continue; // Sloped worldspawn faces are cut analytically by the surface union.
+				if (buttonObstacle &&
 					(a[1] > obstacle.maxZ + 0.5f || b[1] > obstacle.maxZ + 0.5f ||
 						c[1] > obstacle.maxZ + 0.5f))
 					continue; // A crossing ramp must be cut at its actual intersection, not by its triangle centroid.
@@ -3439,7 +3442,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 43;
+		const unsigned int version = 44;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -3472,7 +3475,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 43 &&
+			magic == 0x4D4E5753 && version == 44 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
