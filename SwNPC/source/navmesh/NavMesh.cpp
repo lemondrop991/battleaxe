@@ -4022,7 +4022,7 @@ namespace
 			(settings.bspCrouchHullRadius <= 48.0f ? settings.bspCrouchHullRadius : 48.0f) : 20.0f;
 		const int maxSamples = settings.bspCrouchMaxSamples > 0 ?
 			(settings.bspCrouchMaxSamples <= MAX_CROUCH_SAMPLES ?
-				settings.bspCrouchMaxSamples : MAX_CROUCH_SAMPLES) : 150000;
+				settings.bspCrouchMaxSamples : MAX_CROUCH_SAMPLES) : 1000000;
 		const int maxCandidateChecks = settings.bspCrouchMaxCandidateChecks > 0 ?
 			(settings.bspCrouchMaxCandidateChecks <= MAX_CROUCH_CANDIDATE_CHECKS ?
 				settings.bspCrouchMaxCandidateChecks : MAX_CROUCH_CANDIDATE_CHECKS) : 10000000;
