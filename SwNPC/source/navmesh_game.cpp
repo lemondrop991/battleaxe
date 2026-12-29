@@ -15,7 +15,7 @@ static char s_debugRadiusName[] = "npc_navmesh_debug_radius";
 static char s_debugRadiusValue[] = "1024";
 static cvar_t s_debugRadiusCvar = { s_debugRadiusName, s_debugRadiusValue, FCVAR_ARCHIVE };
 static char s_debugMaxBeamsName[] = "npc_navmesh_debug_max_beams";
-static char s_debugMaxBeamsValue[] = "128";
+static char s_debugMaxBeamsValue[] = "64";
 static cvar_t s_debugMaxBeamsCvar = { s_debugMaxBeamsName, s_debugMaxBeamsValue, FCVAR_ARCHIVE };
 
 // Extra horizontal clearance from vertical walls, in GoldSrc units.
@@ -181,7 +181,7 @@ static void PrintNavMeshSettings(void)
 	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d, radius %.0f, max_beams %d\n",
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0,
 		ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f),
-		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 512));
+		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 128));
 	if (s.generatorMode == 2)
 	{
 		ALERT(at_console, "[NavMesh] direct BSP: solid brush entities add walkable faces and clip floors through their occupied volumes; trigger-only breakables remain obstacles; damageable breakables are ignored. No hull filtering.\n");
@@ -707,7 +707,7 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 		const float debugRadius = ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f);
-		const int maxBeams = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 512);
+		const int maxBeams = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 128);
 		s_debugBeamsRemaining = maxBeams;
 
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
@@ -728,7 +728,7 @@ void NavMeshFrame(void)
 		s_debugBeamsRemaining = crouchBudget;
 		g_navMesh.VisitCrouchPolygonsNear(hitPoint, debugRadius,
 			g_navMesh.CrouchRegionCount(), DrawCrouchOverlayPolygon);
-		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, 1000000,
+		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
 			-1, 1, DrawNearbyCrouchPolygon);
 		const int crouchUsed = crouchBudget - s_debugBeamsRemaining;
 		s_debugBeamsRemaining = initialBudget - crouchUsed;
@@ -747,8 +747,7 @@ void NavMeshFrame(void)
 					DrawSelectedNavMeshPolygon, DrawNavMeshConnection);
 			}
 		}
-		const swnav::Point debugCentre = onNavMesh ? polygonInfo.surfacePosition : hitPoint;
-		g_navMesh.VisitPolygonsNear(debugCentre, debugRadius, 1000000,
+		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
 			onNavMesh ? polygonInfo.polygonIndex : -1, 0, DrawNearbyNavMeshPolygon);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
