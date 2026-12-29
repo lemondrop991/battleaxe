@@ -236,6 +236,73 @@ namespace
 		}
 	}
 
+	void AddButtonBoundsFloor(const unsigned char *bsp, const Header &header,
+		int modelIndex, const float *offset, int ownerId, Geometry &out)
+	{
+		int modelCount = 0;
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+		if (modelIndex < 0 || modelIndex >= modelCount)
+			return;
+
+		const Model &model = models[modelIndex];
+		const float width = model.maxs[0] - model.mins[0];
+		const float depth = model.maxs[1] - model.mins[1];
+		const float height = model.maxs[2] - model.mins[2];
+		if (width <= 1.0f || depth <= 1.0f || height < 1.0f)
+			return;
+
+		const float top = offset[2] + model.maxs[2];
+		bool hasTopFace = false;
+		for (size_t triangle = 0; triangle < out.triOwners.size(); triangle++)
+		{
+			if (out.triOwners[triangle] != ownerId)
+				continue;
+			const int a = out.tris[triangle * 3];
+			const int b = out.tris[triangle * 3 + 1];
+			const int c = out.tris[triangle * 3 + 2];
+			const float *pa = &out.verts[a * 3];
+			const float *pb = &out.verts[b * 3];
+			const float *pc = &out.verts[c * 3];
+			if (fabsf(pa[1] - top) > 0.01f ||
+				fabsf(pb[1] - top) > 0.01f ||
+				fabsf(pc[1] - top) > 0.01f)
+				continue;
+
+			const float abx = pb[0] - pa[0], abz = pb[2] - pa[2];
+			const float acx = pc[0] - pa[0], acz = pc[2] - pa[2];
+			if (abz * acx - abx * acz > 0.001f)
+			{
+				hasTopFace = true;
+				break;
+			}
+		}
+		if (hasTopFace)
+			return;
+
+		const float gold[4][3] = {
+			{ offset[0] + model.mins[0], offset[1] + model.mins[1], top },
+			{ offset[0] + model.maxs[0], offset[1] + model.mins[1], top },
+			{ offset[0] + model.maxs[0], offset[1] + model.maxs[1], top },
+			{ offset[0] + model.mins[0], offset[1] + model.maxs[1], top }
+		};
+		const int base = static_cast<int>(out.verts.size() / 3);
+		for (int i = 0; i < 4; i++)
+		{
+			float point[3];
+			ToRecast(gold[i], point);
+			out.verts.insert(out.verts.end(), point, point + 3);
+		}
+
+		out.tris.push_back(base);
+		out.tris.push_back(base + 1);
+		out.tris.push_back(base + 2);
+		out.triOwners.push_back(ownerId);
+		out.tris.push_back(base);
+		out.tris.push_back(base + 2);
+		out.tris.push_back(base + 3);
+		out.triOwners.push_back(ownerId);
+	}
+
 
 	struct ObstaclePoint
 	{
@@ -466,6 +533,8 @@ namespace
 				// contribute walkable faces and block floors through their solid
 				// volume. Their own faces are exempt from their obstacle.
 				AddModel(bsp, header, modelIndex, origin, out, directBrushAngles, ownerId);
+				if (className == "func_button")
+					AddButtonBoundsFloor(bsp, header, modelIndex, origin, ownerId, out);
 				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 			}
 			else
@@ -2483,7 +2552,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 36;
+		const unsigned int version = 37;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -2516,7 +2585,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 36 &&
+			magic == 0x4D4E5753 && version == 37 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
