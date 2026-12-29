@@ -348,7 +348,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 		// still load automatically; a missing or stale cache is rebuilt only when an
 		// administrator explicitly runs npc_navmesh_generate.
 		LogToFile("[NavMesh] No usable cached mesh at %s; automatic generation is disabled", navPath);
-		ALERT(at_console, "[NavMesh] No usable cached mesh. Run npc_navmesh_generate to build manually.\\n");
+		ALERT(at_console, "[NavMesh] No usable cached mesh. Run npc_navmesh_generate to build manually.\n");
 		return;
 	}
 
