@@ -231,16 +231,55 @@ void NPC::Spawn(Vector origin)
 	}
 	else
 	{
-		// A spawn can be valid even when its floor was filtered out of the
-		// navmesh. Use a vertical hull trace as a spawn-only floor fallback.
-		TraceResult floorTrace;
-		TraceHull(pev->origin, pev->origin - Vector(0.0f, 0.0f, 4096.0f),
-			ignore_monsters, human_hull, m_iEntity, &floorTrace);
-		if (!floorTrace.fStartSolid && !floorTrace.fAllSolid && floorTrace.flFraction < 1.0f)
+		// A spawn can be valid even when its floor is not represented in the
+		// navmesh. Trace five points across the foot print so SOLID_BSP brush
+		// entities (including func_button tops) can provide spawn support too.
+		const float minX = pev->origin.x + pev->mins.x + 2.0f;
+		const float maxX = pev->origin.x + pev->maxs.x - 2.0f;
+		const float minY = pev->origin.y + pev->mins.y + 2.0f;
+		const float maxY = pev->origin.y + pev->maxs.y - 2.0f;
+		const float sampleX[5] = { pev->origin.x, minX, maxX, minX, maxX };
+		const float sampleY[5] = { pev->origin.y, minY, minY, maxY, maxY };
+		const float startZ = pev->origin.z + pev->maxs.z + 2.0f;
+		const float endZ = pev->origin.z + pev->mins.z - 4096.0f;
+		float floorOrigins[5];
+		edict_t *floorEntities[5];
+		int supportCount = 0;
+
+		for (int sample = 0; sample < 5; sample++)
 		{
-			SET_ORIGIN(m_iEntity, floorTrace.vecEndPos);
+			TraceResult floorTrace;
+			TraceLine(Vector(sampleX[sample], sampleY[sample], startZ),
+				Vector(sampleX[sample], sampleY[sample], endZ),
+				ignore_monsters, m_iEntity, &floorTrace);
+			if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
+				floorTrace.flFraction >= 1.0f || floorTrace.vecPlaneNormal.z <= 0.5f)
+				continue;
+			if (!FNullEnt(floorTrace.pHit) && floorTrace.pHit != INDEXENT(0) &&
+				floorTrace.pHit->v.solid != SOLID_BSP)
+				continue;
+
+			const float floorOrigin = floorTrace.vecEndPos.z - pev->mins.z;
+			int insert = supportCount;
+			while (insert > 0 && floorOrigins[insert - 1] > floorOrigin)
+			{
+				floorOrigins[insert] = floorOrigins[insert - 1];
+				floorEntities[insert] = floorEntities[insert - 1];
+				insert--;
+			}
+			floorOrigins[insert] = floorOrigin;
+			floorEntities[insert] = floorTrace.pHit;
+			supportCount++;
+		}
+
+		if (supportCount > 0)
+		{
+			const int median = (supportCount - 1) / 2;
+			pev->origin.z = floorOrigins[median];
+			SET_ORIGIN(m_iEntity, pev->origin);
 			pev->flags |= FL_ONGROUND;
-			pev->groundentity = FNullEnt(floorTrace.pHit) ? INDEXENT(0) : floorTrace.pHit;
+			pev->groundentity = FNullEnt(floorEntities[median]) ?
+				INDEXENT(0) : floorEntities[median];
 		}
 	}
 
@@ -709,10 +748,9 @@ namespace
 	// one ray may fall through a seam even though the remaining footprint is
 	// still supported. As with target support, use center plus four inner corners.
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
-		Vector &supported)
+		Vector &supported, float maxDrop = 32.0f)
 	{
 		const float stepHeight = 17.0f;
-		const float maxDrop = 32.0f;
 
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
 		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
@@ -1058,12 +1096,21 @@ void NPC::MoveIgnoringWorld(void)
 			}
 			else
 			{
-				// If the center happens to be over a plank seam, check the whole
-				// foot footprint before allowing gravity to carry the NPC through.
+				// If the center hull misses a button/plank seam, sample the
+				// entire foot print against world and SOLID_BSP surfaces before
+				// falling back to synthetic navmesh support.
 				Vector supported;
 				const float fallDistance = fabsf(newVelocity * frameTime) + 16.0f;
 				const float verticalRange = fallDistance > 48.0f ? fallDistance : 48.0f;
-				if (FindNavMeshSupport(m_iEntity, falling, supported,
+				if (FindWalkableSupport(m_iEntity, falling, position, supported, verticalRange) &&
+					supported.z + pev->mins.z <= oldFoot + 0.5f &&
+					supported.z + pev->mins.z >= newFoot - 0.5f)
+				{
+					falling.z = supported.z;
+					m_worldClipVerticalVelocity = 0.0f;
+					grounded = true;
+				}
+				else if (FindNavMeshSupport(m_iEntity, falling, supported,
 					verticalRange, verticalRange, verticalRange) &&
 					supported.z + pev->mins.z <= oldFoot + 0.5f &&
 					supported.z + pev->mins.z >= newFoot - 0.5f)
