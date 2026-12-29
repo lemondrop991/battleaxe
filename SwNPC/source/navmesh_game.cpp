@@ -8,7 +8,7 @@ static char s_cvarValue[] = "2";
 static cvar_t s_cvar = { s_cvarName, s_cvarValue };
 
 static char s_debugName[] = "npc_navmesh_debug";
-static char s_debugValue[] = "0";
+static char s_debugValue[] = "1";
 static cvar_t s_debugCvar = { s_debugName, s_debugValue, FCVAR_ARCHIVE };
 
 static char s_debugRadiusName[] = "npc_navmesh_debug_radius";
@@ -92,12 +92,14 @@ static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
 static int s_debugBeamsRemaining = 0;
+static int s_debugBeamsDrawn = 0;
 
 static bool ConsumeNavMeshDebugBeam(void)
 {
 	if (s_debugBeamsRemaining <= 0)
 		return false;
 	--s_debugBeamsRemaining;
+	++s_debugBeamsDrawn;
 	return true;
 }
 static const int NAVMESH_TE_TEXTMESSAGE = 29;
@@ -178,8 +180,9 @@ float NavMeshCornerClearance(void)
 static void PrintNavMeshSettings(void)
 {
 	const swnav::BuildSettings s = ReadNavMeshBuildSettings();
-	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug %d, radius %.0f, max_beams %d\n",
-		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0,
+	ALERT(at_console, "[NavMesh] generator %s (npc_navmesh 0=off, 1=legacy Recast, 2=direct BSP floors), debug mode %d (1=walkable, 2=crouch, 3=both), radius %.0f, max_beams %d\n",
+		s.generatorMode == 2 ? "direct BSP" : "Recast",
+		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugName), 1, 3),
 		ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f),
 		ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 128));
 	if (s.generatorMode == 2)
@@ -506,6 +509,7 @@ static void DrawPolygonOutline(const swnav::Point *vertices, int count,
 {
 	if (!vertices || count < 3 || count > s_debugBeamsRemaining) return;
 	s_debugBeamsRemaining -= count;
+	s_debugBeamsDrawn += count;
 	for (int edge = 0; edge < count; edge++)
 	{
 		const swnav::Point &a = vertices[edge], &b = vertices[(edge + 1) % count];
@@ -634,18 +638,20 @@ static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
 	if (polygonId == s_lastDebugPolygon && gpGlobals->time < s_nextDebugInfoTime)
 		return;
 
-	char message[160];
+	char message[192];
 	if (onPolygon)
 	{
 		_snprintf(message, sizeof(message) - 1,
-			"POLYGON #%d\nCONNECTED: %d\nVERTICES: %d  %s",
+			"POLYGON #%d\nCONNECTED: %d\nVERTICES: %d  %s\nBEAMS DRAWN: %d",
 			info.polygonIndex + 1, info.connectedPolygons,
-			info.vertexCount, info.crouch ? "CROUCH" : "STAND");
+			info.vertexCount, info.crouch ? "CROUCH" : "STAND", s_debugBeamsDrawn);
 		message[sizeof(message) - 1] = 0;
 	}
 	else
 	{
-		strcpy(message, "NO NAVMESH POLYGON");
+		_snprintf(message, sizeof(message) - 1,
+			"NO NAVMESH POLYGON\nBEAMS DRAWN: %d", s_debugBeamsDrawn);
+		message[sizeof(message) - 1] = 0;
 	}
 
 	// TE_TEXTMESSAGE uses 13.3 screen coordinates and 8.8 time values.
@@ -706,9 +712,11 @@ void NavMeshFrame(void)
 		s_nextDrawTime <= gpGlobals->time && IsValidPlayer(g_hostEntity))
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
+		const int debugMode = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugName), 1, 3);
 		const float debugRadius = ClampNavMeshFloat(CVAR_GET_FLOAT(s_debugRadiusName), 64.0f, 4096.0f);
 		const int maxBeams = ClampNavMeshInt(CVAR_GET_FLOAT(s_debugMaxBeamsName), 24, 128);
 		s_debugBeamsRemaining = maxBeams;
+		s_debugBeamsDrawn = 0;
 
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
@@ -720,35 +728,60 @@ void NavMeshFrame(void)
 		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
 		DrawAimCross(aimPoint);
 
-		// Crouch regions get first claim on their reserved budget. Selection,
-		// connections and then nearby walkable areas use the remaining beams.
-		const int initialBudget = s_debugBeamsRemaining;
-		const int selectedReserve = maxBeams / 3 > 8 ? maxBeams / 3 : 8;
-		const int crouchBudget = initialBudget > selectedReserve ? initialBudget - selectedReserve : 0;
-		s_debugBeamsRemaining = crouchBudget;
-		g_navMesh.VisitCrouchPolygonsNear(hitPoint, debugRadius,
-			g_navMesh.CrouchRegionCount(), DrawCrouchOverlayPolygon);
-		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
-			-1, 1, DrawNearbyCrouchPolygon);
-		const int crouchUsed = crouchBudget - s_debugBeamsRemaining;
-		s_debugBeamsRemaining = initialBudget - crouchUsed;
-
 		swnav::PolygonDebugInfo polygonInfo;
-		bool onNavMesh = traceHit && g_navMesh.VisitPolygonAtPointDetailed(
-			hitPoint, polygonInfo, DrawSelectedNavMeshPolygon, DrawNavMeshConnection);
-		if (traceHit && !onNavMesh)
+		const bool showWalkable = debugMode == 1 || debugMode == 3;
+		const bool showCrouch = debugMode == 2 || debugMode == 3;
+
+		// Crouch-only mode spends all available geometry budget on orange
+		// regions. Combined mode reserves room for the selected walkable polygon.
+		if (showCrouch)
 		{
-			Vector groundPosition;
-			if (GetNavMeshDebugGroundPosition(aimPoint, groundPosition))
+			const int initialBudget = s_debugBeamsRemaining;
+			const int selectedReserve = showWalkable ?
+				(maxBeams / 3 > 8 ? maxBeams / 3 : 8) : 0;
+			const int crouchBudget = initialBudget > selectedReserve ?
+				initialBudget - selectedReserve : initialBudget;
+			s_debugBeamsRemaining = crouchBudget;
+
+			g_navMesh.VisitCrouchPolygonsNear(hitPoint, debugRadius,
+				g_navMesh.CrouchRegionCount(), DrawCrouchOverlayPolygon);
+			g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
+				-1, 1, DrawNearbyCrouchPolygon);
+
+			const int crouchUsed = crouchBudget - s_debugBeamsRemaining;
+			s_debugBeamsRemaining = initialBudget - crouchUsed;
+		}
+
+		bool onNavMesh = false;
+		if (traceHit)
+		{
+			// In crouch-only mode, resolve the polygon for the preserved text
+			// display without spending beams on green selection or connections.
+			onNavMesh = g_navMesh.VisitPolygonAtPointDetailed(
+				hitPoint, polygonInfo,
+				showWalkable ? DrawSelectedNavMeshPolygon : 0,
+				showWalkable ? DrawNavMeshConnection : 0);
+			if (!onNavMesh)
 			{
-				const swnav::Point groundPoint = { groundPosition.x, groundPosition.y, groundPosition.z };
-				onNavMesh = g_navMesh.VisitNearestPolygonDetailed(groundPoint,
-					NavMeshDebugLineOfSight, polygonInfo,
-					DrawSelectedNavMeshPolygon, DrawNavMeshConnection);
+				Vector groundPosition;
+				if (GetNavMeshDebugGroundPosition(aimPoint, groundPosition))
+				{
+					const swnav::Point groundPoint = {
+						groundPosition.x, groundPosition.y, groundPosition.z
+					};
+					onNavMesh = g_navMesh.VisitNearestPolygonDetailed(groundPoint,
+						NavMeshDebugLineOfSight, polygonInfo,
+						showWalkable ? DrawSelectedNavMeshPolygon : 0,
+						showWalkable ? DrawNavMeshConnection : 0);
+				}
 			}
 		}
-		g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
-			onNavMesh ? polygonInfo.polygonIndex : -1, 0, DrawNearbyNavMeshPolygon);
+
+		if (showWalkable)
+		{
+			g_navMesh.VisitPolygonsNear(hitPoint, debugRadius, maxBeams * 2,
+				onNavMesh ? polygonInfo.polygonIndex : -1, 0, DrawNearbyNavMeshPolygon);
+		}
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
