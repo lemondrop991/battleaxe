@@ -65,7 +65,10 @@ static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
-static const int NAVMESH_DEBUG_MAX_EDGES = 48;
+static const int NAVMESH_DEBUG_MAX_EDGES = 24;
+static const int NAVMESH_TE_TEXTMESSAGE = 29;
+static int s_lastDebugPolygon = -2;
+static float s_nextDebugInfoTime = 0.0f;
 static int s_activeNavMeshMode = -1;
 static bool s_directClassificationPending = false;
 static int s_directClassificationCursor = 0;
@@ -423,10 +426,57 @@ static void DrawAimCross(const Vector &point, bool onNavMesh)
 		centre + Vector(0.0f, 0.0f, size), color, 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
-static void DrawPolygonLink(const swnav::Point &a, const swnav::Point &b)
+static void DrawSelectedPolygonEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 {
+	(void)crouch;
 	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 3.0f), Vector(b.x, b.y, b.z + 3.0f),
-		Color(255, 255, 0, 235), 7, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+		Color(0, 255, 0, 255), 8, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+}
+
+static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
+{
+	const int polygonId = onPolygon ? info.polygonIndex : -1;
+	if (polygonId == s_lastDebugPolygon && gpGlobals->time < s_nextDebugInfoTime)
+		return;
+
+	char message[160];
+	if (onPolygon)
+	{
+		_snprintf(message, sizeof(message) - 1,
+			"POLYGON #%d\nCONNECTED: %d\nVERTICES: %d  %s",
+			info.polygonIndex + 1, info.connectedPolygons,
+			info.vertexCount, info.crouch ? "CROUCH" : "STAND");
+		message[sizeof(message) - 1] = 0;
+	}
+	else
+	{
+		strcpy(message, "NO NAVMESH POLYGON");
+	}
+
+	// TE_TEXTMESSAGE uses 13.3 screen coordinates and 8.8 time values.
+	// Keep it in the top-left so it never covers the aim point.
+	g_engfuncs.pfnMessageBegin(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, null, g_hostEntity);
+	g_engfuncs.pfnWriteByte(NAVMESH_TE_TEXTMESSAGE);
+	g_engfuncs.pfnWriteByte(3); // Dedicated debug channel.
+	g_engfuncs.pfnWriteShort(164); // X = 0.02.
+	g_engfuncs.pfnWriteShort(410); // Y = 0.05.
+	g_engfuncs.pfnWriteByte(0); // Fade in/out.
+	g_engfuncs.pfnWriteByte(onPolygon ? 170 : 255);
+	g_engfuncs.pfnWriteByte(onPolygon ? 255 : 110);
+	g_engfuncs.pfnWriteByte(onPolygon ? 170 : 110);
+	g_engfuncs.pfnWriteByte(255);
+	g_engfuncs.pfnWriteByte(0);
+	g_engfuncs.pfnWriteByte(0);
+	g_engfuncs.pfnWriteByte(0);
+	g_engfuncs.pfnWriteByte(0);
+	g_engfuncs.pfnWriteShort(13);  // 0.05s fade in.
+	g_engfuncs.pfnWriteShort(51);  // 0.20s fade out.
+	g_engfuncs.pfnWriteShort(256); // 1.00s hold; refresh twice per second.
+	g_engfuncs.pfnWriteString(message);
+	g_engfuncs.pfnMessageEnd();
+
+	s_lastDebugPolygon = polygonId;
+	s_nextDebugInfoTime = gpGlobals->time + 0.5f;
 }
 
 void NavMeshFrame(void)
@@ -506,8 +556,8 @@ void NavMeshFrame(void)
 	{
 		s_nextDrawTime = gpGlobals->time + NAVMESH_DEBUG_UPDATE_INTERVAL;
 
-		// Centre the debug overlay on the surface under the crosshair,
-		// rather than following the player's feet.
+		// Keep the cursor at the exact BSP trace point. The selected polygon
+		// inspector uses point-in-polygon containment, not nearest-poly snapping.
 		const Vector eye = g_hostEntity->v.origin + g_hostEntity->v.view_ofs;
 		MakeVectors(g_hostEntity->v.v_angle);
 		const Vector aimEnd = eye + gpGlobals->v_forward * 8192.0f;
@@ -516,17 +566,11 @@ void NavMeshFrame(void)
 		const Vector aimPoint = tr.flFraction < 1.0f ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point centre = { aimPoint.x, aimPoint.y, aimPoint.z };
 
-		// Resolve the nearest usable surface first and send the cross before
-		// decorative edge/link beams. GoldSrc can drop later temp entities when
-		// too many TE_BEAMPOINTS messages are sent in one update.
-		swnav::Point navSurface;
-		const bool onNavMesh = g_navMesh.VisitPolygonLinks(centre, navSurface, 0);
-		const Vector marker = onNavMesh ?
-			Vector(navSurface.x, navSurface.y, navSurface.z) : aimPoint;
-		DrawAimCross(marker, onNavMesh);
-
 		g_navMesh.VisitEdgesNear(centre, 240.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
-		if (onNavMesh)
-			g_navMesh.VisitPolygonLinks(centre, navSurface, DrawPolygonLink);
+		swnav::PolygonDebugInfo polygonInfo;
+		const bool onNavMesh = g_navMesh.VisitPolygonAtPoint(
+			centre, polygonInfo, DrawSelectedPolygonEdge);
+		DrawAimCross(aimPoint, onNavMesh);
+		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}
 }
