@@ -28,6 +28,11 @@ namespace
 	const float AGENT_RADIUS = 20.0f;
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
+	const float CROUCH_CELL_SIZE = 16.0f;
+	const int MAX_CROUCH_SAMPLES = 150000;
+	const int MAX_CROUCH_REGIONS = 100000;
+	const int MAX_CROUCH_CEILINGS = 100000;
+	const size_t MAX_CROUCH_GRID_REFERENCES = 750000;
 	const float MAX_CLIMB = 17.0f;
 	const int SF_BREAK_TRIGGER_ONLY = 1;
 
@@ -3828,6 +3833,446 @@ namespace
 		return true;
 	}
 
+
+	// Independent crouch overlay. The old clipping approach repeatedly split
+	// source floor polygons by ceiling fragments. This version never modifies
+	// navmesh geometry: it samples fixed-size cells on already-built Detour
+	// polygons and stores only complete cells which lie inside walkable space.
+	struct CrouchCeiling
+	{
+		std::vector<DirectFootprintPoint> footprint;
+		float minX, maxX, minZ, maxZ;
+		float heightX, heightZ, heightOffset;
+		float orientation;
+	};
+
+	typedef std::unordered_map<unsigned long long, std::vector<int> > CrouchCeilingGrid;
+
+	unsigned long long CrouchCellKey(int x, int z)
+	{
+		return (static_cast<unsigned long long>(static_cast<unsigned int>(x)) << 32) |
+			static_cast<unsigned int>(z);
+	}
+
+	float CrouchFootprintCross(const DirectFootprintPoint &a,
+		const DirectFootprintPoint &b, const DirectFootprintPoint &c)
+	{
+		return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+	}
+
+	bool BuildCrouchCeiling(const float *a, const float *b, const float *c,
+		float slopeCosine, CrouchCeiling &out)
+	{
+		const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+		const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+		const float normal[3] = {
+			ab[1] * ac[2] - ab[2] * ac[1],
+			ab[2] * ac[0] - ab[0] * ac[2],
+			ab[0] * ac[1] - ab[1] * ac[0]
+		};
+		const float length = sqrtf(normal[0] * normal[0] +
+			normal[1] * normal[1] + normal[2] * normal[2]);
+		if (length <= 0.001f || normal[1] / length > -slopeCosine)
+			return false;
+
+		const float planeD = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2];
+		out.heightX = -normal[0] / normal[1];
+		out.heightZ = -normal[2] / normal[1];
+		out.heightOffset = planeD / normal[1];
+
+		// Expand each downward-facing triangle by the player's square horizontal
+		// hull. The hull is used only for the overhead test; it does not change
+		// the underlying Detour polygon or allow cells outside it.
+		std::vector<DirectFootprintPoint> points;
+		points.reserve(12);
+		const float *vertices[3] = { a, b, c };
+		for (int vertex = 0; vertex < 3; vertex++)
+		{
+			for (int corner = 0; corner < 4; corner++)
+			{
+				points.push_back(DirectFootprintPoint{
+					vertices[vertex][0] + ((corner & 1) ? AGENT_RADIUS : -AGENT_RADIUS),
+					vertices[vertex][2] + ((corner & 2) ? AGENT_RADIUS : -AGENT_RADIUS)
+				});
+			}
+		}
+
+		std::sort(points.begin(), points.end(),
+			[](const DirectFootprintPoint &left, const DirectFootprintPoint &right)
+			{
+				return left.x < right.x || (left.x == right.x && left.z < right.z);
+			});
+
+		std::vector<DirectFootprintPoint> hull;
+		hull.reserve(points.size() * 2);
+		for (size_t i = 0; i < points.size(); i++)
+		{
+			while (hull.size() >= 2 &&
+				CrouchFootprintCross(hull[hull.size() - 2], hull.back(), points[i]) <= 0.00001f)
+				hull.pop_back();
+			hull.push_back(points[i]);
+		}
+		const size_t lower = hull.size();
+		for (size_t i = points.size() - 1; i-- > 0;)
+		{
+			while (hull.size() > lower &&
+				CrouchFootprintCross(hull[hull.size() - 2], hull.back(), points[i]) <= 0.00001f)
+				hull.pop_back();
+			hull.push_back(points[i]);
+		}
+		if (hull.size() > 1)
+			hull.pop_back();
+		if (hull.size() < 3)
+			return false;
+
+		out.footprint.swap(hull);
+		out.minX = out.minZ = FLT_MAX;
+		out.maxX = out.maxZ = -FLT_MAX;
+		double signedArea = 0.0;
+		for (size_t i = 0; i < out.footprint.size(); i++)
+		{
+			const DirectFootprintPoint &p = out.footprint[i];
+			const DirectFootprintPoint &next = out.footprint[(i + 1) % out.footprint.size()];
+			out.minX = fminf(out.minX, p.x);
+			out.maxX = fmaxf(out.maxX, p.x);
+			out.minZ = fminf(out.minZ, p.z);
+			out.maxZ = fmaxf(out.maxZ, p.z);
+			signedArea += static_cast<double>(p.x) * next.z -
+				static_cast<double>(next.x) * p.z;
+		}
+		out.orientation = signedArea >= 0.0 ? 1.0f : -1.0f;
+		return true;
+	}
+
+	bool CrouchCeilingContains(const CrouchCeiling &ceiling, float x, float z)
+	{
+		if (x < ceiling.minX - 0.01f || x > ceiling.maxX + 0.01f ||
+			z < ceiling.minZ - 0.01f || z > ceiling.maxZ + 0.01f)
+			return false;
+
+		for (size_t i = 0; i < ceiling.footprint.size(); i++)
+		{
+			const DirectFootprintPoint &a = ceiling.footprint[i];
+			const DirectFootprintPoint &b = ceiling.footprint[(i + 1) % ceiling.footprint.size()];
+			const float cross = (b.x - a.x) * (z - a.z) -
+				(b.z - a.z) * (x - a.x);
+			if (ceiling.orientation * cross < -0.01f)
+				return false;
+		}
+		return true;
+	}
+
+	bool BuildDirectCrouchOverlay(const Geometry &geometry, dtNavMesh *mesh,
+		float maxSlope, std::vector<std::vector<swnav::Point> > &out)
+	{
+		out.clear();
+		if (!mesh || geometry.tris.empty())
+			return true;
+
+		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		std::vector<CrouchCeiling> ceilings;
+		CrouchCeilingGrid ceilingGrid;
+		std::vector<int> broadCeilings;
+		size_t gridReferences = 0;
+
+		// Build a spatial lookup once. Ceiling fan triangles remain independent,
+		// but their overlaps only affect a point query: they never split polygons
+		// or create additional fragments.
+		for (size_t tri = 0; tri + 2 < geometry.tris.size(); tri += 3)
+		{
+			const int ia = geometry.tris[tri];
+			const int ib = geometry.tris[tri + 1];
+			const int ic = geometry.tris[tri + 2];
+			if (ia < 0 || ib < 0 || ic < 0 ||
+				static_cast<size_t>(ia * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(ib * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(ic * 3 + 2) >= geometry.verts.size())
+				continue;
+
+			CrouchCeiling ceiling;
+			if (!BuildCrouchCeiling(&geometry.verts[ia * 3],
+				&geometry.verts[ib * 3], &geometry.verts[ic * 3],
+				slopeCosine, ceiling))
+				continue;
+
+			if (ceilings.size() >= MAX_CROUCH_CEILINGS)
+				return false;
+
+			const int index = static_cast<int>(ceilings.size());
+			ceilings.push_back(ceiling);
+			const int x0 = static_cast<int>(floorf(ceiling.minX / 512.0f));
+			const int x1 = static_cast<int>(floorf(ceiling.maxX / 512.0f));
+			const int z0 = static_cast<int>(floorf(ceiling.minZ / 512.0f));
+			const int z1 = static_cast<int>(floorf(ceiling.maxZ / 512.0f));
+			const long long cells = static_cast<long long>(x1 - x0 + 1) *
+				static_cast<long long>(z1 - z0 + 1);
+			if (cells > 256)
+			{
+				if (broadCeilings.size() >= 2048)
+					return false;
+				broadCeilings.push_back(index);
+				continue;
+			}
+
+			if (gridReferences + static_cast<size_t>(cells) > MAX_CROUCH_GRID_REFERENCES)
+				return false;
+			for (int x = x0; x <= x1; x++)
+			{
+				for (int z = z0; z <= z1; z++)
+				{
+					ceilingGrid[CrouchCellKey(x, z)].push_back(index);
+					gridReferences++;
+				}
+			}
+		}
+
+		if (ceilings.empty())
+			return true;
+
+		const dtMeshTile *tile = mesh->getTile(0);
+		if (!tile || !tile->header || !tile->verts || !tile->polys)
+			return false;
+
+		std::vector<int> marks(ceilings.size(), -1);
+		std::vector<int> candidates;
+		candidates.reserve(broadCeilings.size() + 32);
+		int sampleMark = 0;
+		int samples = 0;
+
+		for (int polyIndex = 0; polyIndex < tile->header->polyCount; polyIndex++)
+		{
+			const dtPoly &poly = tile->polys[polyIndex];
+			if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount < 3)
+				continue;
+
+			const float *polyVertices[DT_VERTS_PER_POLYGON];
+			float minX = FLT_MAX, maxX = -FLT_MAX;
+			float minZ = FLT_MAX, maxZ = -FLT_MAX;
+			double signedArea = 0.0;
+			for (int vertex = 0; vertex < poly.vertCount; vertex++)
+			{
+				const int index = poly.verts[vertex];
+				if (index >= tile->header->vertCount)
+					return false;
+				polyVertices[vertex] = &tile->verts[index * 3];
+				const float *p = polyVertices[vertex];
+				const float *next = &tile->verts[poly.verts[(vertex + 1) % poly.vertCount] * 3];
+				minX = fminf(minX, p[0]);
+				maxX = fmaxf(maxX, p[0]);
+				minZ = fminf(minZ, p[2]);
+				maxZ = fmaxf(maxZ, p[2]);
+				signedArea += static_cast<double>(p[0]) * next[2] -
+					static_cast<double>(next[0]) * p[2];
+			}
+			if (fabs(signedArea) <= 0.001)
+				continue;
+			const float orientation = signedArea > 0.0 ? 1.0f : -1.0f;
+
+			// Find a non-degenerate triangle for the polygon's floor plane.
+			const float *planeA = polyVertices[0];
+			float normal[3] = { 0.0f, 0.0f, 0.0f };
+			bool hasFloorPlane = false;
+			for (int i = 1; i + 1 < poly.vertCount; i++)
+			{
+				const float *b = polyVertices[i];
+				const float *c = polyVertices[i + 1];
+				const float ab[3] = { b[0] - planeA[0], b[1] - planeA[1], b[2] - planeA[2] };
+				const float ac[3] = { c[0] - planeA[0], c[1] - planeA[1], c[2] - planeA[2] };
+				normal[0] = ab[1] * ac[2] - ab[2] * ac[1];
+				normal[1] = ab[2] * ac[0] - ab[0] * ac[2];
+				normal[2] = ab[0] * ac[1] - ab[1] * ac[0];
+				if (fabsf(normal[1]) > 0.001f)
+				{
+					hasFloorPlane = true;
+					break;
+				}
+			}
+			if (!hasFloorPlane)
+				continue;
+
+			const float planeD = normal[0] * planeA[0] +
+				normal[1] * planeA[1] + normal[2] * planeA[2];
+			const float floorX = -normal[0] / normal[1];
+			const float floorZ = -normal[2] / normal[1];
+			const float floorOffset = planeD / normal[1];
+
+			const int cellX0 = static_cast<int>(floorf(minX / CROUCH_CELL_SIZE));
+			const int cellX1 = static_cast<int>(floorf(maxX / CROUCH_CELL_SIZE));
+			const int cellZ0 = static_cast<int>(floorf(minZ / CROUCH_CELL_SIZE));
+			const int cellZ1 = static_cast<int>(floorf(maxZ / CROUCH_CELL_SIZE));
+
+			for (int cellX = cellX0; cellX <= cellX1; cellX++)
+			{
+				for (int cellZ = cellZ0; cellZ <= cellZ1; cellZ++)
+				{
+					if (++samples > MAX_CROUCH_SAMPLES)
+					{
+						out.clear();
+						return false;
+					}
+
+					const float x0 = cellX * CROUCH_CELL_SIZE;
+					const float x1 = x0 + CROUCH_CELL_SIZE;
+					const float z0 = cellZ * CROUCH_CELL_SIZE;
+					const float z1 = z0 + CROUCH_CELL_SIZE;
+					const float centreX = (x0 + x1) * 0.5f;
+					const float centreZ = (z0 + z1) * 0.5f;
+
+					// The cell centre must sit on this navmesh polygon.
+					bool centreInside = true;
+					for (int edge = 0; edge < poly.vertCount; edge++)
+					{
+						const float *a = polyVertices[edge];
+						const float *b = polyVertices[(edge + 1) % poly.vertCount];
+						const float edgeX = b[0] - a[0];
+						const float edgeZ = b[2] - a[2];
+						const float cross = edgeX * (centreZ - a[2]) -
+							edgeZ * (centreX - a[0]);
+						const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
+						if (orientation * cross < -0.05f * edgeLength)
+						{
+							centreInside = false;
+							break;
+						}
+					}
+					if (!centreInside)
+						continue;
+
+					const float floorHeight = floorX * centreX +
+						floorZ * centreZ + floorOffset;
+					const int queryX = static_cast<int>(floorf(centreX / 512.0f));
+					const int queryZ = static_cast<int>(floorf(centreZ / 512.0f));
+					const unsigned long long key = CrouchCellKey(queryX, queryZ);
+					candidates.clear();
+					for (size_t i = 0; i < broadCeilings.size(); i++)
+					{
+						const int index = broadCeilings[i];
+						marks[index] = sampleMark;
+						candidates.push_back(index);
+					}
+					CrouchCeilingGrid::const_iterator bucket = ceilingGrid.find(key);
+					if (bucket != ceilingGrid.end())
+					{
+						for (size_t i = 0; i < bucket->second.size(); i++)
+						{
+							const int index = bucket->second[i];
+							if (marks[index] != sampleMark)
+							{
+								marks[index] = sampleMark;
+								candidates.push_back(index);
+							}
+						}
+					}
+
+					float nearestClearance = FLT_MAX;
+					for (size_t i = 0; i < candidates.size(); i++)
+					{
+						const CrouchCeiling &ceiling = ceilings[candidates[i]];
+						if (!CrouchCeilingContains(ceiling, centreX, centreZ))
+							continue;
+
+						// A sloped ceiling is checked against the lowest point across
+						// the square hull, not merely the player's origin.
+						const float hullSlopeAllowance = AGENT_RADIUS *
+							(fabsf(ceiling.heightX) + fabsf(ceiling.heightZ));
+						const float ceilingHeight = ceiling.heightX * centreX +
+							ceiling.heightZ * centreZ + ceiling.heightOffset - hullSlopeAllowance;
+						const float clearance = ceilingHeight - floorHeight;
+						if (clearance > 0.5f && clearance < nearestClearance)
+							nearestClearance = clearance;
+					}
+					sampleMark++;
+
+					if (nearestClearance < CROUCH_HEIGHT - 0.01f ||
+						nearestClearance > STAND_HEIGHT + 0.01f)
+						continue;
+
+					// All four cell corners must also be inside the source Detour
+					// polygon. This avoids clipping and prevents overlay spill.
+					const float cornerX[4] = { x0, x1, x1, x0 };
+					const float cornerZ[4] = { z0, z0, z1, z1 };
+					bool wholeCellInside = true;
+					for (int corner = 0; corner < 4 && wholeCellInside; corner++)
+					{
+						for (int edge = 0; edge < poly.vertCount; edge++)
+						{
+							const float *a = polyVertices[edge];
+							const float *b = polyVertices[(edge + 1) % poly.vertCount];
+							const float edgeX = b[0] - a[0];
+							const float edgeZ = b[2] - a[2];
+							const float cross = edgeX * (cornerZ[corner] - a[2]) -
+								edgeZ * (cornerX[corner] - a[0]);
+							const float edgeLength = sqrtf(edgeX * edgeX + edgeZ * edgeZ);
+							if (orientation * cross < -0.05f * edgeLength)
+							{
+								wholeCellInside = false;
+								break;
+							}
+						}
+					}
+					if (!wholeCellInside)
+						continue;
+					if (out.size() >= MAX_CROUCH_REGIONS)
+					{
+						out.clear();
+						return false;
+					}
+
+					std::vector<swnav::Point> region(4);
+					for (int corner = 0; corner < 4; corner++)
+					{
+						const float height = floorX * cornerX[corner] +
+							floorZ * cornerZ[corner] + floorOffset;
+						const float recast[3] = { cornerX[corner], height, cornerZ[corner] };
+						region[corner] = ToGold(recast);
+					}
+					out.push_back(region);
+				}
+			}
+		}
+		return true;
+	}
+
+	bool PointInCrouchPolygon(const std::vector<swnav::Point> &polygon,
+		const swnav::Point &point, float verticalTolerance)
+	{
+		if (polygon.size() < 3)
+			return false;
+
+		float sign = 0.0f;
+		for (size_t i = 0; i < polygon.size(); i++)
+		{
+			const swnav::Point &a = polygon[i];
+			const swnav::Point &b = polygon[(i + 1) % polygon.size()];
+			const float cross = (b.x - a.x) * (point.y - a.y) -
+				(b.y - a.y) * (point.x - a.x);
+			if (fabsf(cross) <= 0.001f)
+				continue;
+			if (sign == 0.0f)
+				sign = cross;
+			else if (sign * cross < -0.001f)
+				return false;
+		}
+
+		const swnav::Point &a = polygon[0];
+		float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+		for (size_t i = 1; i + 1 < polygon.size(); i++)
+		{
+			const swnav::Point &b = polygon[i];
+			const swnav::Point &c = polygon[i + 1];
+			nx = (b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y);
+			ny = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
+			nz = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+			if (fabsf(nz) > 0.0001f)
+				break;
+		}
+		if (fabsf(nz) <= 0.0001f)
+			return false;
+		const float expectedHeight = a.z -
+			(nx * (point.x - a.x) + ny * (point.y - a.y)) / nz;
+		return fabsf(expectedHeight - point.z) <= verticalTolerance;
+	}
+
 	// Owns the Recast working data so that every exit path frees it.
 	struct BuildData
 	{
@@ -3898,18 +4343,27 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 57;
+		const unsigned int version = 58;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
 		if (!file)
 			return false;
 
-		const bool ok = fwrite(&magic, sizeof(magic), 1, file) == 1 &&
+		const unsigned int regionCount = static_cast<unsigned int>(m_crouchPolygons.size());
+		bool ok = regionCount <= MAX_CROUCH_REGIONS &&
+			fwrite(&magic, sizeof(magic), 1, file) == 1 &&
 			fwrite(&version, sizeof(version), 1, file) == 1 &&
 			fwrite(&settingsHash, sizeof(settingsHash), 1, file) == 1 &&
 			fwrite(&tile->dataSize, sizeof(tile->dataSize), 1, file) == 1 &&
-			fwrite(tile->data, 1, tile->dataSize, file) == (size_t)tile->dataSize;
+			fwrite(tile->data, 1, tile->dataSize, file) == (size_t)tile->dataSize &&
+			fwrite(&regionCount, sizeof(regionCount), 1, file) == 1;
+		for (size_t i = 0; ok && i < m_crouchPolygons.size(); i++)
+		{
+			const std::vector<Point> &polygon = m_crouchPolygons[i];
+			ok = polygon.size() == 4 &&
+				fwrite(&polygon[0], sizeof(Point), polygon.size(), file) == polygon.size();
+		}
 		fclose(file);
 		return ok;
 	}
@@ -3926,18 +4380,43 @@ namespace swnav
 			return false;
 
 		unsigned int magic = 0, version = 0, savedSettingsHash = 0;
+		unsigned int regionCount = 0;
 		int dataSize = 0;
 		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 57 &&
+			magic == 0x4D4E5753 && version == 58 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
 		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
 		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
 			ok = false;
+
+		std::vector<std::vector<Point> > loadedRegions;
+		if (ok && fread(&regionCount, sizeof(regionCount), 1, file) != 1)
+			ok = false;
+		if (ok && regionCount > MAX_CROUCH_REGIONS)
+			ok = false;
+		for (unsigned int i = 0; ok && i < regionCount; i++)
+		{
+			std::vector<Point> polygon(4);
+			if (fread(&polygon[0], sizeof(Point), polygon.size(), file) != polygon.size())
+			{
+				ok = false;
+				break;
+			}
+			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+			{
+				const Point &p = polygon[vertex];
+				if (p.x != p.x || p.y != p.y || p.z != p.z ||
+					fabsf(p.x) > 32768.0f || fabsf(p.y) > 32768.0f || fabsf(p.z) > 32768.0f)
+					ok = false;
+			}
+			if (ok)
+				loadedRegions.push_back(polygon);
+		}
 		fclose(file);
 
 		if (!ok)
@@ -3963,6 +4442,8 @@ namespace swnav
 			Clear();
 			return false;
 		}
+		m_crouchPolygons.swap(loadedRegions);
+		RebuildCrouchLookup();
 		return true;
 	}
 
@@ -3972,6 +4453,8 @@ namespace swnav
 		dtFreeNavMesh(m_mesh);
 		m_query = 0;
 		m_mesh = 0;
+		m_crouchPolygons.clear();
+		m_crouchCellRefs.clear();
 	}
 
 	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
@@ -4040,6 +4523,11 @@ namespace swnav
 				Clear();
 				return Fail(error, errorSize, "direct generator: Detour query initialization failed");
 			}
+
+			if (!BuildDirectCrouchOverlay(geometry, static_cast<dtNavMesh *>(m_mesh),
+				settings.maxSlope, m_crouchPolygons))
+				m_crouchPolygons.clear();
+			RebuildCrouchLookup();
 			return true;
 		}
 
@@ -4260,6 +4748,110 @@ namespace swnav
 		return tile->header ? tile->header->polyCount : 0;
 	}
 
+	void NavMesh::RebuildCrouchLookup(void)
+	{
+		m_crouchCellRefs.clear();
+		m_crouchCellRefs.reserve(m_crouchPolygons.size());
+		for (size_t i = 0; i < m_crouchPolygons.size(); i++)
+		{
+			const std::vector<Point> &polygon = m_crouchPolygons[i];
+			if (polygon.size() != 4)
+				continue;
+
+			float centreX = 0.0f;
+			float centreRecastZ = 0.0f;
+			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+			{
+				centreX += polygon[vertex].x * 0.25f;
+				centreRecastZ -= polygon[vertex].y * 0.25f;
+			}
+			CrouchCellRef ref;
+			ref.key = CrouchCellKey(
+				static_cast<int>(floorf(centreX / CROUCH_CELL_SIZE)),
+				static_cast<int>(floorf(centreRecastZ / CROUCH_CELL_SIZE)));
+			ref.polygonIndex = static_cast<int>(i);
+			m_crouchCellRefs.push_back(ref);
+		}
+
+		std::sort(m_crouchCellRefs.begin(), m_crouchCellRefs.end(),
+			[](const CrouchCellRef &left, const CrouchCellRef &right)
+			{
+				return left.key < right.key;
+			});
+	}
+
+	bool NavMesh::IsCrouchAt(const Point &position) const
+	{
+		if (m_crouchCellRefs.empty())
+			return false;
+
+		const int cellX = static_cast<int>(floorf(position.x / CROUCH_CELL_SIZE));
+		const int cellZ = static_cast<int>(floorf(-position.y / CROUCH_CELL_SIZE));
+		const unsigned long long key = CrouchCellKey(cellX, cellZ);
+		std::vector<CrouchCellRef>::const_iterator it = std::lower_bound(
+			m_crouchCellRefs.begin(), m_crouchCellRefs.end(), key,
+			[](const CrouchCellRef &ref, unsigned long long value)
+			{
+				return ref.key < value;
+			});
+		for (; it != m_crouchCellRefs.end() && it->key == key; ++it)
+		{
+			if (it->polygonIndex >= 0 &&
+				static_cast<size_t>(it->polygonIndex) < m_crouchPolygons.size() &&
+				PointInCrouchPolygon(m_crouchPolygons[it->polygonIndex], position, 8.0f))
+				return true;
+		}
+		return false;
+	}
+
+	void NavMesh::VisitCrouchPolygonsNear(const Point &centre, float radius,
+		int maxPolygons, CrouchPolygonVisitor visit) const
+	{
+		if (!visit || radius < 0.0f || maxPolygons <= 0 || m_crouchCellRefs.empty())
+			return;
+
+		const int minX = static_cast<int>(floorf((centre.x - radius) / CROUCH_CELL_SIZE));
+		const int maxX = static_cast<int>(floorf((centre.x + radius) / CROUCH_CELL_SIZE));
+		const int minZ = static_cast<int>(floorf((-centre.y - radius) / CROUCH_CELL_SIZE));
+		const int maxZ = static_cast<int>(floorf((-centre.y + radius) / CROUCH_CELL_SIZE));
+		const float radiusSquared = radius * radius;
+		int drawn = 0;
+
+		for (int x = minX; x <= maxX && drawn < maxPolygons; x++)
+		{
+			for (int z = minZ; z <= maxZ && drawn < maxPolygons; z++)
+			{
+				const unsigned long long key = CrouchCellKey(x, z);
+				std::vector<CrouchCellRef>::const_iterator it = std::lower_bound(
+					m_crouchCellRefs.begin(), m_crouchCellRefs.end(), key,
+					[](const CrouchCellRef &ref, unsigned long long value)
+					{
+						return ref.key < value;
+					});
+				for (; it != m_crouchCellRefs.end() && it->key == key && drawn < maxPolygons; ++it)
+				{
+					if (it->polygonIndex < 0 ||
+						static_cast<size_t>(it->polygonIndex) >= m_crouchPolygons.size())
+						continue;
+					const std::vector<Point> &polygon = m_crouchPolygons[it->polygonIndex];
+					float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+					for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+					{
+						cx += polygon[vertex].x * 0.25f;
+						cy += polygon[vertex].y * 0.25f;
+						cz += polygon[vertex].z * 0.25f;
+					}
+					const float dx = cx - centre.x;
+					const float dy = cy - centre.y;
+					if (fabsf(cz - centre.z) > 72.0f || dx * dx + dy * dy > radiusSquared)
+						continue;
+					visit(&polygon[0], static_cast<int>(polygon.size()));
+					drawn++;
+				}
+			}
+		}
+	}
+
 	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const
 	{
 		if (partial)
@@ -4307,14 +4899,15 @@ namespace swnav
 		m_query->findStraightPath(nearFrom, nearTo, polys, numPolys, straight, flags, refs, &count,
 			maxPoints < 64 ? maxPoints : 64, 0);
 
+		PathPoint basePoints[64];
 		for (int i = 0; i < count; i++)
 		{
-			out[i].pos = ToGold(&straight[i * 3]);
+			basePoints[i].pos = ToGold(&straight[i * 3]);
 			unsigned char area = 0;
 			if (refs[i])
 				m_mesh->getPolyArea(refs[i], &area);
 
-			out[i].crouch = area == AREA_CROUCH;
+			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
 
 			// Keep the generated mesh permissive, but pull intermediate funnel
 			// corners into the centre of their corridor polygon. This gives the
@@ -4328,20 +4921,103 @@ namespace swnav
 					float centre[3];
 					PolyCentre(tile, poly, centre);
 					const swnav::Point middle = ToGold(centre);
-					const float dx = middle.x - out[i].pos.x;
-					const float dy = middle.y - out[i].pos.y;
+					const float dx = middle.x - basePoints[i].pos.x;
+					const float dy = middle.y - basePoints[i].pos.y;
 					const float distance = sqrtf(dx * dx + dy * dy);
 					if (distance > 0.01f)
 					{
 						const float inset = cornerClearance < distance * 0.5f ? cornerClearance : distance * 0.5f;
-						out[i].pos.x += dx / distance * inset;
-						out[i].pos.y += dy / distance * inset;
+						basePoints[i].pos.x += dx / distance * inset;
+						basePoints[i].pos.y += dy / distance * inset;
 					}
 				}
 			}
 		}
 
-		return count;
+		if (m_crouchPolygons.empty())
+		{
+			for (int i = 0; i < count; i++)
+				out[i] = basePoints[i];
+			return count;
+		}
+		if (count <= 0)
+			return 0;
+
+		int written = 0;
+		bool truncated = false;
+		out[written++] = basePoints[0];
+		out[0].crouch = basePoints[0].crouch || IsCrouchAt(out[0].pos);
+
+		for (int segment = 1; segment < count && written < maxPoints; segment++)
+		{
+			const Point &a = basePoints[segment - 1].pos;
+			const Point &b = basePoints[segment].pos;
+			const float dx = b.x - a.x;
+			const float dy = b.y - a.y;
+			const float horizontalDistance = sqrtf(dx * dx + dy * dy);
+			const int steps = horizontalDistance > 0.01f ?
+				static_cast<int>(ceilf(horizontalDistance / 4.0f)) : 1;
+			bool state = out[written - 1].crouch;
+			float previousT = 0.0f;
+
+			for (int sample = 1; sample <= steps && written < maxPoints; sample++)
+			{
+				const float t = static_cast<float>(sample) / steps;
+				Point point = {
+					a.x + dx * t,
+					a.y + dy * t,
+					a.z + (b.z - a.z) * t
+				};
+				const bool nextState = IsCrouchAt(point);
+				if (nextState != state)
+				{
+					float low = previousT;
+					float high = t;
+					for (int iteration = 0; iteration < 10; iteration++)
+					{
+						const float middle = (low + high) * 0.5f;
+						Point probe = {
+							a.x + dx * middle,
+							a.y + dy * middle,
+							a.z + (b.z - a.z) * middle
+						};
+						if (IsCrouchAt(probe) == state)
+							low = middle;
+						else
+							high = middle;
+					}
+
+					const float crossingT = (low + high) * 0.5f;
+					PathPoint crossing;
+					crossing.pos = Point{
+						a.x + dx * crossingT,
+						a.y + dy * crossingT,
+						a.z + (b.z - a.z) * crossingT
+					};
+					crossing.crouch = nextState;
+					out[written++] = crossing;
+					state = nextState;
+				}
+				previousT = t;
+			}
+
+			if (written < maxPoints)
+			{
+				out[written] = basePoints[segment];
+				out[written].crouch = basePoints[segment].crouch ||
+					IsCrouchAt(basePoints[segment].pos);
+				written++;
+			}
+			else
+				truncated = true;
+
+			if (written >= maxPoints && segment + 1 < count)
+				truncated = true;
+		}
+
+		if (truncated && partial)
+			*partial = true;
+		return written;
 	}
 
 	bool NavMesh::RandomPointAround(const Point &centre, float radius, Point &out) const

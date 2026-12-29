@@ -4,6 +4,8 @@
 #ifndef SWNPC_NAVMESH_H
 #define SWNPC_NAVMESH_H
 
+#include <vector>
+
 class dtNavMesh;
 class dtNavMeshQuery;
 
@@ -97,7 +99,12 @@ namespace swnav
 
 		typedef void (*EdgeVisitor)(const Point &a, const Point &b, bool crouch);
 		typedef bool (*PolygonVisibilityTest)(const Point &from, const Point &to);
+		typedef void (*CrouchPolygonVisitor)(const Point *vertices, int count);
 		void VisitEdgesNear(const Point &centre, float radius, int maxEdges, EdgeVisitor visit) const;
+		bool IsCrouchAt(const Point &position) const;
+		void VisitCrouchPolygonsNear(const Point &centre, float radius,
+			int maxPolygons, CrouchPolygonVisitor visit) const;
+		int CrouchRegionCount(void) const { return static_cast<int>(m_crouchPolygons.size()); }
 		// Select the highest active polygon directly beneath a world trace point
 		// (5 units above, at most 120 units below), like ZBot's GetNavArea.
 		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
@@ -110,8 +117,18 @@ namespace swnav
 		NavMesh(const NavMesh &);
 		NavMesh &operator=(const NavMesh &);
 
+		struct CrouchCellRef
+		{
+			unsigned long long key;
+			int polygonIndex;
+		};
+
+		void RebuildCrouchLookup(void);
+
 		dtNavMesh *m_mesh;
 		dtNavMeshQuery *m_query;
+		std::vector<std::vector<Point> > m_crouchPolygons;
+		std::vector<CrouchCellRef> m_crouchCellRefs;
 	};
 }
 

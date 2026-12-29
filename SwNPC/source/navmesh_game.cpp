@@ -401,6 +401,22 @@ static void DrawEdge(const swnav::Point &a, const swnav::Point &b, bool crouch)
 		crouch ? Color(255, 160, 0, 200) : Color(0, 200, 255, 200), 5, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
 
+static void DrawCrouchOverlayPolygon(const swnav::Point *vertices, int count)
+{
+	if (!vertices || count < 3)
+		return;
+
+	const Color orange(255, 128, 0, 220);
+	for (int i = 0; i < count; i++)
+	{
+		const swnav::Point &a = vertices[i];
+		const swnav::Point &b = vertices[(i + 1) % count];
+		DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 1.0f),
+			Vector(b.x, b.y, b.z + 1.0f), orange, 6, 0, 0,
+			NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	}
+}
+
 static void DrawAimCross(const Vector &point, bool onNavMesh)
 {
 	const Color color = onNavMesh ? Color(0, 255, 0, 255) : Color(255, 0, 0, 255);
@@ -604,6 +620,7 @@ void NavMeshFrame(void)
 			cursorPoint.x, cursorPoint.y, cursorPoint.z
 		};
 		g_navMesh.VisitEdgesNear(edgeCentre, 1024.0f, NAVMESH_DEBUG_MAX_EDGES, DrawEdge);
+		g_navMesh.VisitCrouchPolygonsNear(edgeCentre, 512.0f, 96, DrawCrouchOverlayPolygon);
 		DrawAimCross(cursorPoint, onNavMesh);
 		DrawPolygonInfo(onNavMesh, polygonInfo);
 	}

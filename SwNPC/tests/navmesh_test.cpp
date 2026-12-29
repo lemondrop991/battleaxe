@@ -1010,6 +1010,41 @@ int main()
 		const int n = Path(m, a, high, p, partial);
 		Check(n == 0 || partial, "64 unit ledge: no full path");
 	}
+	{ // Direct BSP crouch cells remain separate from optimized Detour polygons.
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Ceiling(-64, -64, 64, 64, 48);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point underBridge = { 0, 0, 0 };
+		const Point hullOverhang = { 72, 0, 0 };
+		const Point beyondHull = { 88, 0, 0 };
+		Check(built && mesh.CrouchRegionCount() > 0 && mesh.IsCrouchAt(underBridge),
+			"direct BSP crouch overlay: builds independent cells for 48-unit clearance");
+		Check(built && mesh.IsCrouchAt(hullOverhang) && !mesh.IsCrouchAt(beyondHull),
+			"direct BSP crouch overlay: ceiling footprint expands by NPC hull width");
+
+		PathPoint route[32];
+		bool routePartial = false;
+		const Point routeStart = { -120, 0, 0 };
+		const Point routeGoal = { 120, 0, 0 };
+		const int count = built ? mesh.FindPath(routeStart, routeGoal,
+			route, 32, 0.0f, &routePartial) : 0;
+		bool sawStand = false, sawCrouch = false;
+		for (int i = 0; i < count; i++)
+		{
+			sawStand = sawStand || !route[i].crouch;
+			sawCrouch = sawCrouch || route[i].crouch;
+		}
+		Check(count >= 2 && !routePartial && sawStand && sawCrouch &&
+			!route[count - 1].crouch,
+			"direct BSP crouch overlay: path inserts crouch entry and exit points");
+	}
 	{ // 48 unit high tunnel section needs crouching
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
