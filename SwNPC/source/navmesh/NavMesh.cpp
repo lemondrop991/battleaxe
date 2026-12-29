@@ -98,9 +98,16 @@ namespace
 				name[i] = static_cast<char>(name[i] - 'A' + 'a');
 		}
 
-		// Sky, triggers and liquid surfaces are not floors or walls.
+		// Sky, trigger, origin and liquid surfaces are not navigation floors.
+		// Do not discard every animated (!-prefixed) texture: animated solid
+		// platforms and stair faces are still real BSP collision geometry.
+		const char *material = name;
+		if (material[0] == '!' || material[0] == '*')
+			material++;
+		const bool liquid = strncmp(material, "water", 5) == 0 ||
+			strncmp(material, "lava", 4) == 0 || strncmp(material, "slime", 5) == 0;
 		return strncmp(name, "sky", 3) == 0 || strcmp(name, "aaatrigger") == 0 ||
-			strcmp(name, "origin") == 0 || name[0] == '!';
+			strcmp(name, "origin") == 0 || liquid;
 	}
 
 	void RotateGoldVector(const float *input, const float *angles, float *output)
@@ -238,9 +245,10 @@ namespace
 		return true;
 	}
 
-	// Static solid brush entities are included. Ordinary damageable breakables
-	// are omitted; trigger-only breakables remain solid for navigation.
-	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out, bool directGeometry = false)
+	// Include solid brush models that occupy geometry in the map's initial
+	// state. Moving doors, platforms, trains and rotating brushes are excluded;
+	// breakables are included while their BSP collision geometry exists.
+	void AddSolidEntities(const unsigned char *bsp, const Header &header, Geometry &out)
 	{
 		const char *p = reinterpret_cast<const char *>(bsp + header.lumps[LUMP_ENTITIES].offset);
 		const char *end = p + header.lumps[LUMP_ENTITIES].length;
@@ -280,15 +288,12 @@ namespace
 					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
 
-			// Ordinary breakables can disappear after taking damage, so leave
-			// them out of the static mesh. Trigger-only breakables cannot be
-			// shot or touched apart, and must remain solid navigation geometry.
-			const bool triggerOnlyBreakable =
-				className == "func_breakable" && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
-			const bool staticBrush = directGeometry ?
-				(className == "func_wall" || className == "func_conveyor" || triggerOnlyBreakable) :
-				(className == "func_wall" || className == "func_wall_toggle" ||
-					className == "func_button" || triggerOnlyBreakable);
+			// These brush entities are static in the map's initial state. Include
+			// wall toggles, buttons, conveyors and breakables consistently in both
+			// generators so direct mode does not silently omit their walkable faces.
+			const bool staticBrush = className == "func_wall" ||
+				className == "func_wall_toggle" || className == "func_button" ||
+				className == "func_conveyor" || className == "func_breakable";
 			if (model.size() > 1 && model[0] == '*' && staticBrush)
 				AddModel(bsp, header, atoi(model.c_str() + 1), origin, out, angles);
 		}
@@ -1497,7 +1502,7 @@ namespace
 				continue;
 
 			const float area = normalLength * 0.5f;
-			if (area < 0.05f)
+			if (area < 0.0005f)
 				continue;
 
 			DirectTriangle output;
@@ -1531,9 +1536,9 @@ namespace
 		// Keep the original BSP face triangulation intact. Subdividing here
 		// creates artificial internal edges and destroys the source outline before
 		// the coplanar merge has a chance to recover it.
-		const size_t MAX_DIRECT_INPUT_POLYGONS = 20000;
+		const size_t MAX_DIRECT_INPUT_POLYGONS = 100000;
 		if (triangles.size() > MAX_DIRECT_INPUT_POLYGONS)
-			return Fail(error, errorSize, "direct generator: source geometry exceeds the 20000 triangle safety limit");
+			return Fail(error, errorSize, "direct generator: source geometry exceeds the 100000 triangle safety limit");
 
 		// Promote source triangles to planar polygons, then greedily merge
 		// adjacent coplanar polygons while the result remains convex and has
@@ -2077,7 +2082,7 @@ namespace swnav
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
-		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
+		AddSolidEntities(bsp, header, geometry);
 
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
