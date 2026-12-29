@@ -2228,7 +2228,7 @@ namespace
 		for (size_t obstacle = 0; obstacle < geometry.directObstacles.size(); obstacle++)
 		{
 			const DirectObstacle &bounds = geometry.directObstacles[obstacle];
-			if (buttonOwners.find(bounds.ownerId) != buttonOwners.end())
+			if (geometry.buttonOwners.find(bounds.ownerId) != geometry.buttonOwners.end())
 				buttonBottoms[bounds.ownerId] = bounds.minZ - 0.5f;
 		}
 		std::vector<std::vector<DirectFootprintPoint> > footprints(original.size());

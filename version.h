@@ -13,9 +13,9 @@
 #define SYPB_VERSION_DWORD 1,50,20240506,822 // yyyy/mm/dd  
 
 #define SWNPC_NAME "SwNPC"
-#define SWNPC_VERSION "Beta 2.39"
-#define SWNPC_VERSION_F 2.39
-#define SWNPC_VERSION_DWORD 2,39,20261229,0 // yyyy/mm/dd
+#define SWNPC_VERSION "Beta 2.40"
+#define SWNPC_VERSION_F 2.40
+#define SWNPC_VERSION_DWORD 2,40,20261229,0 // yyyy/mm/dd
 
 #define SYPBAPI_NAME "SyPB AMXX API"
 #define SYPBAPI_VERSION "Beta 1.50"
