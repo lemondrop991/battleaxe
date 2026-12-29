@@ -356,6 +356,18 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: bidirectional off-mesh link connects a horizontally offset 16-unit stair");
 	}
+	{ // short overlapping stair edges remain connectable
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(16, -2, 512, 2, 16);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 16 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: short four-unit overlapping step edges connect");
+	}
 	{ // debug visualization must expose the real off-mesh stair connection
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
