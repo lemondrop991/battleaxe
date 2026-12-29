@@ -2502,57 +2502,14 @@ namespace swnav
 			linkIndex = sourceTile->links[linkIndex].next)
 		{
 			const dtLink &link = sourceTile->links[linkIndex];
-			if (!link.ref)
+			if (!link.ref || link.edge >= sourcePoly->vertCount)
 				continue;
 
 			const dtMeshTile *targetTile = 0;
 			const dtPoly *targetPoly = 0;
 			if (dtStatusFailed(m_mesh->getTileAndPolyByRef(link.ref, &targetTile, &targetPoly)) ||
-				!targetTile || !targetPoly || targetPoly->flags == 0)
-				continue;
-
-			if (targetPoly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
-			{
-				// The off-mesh polygon has one link for each endpoint. Resolve
-				// which endpoint belongs to the selected floor and draw the actual
-				// bidirectional step connector to the other floor.
-				if (targetPoly->vertCount < 2)
-					continue;
-				unsigned char sourceEndpoint = 0xff, targetEndpoint = 0xff;
-				dtPolyRef otherRef = 0;
-				for (unsigned int endpointLink = targetPoly->firstLink;
-					endpointLink != DT_NULL_LINK &&
-					endpointLink < static_cast<unsigned int>(targetTile->header->maxLinkCount);
-					endpointLink = targetTile->links[endpointLink].next)
-				{
-					const dtLink &connectionLink = targetTile->links[endpointLink];
-					if (connectionLink.edge > 1)
-						continue;
-					if (connectionLink.ref == sourceRef)
-						sourceEndpoint = connectionLink.edge;
-					else
-					{
-						targetEndpoint = connectionLink.edge;
-						otherRef = connectionLink.ref;
-					}
-				}
-				if (sourceEndpoint > 1 || targetEndpoint > 1 || !otherRef)
-					continue;
-
-				const dtMeshTile *otherTile = 0;
-				const dtPoly *otherPoly = 0;
-				if (dtStatusFailed(m_mesh->getTileAndPolyByRef(otherRef, &otherTile, &otherPoly)) ||
-					!otherTile || !otherPoly || otherPoly->flags == 0 ||
-					otherPoly->getType() != DT_POLYTYPE_GROUND)
-					continue;
-
-				const float *from = &targetTile->verts[targetPoly->verts[sourceEndpoint] * 3];
-				const float *to = &targetTile->verts[targetPoly->verts[targetEndpoint] * 3];
-				visit(ToGold(from), ToGold(to));
-				continue;
-			}
-			if (targetPoly->getType() != DT_POLYTYPE_GROUND ||
-				link.edge >= sourcePoly->vertCount)
+				!targetTile || !targetPoly || targetPoly->flags == 0 ||
+				targetPoly->getType() != DT_POLYTYPE_GROUND)
 				continue;
 
 			const int sourceA = sourcePoly->verts[link.edge];
@@ -2646,9 +2603,6 @@ namespace swnav
 		if (endPoly > totalPolys) endPoly = totalPolys;
 		for (int i = startPoly; i < endPoly; i++)
 		{
-			if (tile->polys[i].getType() != DT_POLYTYPE_GROUND)
-				continue;
-
 			float centre[3], onSurface[3];
 			PolyCentre(tile, &tile->polys[i], centre);
 			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
