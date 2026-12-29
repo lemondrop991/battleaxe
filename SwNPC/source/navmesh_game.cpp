@@ -54,6 +54,9 @@ NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
+NAVMESH_CVAR("npc_navmesh_bsp_stand_hull", "1", s_bspStandHull);
+NAVMESH_CVAR("npc_navmesh_bsp_crouch_hull", "3", s_bspCrouchHull);
+NAVMESH_CVAR("npc_navmesh_bsp_hull_floor_offset", "2", s_bspHullFloorOffset);
 
 #undef NAVMESH_CVAR
 
@@ -136,6 +139,9 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
 	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
+	settings.bspStandHull = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspStandHullName), 0, 3);
+	settings.bspCrouchHull = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspCrouchHullName), 0, 3);
+	settings.bspHullFloorOffset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspHullFloorOffsetName), 0.0f, 16.0f);
 	return settings;
 }
 
@@ -148,6 +154,18 @@ int NavMeshMode(void)
 float NavMeshCornerClearance(void)
 {
 	return ClampNavMeshFloat(CVAR_GET_FLOAT(s_cornerClearanceName), 0.0f, 48.0f);
+}
+
+static const char *GoldSrcHullName(int hull)
+{
+	switch (hull)
+	{
+	case 0: return "point";
+	case 1: return "human";
+	case 2: return "large";
+	case 3: return "head";
+	default: return "unknown";
+	}
 }
 
 static void PrintNavMeshSettings(void)
@@ -163,6 +181,10 @@ static void PrintNavMeshSettings(void)
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
 		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
 			s.bspMergePasses, s.bspMaxPolygonVertices);
+		ALERT(at_console, "[NavMesh] hull tests: stand %d (%s), crouch %d (%s), floor offset %.1f\n",
+			s.bspStandHull, GoldSrcHullName(s.bspStandHull),
+			s.bspCrouchHull, GoldSrcHullName(s.bspCrouchHull), s.bspHullFloorOffset);
+		ALERT(at_console, "[NavMesh] hull IDs: 0=point, 1=human, 2=large, 3=head\n");
 	}
 	else
 	{
@@ -251,6 +273,9 @@ static void ApplyBspPrecisePreset(void)
 	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
 	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
+	SetNavMeshPresetValue(s_bspStandHullName, 1.0f);
+	SetNavMeshPresetValue(s_bspCrouchHullName, 3.0f);
+	SetNavMeshPresetValue(s_bspHullFloorOffsetName, 2.0f);
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
 }
 
@@ -272,6 +297,9 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
 	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
 	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
+	if (CVAR_GET_POINTER(s_bspStandHullName) == null) CVAR_REGISTER(&s_bspStandHullCvar);
+	if (CVAR_GET_POINTER(s_bspCrouchHullName) == null) CVAR_REGISTER(&s_bspCrouchHullCvar);
+	if (CVAR_GET_POINTER(s_bspHullFloorOffsetName) == null) CVAR_REGISTER(&s_bspHullFloorOffsetCvar);
 
 	if (!s_commandsRegistered)
 	{
@@ -312,24 +340,56 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
-// Direct generator validation uses the actual GoldSrc standing/crouching hull.
-// Any active world or entity collision blocks this polygon sample. This is
-// deliberately conservative for doors, trains, buttons and breakables: their
-// current state is reflected in the cache and requires regeneration to refresh.
-static bool DirectHullFits(const swnav::Point &floor, bool crouch, float supportLift)
+// GoldSrc TraceHull presets. These are engine-defined shapes; TraceHull does
+// not accept arbitrary mins/maxs, so the console selects one of its four presets.
+static float GoldSrcHullBottomExtent(int hull)
 {
-	const float halfHeight = crouch ? 18.0f : 36.0f;
-	const Vector centre(floor.x, floor.y, floor.z + halfHeight + 2.0f + supportLift);
+	switch (hull)
+	{
+	case 1: return 36.0f; // human
+	case 2: return 32.0f; // large
+	case 3: return 18.0f; // head
+	default: return 0.0f; // point
+	}
+}
+
+static float GoldSrcHullHalfWidth(int hull)
+{
+	switch (hull)
+	{
+	case 1:
+	case 3:
+		return 16.0f;
+	case 2:
+		return 32.0f;
+	default:
+		return 0.0f;
+	}
+}
+
+// Direct generator validation uses the selected GoldSrc standing/crouching hull.
+// The hull bottom is placed just above the BSP floor; ramp support lift scales
+// with the chosen hull footprint. Active collisions on the test hull block it.
+static bool DirectHullFits(const swnav::Point &floor, int hull, float supportLiftScale,
+	float floorOffset)
+{
+	const float supportLift = GoldSrcHullHalfWidth(hull) * supportLiftScale;
+	const float bottomExtent = GoldSrcHullBottomExtent(hull);
+	const Vector centre(floor.x, floor.y,
+		floor.z + bottomExtent + floorOffset + supportLift);
 	TraceResult tr;
-	TraceHull(centre, centre, ignore_monsters, crouch ? head_hull : human_hull, null, &tr);
+	TraceHull(centre, centre, ignore_monsters, hull, null, &tr);
 	return !tr.fStartSolid && !tr.fAllSolid;
 }
 
-static unsigned char ClassifyHullArea(const swnav::Point &floor, float supportLift)
+static unsigned char ClassifyHullArea(const swnav::Point &floor, float supportLiftScale)
 {
-	if (DirectHullFits(floor, false, supportLift))
+	const swnav::BuildSettings &settings = s_directPendingSettings;
+	if (DirectHullFits(floor, settings.bspStandHull, supportLiftScale,
+		settings.bspHullFloorOffset))
 		return 1; // stand
-	if (DirectHullFits(floor, true, supportLift))
+	if (DirectHullFits(floor, settings.bspCrouchHull, supportLiftScale,
+		settings.bspHullFloorOffset))
 		return 2; // crouch
 	return 0; // blocked by GoldSrc world/static brush hulls
 }

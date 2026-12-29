@@ -57,6 +57,9 @@ namespace swnav
 		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..6; lower values keep the mesh more finely divided.
+		int bspStandHull; // GoldSrc TraceHull preset: 0=point, 1=human, 2=large, 3=head.
+		int bspCrouchHull; // GoldSrc TraceHull preset: 0=point, 1=human, 2=large, 3=head.
+		float bspHullFloorOffset; // Raise the bottom of the test hull above the sampled floor.
 
 		BuildSettings(void) :
 			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
@@ -65,7 +68,8 @@ namespace swnav
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
 			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f),
-			bspMergePasses(12), bspMaxPolygonVertices(6) {}
+			bspMergePasses(12), bspMaxPolygonVertices(6), bspStandHull(1), bspCrouchHull(3),
+			bspHullFloorOffset(2.0f) {}
 	};
 
 	class NavMesh
@@ -96,7 +100,9 @@ namespace swnav
 		int Validate(PointTest test);
 
 		// Direct-geometry validation: return 0=blocked, 1=stand, 2=crouch.
-		typedef unsigned char (*PointClassifier)(const Point &floor, float supportLift);
+		// supportLiftScale is the per-unit slope correction; the classifier applies
+		// the selected GoldSrc hull's horizontal half-width.
+		typedef unsigned char (*PointClassifier)(const Point &floor, float supportLiftScale);
 		int Classify(PointClassifier classifier, int *crouchCount);
 		int ClassifyBatch(PointClassifier classifier, int startPoly, int maxPolys,
 			int *removedCount, int *crouchCount);

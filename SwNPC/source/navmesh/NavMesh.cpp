@@ -994,12 +994,14 @@ namespace
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance, settings.bspVertexTolerance,
-			settings.bspEdgeTolerance, settings.bspObstaclePadding
+			settings.bspEdgeTolerance, settings.bspObstaclePadding,
+			settings.bspHullFloorOffset
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
 			settings.regionMinArea, settings.regionMergeArea, settings.gapFillMaxSearchCells,
-			settings.bspMergePasses, settings.bspMaxPolygonVertices
+			settings.bspMergePasses, settings.bspMaxPolygonVertices,
+			settings.bspStandHull, settings.bspCrouchHull
 		};
 		const unsigned char *floatBytes = reinterpret_cast<const unsigned char *>(floats);
 		for (size_t i = 0; i < sizeof(floats); i++)
@@ -3180,9 +3182,9 @@ namespace swnav
 			if (dtStatusSucceed(m_query->closestPointOnPoly(base | i, centre, onSurface, 0)))
 				dtVcopy(centre, onSurface);
 
-			// GoldSrc hulls remain axis-aligned on ramps. Raise the collision
-			// probe by the greatest floor-height change under the default 32x32
-			// footprint, so the probe sits above the uphill side of the floor.
+			// GoldSrc hulls remain axis-aligned on ramps. Pass the slope factor
+			// separately so the game-side classifier can scale it to the selected
+			// standing or crouching hull's horizontal footprint.
 			const dtPoly &poly = tile->polys[i];
 			// Sum a fan over the whole polygon instead of assuming the first
 			// three vertices are non-collinear. BSP faces can contain collinear
@@ -3205,13 +3207,11 @@ namespace swnav
 				normalY = -normalY;
 				normalZ = -normalZ;
 			}
-			const float supportLift = normalY > 0.001f ?
-				16.0f * (fabsf(normalX) + fabsf(normalZ)) / normalY : 0.0f;
+			const float supportLiftScale = normalY > 0.001f ?
+				(fabsf(normalX) + fabsf(normalZ)) / normalY : 0.0f;
 
-			// Direct polygons are kept relatively small. Test the centre
-			// and three interior points as well, so a clip brush crossing one
-			// part of a source face cannot leave the whole face walkable.
-			unsigned char area = classifier(ToGold(centre), supportLift);
+			// Collision-test the polygon's centre against the selected hull.
+			unsigned char area = classifier(ToGold(centre), supportLiftScale);
 			if (area != AREA_STAND && area != AREA_CROUCH)
 			{
 				m_mesh->setPolyFlags(base | i, 0);
