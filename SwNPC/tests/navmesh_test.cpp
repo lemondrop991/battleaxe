@@ -576,6 +576,43 @@ int main()
 	}
 
 
+
+	{ // an actual func_button top face stays compact after the ramp surface union
+		Map m;
+		m.RampX(-256, -128, 256, 128, 48, 96);
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBox(-64, -64, 0, 64, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonInterior = { -48, 0, 100 };
+		const Point buttonNearCut = { -8, 0, 100 };
+		const Point rampNearCut = { 8, 0, 100 };
+		const Point rampInterior = { 48, 0, 100 };
+		const bool buttonIntact = built &&
+			mesh.VisitPolygonAtPoint(buttonInterior, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f &&
+			mesh.VisitPolygonAtPoint(buttonNearCut, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
+		const bool rampIntact = built &&
+			mesh.VisitPolygonAtPoint(rampNearCut, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.75f) < 0.1f &&
+			mesh.VisitPolygonAtPoint(rampInterior, info, 0) &&
+			fabsf(info.surfacePosition.z - 76.5f) < 0.1f;
+		const Point start = { -160, 0, 57 };
+		const Point goal = { 160, 0, 87 };
+		const int pathCount = Path(m, start, goal, p, partial, &settings);
+		Check(buttonIntact && rampIntact && mesh.PolyCount() <= 12 &&
+			pathCount >= 2 && !partial,
+			"direct BSP: actual func_button top remains compact and connected across the ramp union");
+	}
+
 	{ // a separate lower floor below a func_button's brush volume is not boolean-merged away
 		Map m;
 		m.Floor(-512, -256, 512, 256, -32);
