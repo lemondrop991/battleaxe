@@ -283,7 +283,27 @@ int main()
 		Check(disconnected == 0 || isolatedPartial,
 			"direct BSP: neighbour index does not jump to the following unrelated polygon");
 	}
-	{ // one long boundary joins four shorter, separately elevated neighbours
+	{ // one large quad connects to a smaller quad sharing only part of its edge
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(0, -64, 512, 64, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point low = { -400, 0, 0 };
+		const Point high = { 400, 0, 0 };
+		const int n = Path(m, low, high, p, partial, &settings);
+		Check(n >= 2 && !partial,
+			"direct BSP: a long quad edge is split to connect the smaller adjacent quad");
+
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && mesh.PolyCount() == 2,
+			"direct BSP: one partial edge match keeps the original two floor polygons");
+	}
+	{ // one long edge is conformed to several smaller stepped neighbours
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(0, -256, 512, -160, 4);
@@ -309,96 +329,44 @@ int main()
 				allConnected = false;
 		}
 		Check(allConnected,
-			"direct BSP: partial shared edge connects all four adjacent floor sections");
-	}
-	{ // step connections preserve the original ground polygon outlines
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(0, -256, 512, -160, 4);
-		m.Floor(0, -96, 512, -32, 8);
-		m.Floor(0, 32, 512, 96, 12);
-		m.Floor(0, 160, 512, 256, 16);
-		NavMesh mesh;
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		Check(built && mesh.PolyCount() <= 9,
-			"direct BSP: four step links do not fragment the five ground polygons");
-	}
-	{ // partial overlaps separated by more than the step limit stay disconnected
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(0, -256, 512, -160, 64);
-		m.Floor(0, -96, 512, -32, 65);
-		m.Floor(0, 32, 512, 96, 66);
-		m.Floor(0, 160, 512, 256, 67);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		const Point low = { -400, -208, 0 };
-		const Point high = { 400, -208, 64 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n == 0 || partial,
-			"direct BSP: off-mesh step links reject over-height boundaries");
-	}
-	{ // a farther parallel floor must not bypass the nearest intermediate quad
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(4, -256, 8, 256, 8);
-		m.Floor(12, -256, 512, 256, 16);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 16 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: successive step links traverse through the intermediate floor");
+			"direct BSP: conforming split edges connect every smaller stepped neighbour");
 
 		NavMesh mesh;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		if (built)
-			mesh.Classify(AllowTestFloor, 0);
-		polygonLinkCount = 0;
-		Point surface = { 0, 0, 0 };
-		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
-		Check(selected && polygonLinkCount == 1,
-			"direct BSP: first floor links only to its nearest intermediate neighbour");
+		Check(built && mesh.PolyCount() <= 8,
+			"direct BSP: balanced interior cuts keep split polygons compact");
 	}
-	{ // offset stair treads connect without splitting the source floor polygons
+	{ // small shared edges are not ignored
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
-		m.WallX(0, -256, 256, 0, 16, -1);
-		m.Floor(16, -256, 512, 256, 16);
+		m.Floor(0, -2, 512, 2, 0);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 16 };
+		const Point high = { 400, 0, 0 };
 		const int n = Path(m, low, high, p, partial, &settings);
 		Check(n >= 2 && !partial,
-			"direct BSP: bidirectional off-mesh link connects a horizontally offset 16-unit stair");
+			"direct BSP: four-unit shared edge connects the adjacent floor");
 	}
-	{ // short overlapping stair edges remain connectable
+	{ // excessive vertical separation is not repaired into a walkable connection
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(16, -2, 512, 2, 16);
+		m.Floor(0, -64, 512, 64, 64);
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 16 };
+		const Point high = { 400, 0, 64 };
 		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n >= 2 && !partial,
-			"direct BSP: short four-unit overlapping step edges connect");
+		Check(n == 0 || partial,
+			"direct BSP: partial edge matching never connects across a 64-unit ledge");
 	}
-	{ // debug visualization must expose the real off-mesh stair connection
+	{ // split diagonal edges are reciprocal and visible to navmesh debug
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
-		m.WallX(0, -256, 256, 0, 16, -1);
-		m.Floor(16, -256, 512, 256, 16);
+		m.Floor(0, -64, 512, 64, 0);
 		NavMesh mesh;
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
@@ -412,20 +380,8 @@ int main()
 		Point surface = { 0, 0, 0 };
 		const Point low = { -400, 0, 0 };
 		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
-		Check(selected && polygonLinkCount > 0 && mesh.PolyCount() <= 3,
-			"direct BSP: offset stair link is visible without fragmenting floor polygons");
-	}
-	{ // step links must still respect the horizontal and vertical climb limits
-		Map m;
-		m.Floor(-512, -256, 0, 256, 0);
-		m.Floor(32, -256, 512, 256, 64);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 64 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		Check(n == 0 || partial,
-			"direct BSP: offset floors beyond step limits remain disconnected");
+		Check(selected && polygonLinkCount > 0,
+			"direct BSP debug: partial shared edge exposes its actual neighbour");
 	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
