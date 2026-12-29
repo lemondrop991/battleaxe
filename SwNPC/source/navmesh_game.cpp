@@ -149,7 +149,7 @@ static void PrintNavMeshSettings(void)static void PrintNavMeshSettings(void)
 		s.generatorMode == 2 ? "direct BSP" : "Recast", CVAR_GET_FLOAT(s_debugName) >= 0.5f ? 1 : 0);
 	if (s.generatorMode == 2)
 	{
-		ALERT(at_console, "[NavMesh] direct BSP: trigger-only breakable footprints are clipped from floor faces; paths wrap around their expanded solid area. GoldSrc hull traces validate.\n");
+		ALERT(at_console, "[NavMesh] direct BSP: solid brush entities add walkable faces and clip floors through their occupied volumes; trigger-only breakables remain obstacles; damageable breakables are ignored. No hull filtering.\n");
 		ALERT(at_console, "[NavMesh] bsp_max_slope %.1f degrees\n", s.maxSlope);
 		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
