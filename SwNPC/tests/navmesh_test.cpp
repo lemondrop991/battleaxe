@@ -356,6 +356,27 @@ int main()
 		Check(n >= 2 && !partial,
 			"direct BSP: bidirectional off-mesh link connects a horizontally offset 16-unit stair");
 	}
+	{ // debug visualization must expose the real off-mesh stair connection
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.WallX(0, -256, 256, 0, 16, -1);
+		m.Floor(16, -256, 512, 256, 16);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		if (built)
+			mesh.Classify(AllowTestFloor, 0);
+		polygonLinkCount = 0;
+		Point surface = { 0, 0, 0 };
+		const Point low = { -400, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonLinks(low, surface, CountPolygonLink);
+		Check(selected && polygonLinkCount > 0 && mesh.PolyCount() <= 3,
+			"direct BSP: offset stair link is visible without fragmenting floor polygons");
+	}
 	{ // step links must still respect the horizontal and vertical climb limits
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
