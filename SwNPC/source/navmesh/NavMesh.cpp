@@ -1084,10 +1084,10 @@ namespace
 
 		// High precision keeps long BSP edges on the same line bucket without
 		// accumulating a visible perpendicular drift.
-		const int qx = static_cast<int>(floorf(ux * 65536.0f + 0.5f));
-		const int qz = static_cast<int>(floorf(uz * 65536.0f + 0.5f));
-		dirX = static_cast<float>(qx) / 65536.0f;
-		dirZ = static_cast<float>(qz) / 65536.0f;
+		const int qx = static_cast<int>(floorf(ux * 8192.0f + 0.5f));
+		const int qz = static_cast<int>(floorf(uz * 8192.0f + 0.5f));
+		dirX = static_cast<float>(qx) / 8192.0f;
+		dirZ = static_cast<float>(qz) / 8192.0f;
 		const float quantizedLength = sqrtf(dirX * dirX + dirZ * dirZ);
 		if (quantizedLength > 0.001f)
 		{
@@ -1207,6 +1207,19 @@ namespace
 					const int maxCount = firstCount > secondCount ? firstCount : secondCount;
 					const int difference = abs(firstCount - secondCount);
 					const int end = (start + delta) % count;
+					std::vector<int> candidateFirst, candidateSecond;
+					candidateFirst.reserve(firstCount);
+					candidateSecond.reserve(secondCount);
+					for (int corner = 0; corner <= delta; corner++)
+						candidateFirst.push_back(current[(start + corner) % count]);
+					for (int corner = delta; corner <= count; corner++)
+						candidateSecond.push_back(current[(start + corner) % count]);
+					// A diagonal along a run of collinear T-junction vertices
+					// would create a zero-area fragment; never choose that cut.
+					if (DirectPolygonArea(candidateFirst, vertices) <= 0.001f ||
+						DirectPolygonArea(candidateSecond, vertices) <= 0.001f)
+						continue;
+
 					const float *a = &vertices[current[start] * 3];
 					const float *b = &vertices[current[end] * 3];
 					const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
