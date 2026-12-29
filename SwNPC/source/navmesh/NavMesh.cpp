@@ -1057,9 +1057,7 @@ namespace
 
 	struct DirectLineGroup
 	{
-		float dirX, dirZ;
 		std::vector<DirectLineRef> edges;
-		DirectLineGroup() : dirX(0.0f), dirZ(0.0f) {}
 	};
 
 	struct DirectStepConnection
@@ -1104,11 +1102,6 @@ namespace
 	float DirectLineParameter(const float *point, float dirX, float dirZ)
 	{
 		return point[0] * dirX + point[2] * dirZ;
-	}
-
-	float DirectLineOffset(const float *point, float dirX, float dirZ)
-	{
-		return -dirZ * point[0] + dirX * point[2];
 	}
 
 	float DirectEdgeHeightAt(const DirectLineRef &edge, float parameter)
@@ -1188,11 +1181,6 @@ namespace
 					continue;
 
 				DirectLineGroup &group = groups[key];
-				if (group.edges.empty())
-				{
-					group.dirX = dirX;
-					group.dirZ = dirZ;
-				}
 				DirectLineRef ref;
 				ref.poly = static_cast<int>(poly);
 				ref.edge = static_cast<int>(edge);
@@ -1226,9 +1214,6 @@ namespace
 					const DirectLineRef &left = group.edges[i];
 					const float leftLow = fminf(left.t0, left.t1);
 					const float leftHigh = fmaxf(left.t0, left.t1);
-					const float *leftA = &vertices[polygons[left.poly].verts[left.edge] * 3];
-					const float leftOffset = DirectLineOffset(leftA, group.dirX, group.dirZ);
-
 					const size_t firstRight = offsetDelta == 0 ? i + 1 : 0;
 					for (size_t j = firstRight; j < otherGroup.edges.size(); j++)
 					{
