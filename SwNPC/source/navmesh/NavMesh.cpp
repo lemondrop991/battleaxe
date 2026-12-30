@@ -4,7 +4,6 @@
 #include <float.h>
 #include <math.h>
 #include <map>
-#include <set>
 #include <tuple>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,14 +57,13 @@ namespace
 
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
-		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_CLIPNODES = 9, LUMP_LEAFS = 10, LUMP_EDGES = 12,
+		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_LEAFS = 10, LUMP_EDGES = 12,
 		LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
 
 	struct Lump { int offset, length; };
 	struct Header { int version; Lump lumps[LUMP_COUNT]; };
 	struct Plane { float normal[3]; float dist; int type; };
 	struct Node { int plane; short children[2]; short mins[3], maxs[3]; unsigned short firstFace, numFaces; };
-	struct ClipNode { int plane; short children[2]; };
 	struct Leaf { int contents, visofs; short mins[3], maxs[3]; unsigned short firstMarkSurface, numMarkSurfaces; unsigned char ambient[4]; };
 	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
 	struct Edge { unsigned short v[2]; };
@@ -82,11 +80,9 @@ namespace
 		float topHeightX, topHeightZ, topHeightOffset;
 		bool hasBottomPlane;
 		float bottomHeightX, bottomHeightZ, bottomHeightOffset;
-		bool carvesWorldspawn;
 		DirectObstacle(void) : minZ(0.0f), maxZ(0.0f), ownerId(0), padding(-1.0f),
 			hasTopPlane(false), topHeightX(0.0f), topHeightZ(0.0f), topHeightOffset(0.0f),
-			hasBottomPlane(false), bottomHeightX(0.0f), bottomHeightZ(0.0f), bottomHeightOffset(0.0f),
-			carvesWorldspawn(false) {}
+			hasBottomPlane(false), bottomHeightX(0.0f), bottomHeightZ(0.0f), bottomHeightOffset(0.0f) {}
 	};
 
 	struct Geometry
@@ -150,7 +146,7 @@ namespace
 		const bool liquid = strncmp(material, "water", 5) == 0 ||
 			strncmp(material, "lava", 4) == 0 || strncmp(material, "slime", 5) == 0;
 		return strncmp(material, "sky", 3) == 0 || strcmp(material, "aaatrigger") == 0 ||
-			strcmp(material, "origin") == 0 || liquid || strncmp(material, "clip", 4) == 0;
+			strcmp(material, "origin") == 0 || liquid;
 	}
 
 	void RotateGoldVector(const float *input, const float *angles, float *output)
@@ -599,8 +595,7 @@ namespace
 	// other floors passing through the solid volume. The owner's own faces
 	// remain walkable and are exempt from their own obstacle.
 	void AddBrushObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
-		const float *offset, const float *angles, int ownerId, bool carveWorldspawn,
-		Geometry &out)
+		const float *offset, const float *angles, int ownerId, Geometry &out)
 	{
 		int numModels, numFaces, numVerts, numEdges, numSurfEdges;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -694,7 +689,6 @@ namespace
 		obstacle.maxZ = maxZ;
 		obstacle.ownerId = ownerId;
 		obstacle.padding = -1.0f;
-		obstacle.carvesWorldspawn = carveWorldspawn;
 		obstacle.hasTopPlane = false;
 		obstacle.topHeightX = obstacle.topHeightZ = obstacle.topHeightOffset = 0.0f;
 		for (size_t i = 0; i < hull.size(); i++)
@@ -703,318 +697,6 @@ namespace
 			obstacle.footprint.push_back(-hull[i].y);
 		}
 		out.directObstacles.push_back(obstacle);
-	}
-
-
-	struct ClipCellPlane
-	{
-		float normal[3];
-		float dist;
-		bool keepFront;
-		bool matchesVisibleWorldFace;
-		bool isBounds;
-	};
-
-	struct ClipCellWork
-	{
-		int node;
-		std::vector<ClipCellPlane> path;
-	};
-
-	typedef std::tuple<int, int, int, int> ClipPlaneKey;
-
-	ClipPlaneKey MakeClipPlaneKey(const float *normal, float dist)
-	{
-		return ClipPlaneKey(
-			static_cast<int>(floorf(normal[0] * 8192.0f + 0.5f)),
-			static_cast<int>(floorf(normal[1] * 8192.0f + 0.5f)),
-			static_cast<int>(floorf(normal[2] * 8192.0f + 0.5f)),
-			static_cast<int>(floorf(dist * 8.0f + 0.5f)));
-	}
-
-	bool ClipCellPlanesIntersect(const ClipCellPlane &a,
-		const ClipCellPlane &b, const ClipCellPlane &c, double point[3])
-	{
-		const double bx = b.normal[0], by = b.normal[1], bz = b.normal[2];
-		const double cx = c.normal[0], cy = c.normal[1], cz = c.normal[2];
-		const double ax = a.normal[0], ay = a.normal[1], az = a.normal[2];
-		const double crossBC[3] = { by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx };
-		const double crossCA[3] = { cy * az - cz * ay, cz * ax - cx * az, cx * ay - cy * ax };
-		const double crossAB[3] = { ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx };
-		const double determinant = ax * crossBC[0] + ay * crossBC[1] + az * crossBC[2];
-		if (fabs(determinant) <= 0.000001)
-			return false;
-		const double inverse = 1.0 / determinant;
-		point[0] = (a.dist * crossBC[0] + b.dist * crossCA[0] + c.dist * crossAB[0]) * inverse;
-		point[1] = (a.dist * crossBC[1] + b.dist * crossCA[1] + c.dist * crossAB[1]) * inverse;
-		point[2] = (a.dist * crossBC[2] + b.dist * crossCA[2] + c.dist * crossAB[2]) * inverse;
-		return true;
-	}
-
-	bool ClipCellPointInside(const double point[3],
-		const std::vector<ClipCellPlane> &planes)
-	{
-		for (size_t i = 0; i < planes.size(); i++)
-		{
-			const ClipCellPlane &plane = planes[i];
-			const double distance = plane.normal[0] * point[0] +
-				plane.normal[1] * point[1] + plane.normal[2] * point[2] - plane.dist;
-			if (plane.keepFront ? distance < -0.25 : distance > 0.25)
-				return false;
-		}
-		return true;
-	}
-
-	void AddWorldClipNodeCarvers(const unsigned char *bsp,
-		const Header &header, Geometry &geometry)
-	{
-		int numModels = 0, numPlanes = 0, numFaces = 0, numClipNodes = 0;
-		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
-		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, numPlanes);
-		const Face *faces = LumpData<Face>(bsp, header, LUMP_FACES, numFaces);
-		const ClipNode *clipNodes = LumpData<ClipNode>(bsp, header, LUMP_CLIPNODES, numClipNodes);
-		if (numModels <= 0 || numClipNodes <= 0 || geometry.verts.empty())
-			return;
-		const int rootNode = models[0].headNode[1];
-		if (rootNode < 0 || rootNode >= numClipNodes)
-			return;
-
-		// Hull 1 expands visible brush planes by the support of the 32x32x72
-		// player hull. Match those generated planes to avoid classifying normal
-		// world solids and their bevel planes as clip-only brushes.
-		std::set<ClipPlaneKey> visibleWorldHullPlanes;
-		const Model &worldModel = models[0];
-		for (int faceIndex = worldModel.firstFace;
-			faceIndex < worldModel.firstFace + worldModel.numFaces; faceIndex++)
-		{
-			if (faceIndex < 0 || faceIndex >= numFaces)
-				continue;
-			const Face &face = faces[faceIndex];
-			const int planeIndex = static_cast<unsigned short>(face.plane);
-			if (planeIndex >= numPlanes)
-				continue;
-			const float sign = face.side ? -1.0f : 1.0f;
-			const float normal[3] = {
-				planes[planeIndex].normal[0] * sign,
-				planes[planeIndex].normal[1] * sign,
-				planes[planeIndex].normal[2] * sign
-			};
-			const float support = 16.0f * (normal[0] * normal[0] + normal[1] * normal[1]) +
-				36.0f * normal[2] * normal[2];
-			const float sourceDist = planes[planeIndex].dist * sign;
-			visibleWorldHullPlanes.insert(MakeClipPlaneKey(normal, sourceDist + support));
-			const float reversed[3] = { -normal[0], -normal[1], -normal[2] };
-			visibleWorldHullPlanes.insert(MakeClipPlaneKey(reversed, -sourceDist + support));
-		}
-
-		float worldMins[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
-		float worldMaxs[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
-		for (size_t vertex = 0; vertex + 2 < geometry.verts.size(); vertex += 3)
-		{
-			const swnav::Point point = ToGold(&geometry.verts[vertex]);
-			const float values[3] = { point.x, point.y, point.z };
-			for (int axis = 0; axis < 3; axis++)
-			{
-				worldMins[axis] = fminf(worldMins[axis], values[axis]);
-				worldMaxs[axis] = fmaxf(worldMaxs[axis], values[axis]);
-			}
-		}
-		if (worldMins[0] == FLT_MAX)
-			return;
-
-		std::vector<ClipCellPlane> bounds(6);
-		const float margin[3] = { 64.0f, 64.0f, 128.0f };
-		for (int axis = 0; axis < 3; axis++)
-		{
-			const int lower = axis * 2, upper = lower + 1;
-			bounds[lower].normal[0] = bounds[lower].normal[1] = bounds[lower].normal[2] = 0.0f;
-			bounds[upper].normal[0] = bounds[upper].normal[1] = bounds[upper].normal[2] = 0.0f;
-			bounds[lower].normal[axis] = bounds[upper].normal[axis] = 1.0f;
-			bounds[lower].dist = worldMins[axis] - margin[axis];
-			bounds[upper].dist = worldMaxs[axis] + margin[axis];
-			bounds[lower].keepFront = true;
-			bounds[upper].keepFront = false;
-			bounds[lower].matchesVisibleWorldFace = bounds[upper].matchesVisibleWorldFace = false;
-			bounds[lower].isBounds = bounds[upper].isBounds = true;
-		}
-
-		std::vector<ClipCellWork> pending;
-		ClipCellWork root;
-		root.node = rootNode;
-		pending.push_back(root);
-		const int MAX_CLIPNODE_VISITS = 200000;
-		const int MAX_CLIP_CELL_PLANES = 48;
-		const int MAX_CLIP_CARVERS = 20000;
-		const double MAX_CLIP_CELL_INTERSECTIONS = 2000000.0;
-		int visited = 0, emitted = 0;
-		while (!pending.empty() && visited < MAX_CLIPNODE_VISITS &&
-			emitted < MAX_CLIP_CARVERS)
-		{
-			ClipCellWork work = pending.back();
-			pending.pop_back();
-			visited++;
-
-			if (work.node < 0)
-			{
-				if (work.node != -2 && work.node != -8)
-					continue;
-				if (work.path.size() < 4 || work.path.size() > MAX_CLIP_CELL_PLANES)
-					continue;
-
-				int matchedNonAxis = 0, unmatchedAxis = 0, unmatchedNonAxis = 0;
-				for (size_t plane = 0; plane < work.path.size(); plane++)
-				{
-					const ClipCellPlane &constraint = work.path[plane];
-					const bool axisAligned =
-						(fabsf(fabsf(constraint.normal[0]) - 1.0f) < 0.001f &&
-						 fabsf(constraint.normal[1]) < 0.001f && fabsf(constraint.normal[2]) < 0.001f) ||
-						(fabsf(fabsf(constraint.normal[1]) - 1.0f) < 0.001f &&
-						 fabsf(constraint.normal[0]) < 0.001f && fabsf(constraint.normal[2]) < 0.001f) ||
-						(fabsf(fabsf(constraint.normal[2]) - 1.0f) < 0.001f &&
-						 fabsf(constraint.normal[0]) < 0.001f && fabsf(constraint.normal[1]) < 0.001f);
-					if (constraint.matchesVisibleWorldFace)
-					{
-						if (!axisAligned)
-							matchedNonAxis++;
-					}
-					else if (axisAligned)
-						unmatchedAxis++;
-					else
-						unmatchedNonAxis++;
-				}
-
-				const bool clipOnlyCell =
-					(unmatchedNonAxis >= 2 && unmatchedNonAxis > matchedNonAxis) ||
-					(unmatchedAxis >= 4 && unmatchedNonAxis == 0 && matchedNonAxis == 0);
-				if (!clipOnlyCell)
-					continue;
-
-				std::vector<ClipCellPlane> cellPlanes = work.path;
-				cellPlanes.insert(cellPlanes.end(), bounds.begin(), bounds.end());
-				const size_t planeCount = cellPlanes.size();
-				if (planeCount > MAX_CLIP_CELL_PLANES + 6)
-					continue;
-
-				std::vector<float> cellVertices;
-				std::set<std::tuple<int, int, int> > uniqueVertices;
-				double intersectionCount = 0.0;
-				bool intersectionLimitExceeded = false;
-				for (size_t a = 0; a + 2 < planeCount && !intersectionLimitExceeded; a++)
-				{
-					for (size_t b = a + 1; b + 1 < planeCount && !intersectionLimitExceeded; b++)
-					{
-						for (size_t c = b + 1; c < planeCount; c++)
-						{
-							if (++intersectionCount > MAX_CLIP_CELL_INTERSECTIONS)
-							{
-								intersectionLimitExceeded = true;
-							break;
-							}
-							double point[3];
-							if (!ClipCellPlanesIntersect(cellPlanes[a], cellPlanes[b],
-								cellPlanes[c], point) || !ClipCellPointInside(point, cellPlanes))
-								continue;
-							const int qx = static_cast<int>(floor(point[0] * 8.0 + 0.5));
-							const int qy = static_cast<int>(floor(point[1] * 8.0 + 0.5));
-							const int qz = static_cast<int>(floor(point[2] * 8.0 + 0.5));
-							if (!uniqueVertices.insert(std::make_tuple(qx, qy, qz)).second)
-								continue;
-							cellVertices.push_back(static_cast<float>(point[0]));
-							cellVertices.push_back(static_cast<float>(point[1]));
-							cellVertices.push_back(static_cast<float>(point[2]));
-						}
-					}
-				}
-				if (intersectionLimitExceeded || cellVertices.size() < 12)
-					continue;
-
-				std::vector<ObstaclePoint> points;
-				points.reserve(cellVertices.size() / 3);
-				float minZ = FLT_MAX, maxZ = -FLT_MAX;
-				for (size_t vertex = 0; vertex + 2 < cellVertices.size(); vertex += 3)
-				{
-					ObstaclePoint point = { cellVertices[vertex], cellVertices[vertex + 1] };
-					points.push_back(point);
-					minZ = fminf(minZ, cellVertices[vertex + 2] - 36.0f);
-					maxZ = fmaxf(maxZ, cellVertices[vertex + 2] - 36.0f);
-				}
-				std::sort(points.begin(), points.end(), [](const ObstaclePoint &a, const ObstaclePoint &b)
-				{
-					return a.x < b.x || (a.x == b.x && a.y < b.y);
-				});
-				std::vector<ObstaclePoint> unique;
-				for (size_t i = 0; i < points.size(); i++)
-				{
-					if (unique.empty() || fabsf(points[i].x - unique.back().x) > 0.001f ||
-						fabsf(points[i].y - unique.back().y) > 0.001f)
-						unique.push_back(points[i]);
-				}
-				if (unique.size() < 3 || maxZ - minZ < 1.0f)
-					continue;
-
-				std::vector<ObstaclePoint> hull;
-				hull.reserve(unique.size() * 2);
-				for (size_t i = 0; i < unique.size(); i++)
-				{
-					while (hull.size() >= 2 &&
-						ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], unique[i]) <= 0.001f)
-						hull.pop_back();
-					hull.push_back(unique[i]);
-				}
-				const size_t lowerSize = hull.size() + 1;
-				for (size_t i = unique.size() - 1; i > 0; i--)
-				{
-					const ObstaclePoint &point = unique[i - 1];
-					while (hull.size() >= lowerSize &&
-						ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], point) <= 0.001f)
-						hull.pop_back();
-					hull.push_back(point);
-				}
-				if (hull.size() > 1)
-					hull.pop_back();
-				if (hull.size() < 3)
-					continue;
-
-				DirectObstacle obstacle;
-				obstacle.minZ = minZ;
-				obstacle.maxZ = maxZ;
-				obstacle.ownerId = -2;
-				obstacle.padding = -1.0f;
-				obstacle.carvesWorldspawn = true;
-				for (size_t vertex = 0; vertex < hull.size(); vertex++)
-				{
-					obstacle.footprint.push_back(hull[vertex].x);
-					obstacle.footprint.push_back(-hull[vertex].y);
-				}
-				geometry.directObstacles.push_back(obstacle);
-				emitted++;
-				continue;
-			}
-
-			if (work.node >= numClipNodes)
-				continue;
-			const ClipNode &node = clipNodes[work.node];
-			if (node.plane < 0 || node.plane >= numPlanes ||
-				work.path.size() >= MAX_CLIP_CELL_PLANES)
-				continue;
-			const Plane &plane = planes[node.plane];
-			for (int side = 0; side < 2; side++)
-			{
-				ClipCellWork child;
-				child.node = node.children[side];
-				child.path = work.path;
-				ClipCellPlane constraint;
-				memcpy(constraint.normal, plane.normal, sizeof(constraint.normal));
-				constraint.dist = plane.dist;
-				constraint.keepFront = side == 0;
-				constraint.matchesVisibleWorldFace =
-					visibleWorldHullPlanes.find(MakeClipPlaneKey(plane.normal, plane.dist)) !=
-					visibleWorldHullPlanes.end();
-				constraint.isBounds = false;
-				child.path.push_back(constraint);
-				pending.push_back(child);
-			}
-		}
 	}
 
 	bool NextQuoted(const char *&p, const char *end, std::string &out)
@@ -1090,7 +772,7 @@ namespace
 			const bool hasBrushModel = model.size() > 1 && model[0] == '*';
 			const bool isBreakable = className == "func_breakable";
 			const bool triggerOnlyBreakable =
-				isBreakable && spawnFlags == SF_BREAK_TRIGGER_ONLY;
+				isBreakable && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
 			const int modelIndex = hasBrushModel ? atoi(model.c_str() + 1) : -1;
 			const int ownerId = nextOwnerId++;
 			const float *directBrushAngles =
@@ -1105,9 +787,8 @@ namespace
 				if (isBreakable)
 				{
 					if (triggerOnlyBreakable)
-						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles,
-							ownerId, true, out);
-					continue; // Only trigger-only breakables are carve sources.
+						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+					continue; // Damageable breakables are ignored entirely.
 				}
 
 				// Trigger volumes and known non-solid brush entities are not floors.
@@ -1138,8 +819,7 @@ namespace
 				AddModel(bsp, header, modelIndex, origin, out, directBrushAngles, ownerId);
 				if (className == "func_button")
 					AddButtonBoundsFloor(bsp, header, modelIndex, origin, ownerId, out);
-				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles,
-					ownerId, className == "func_wall", out);
+				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 			}
 			else
 			{
@@ -3795,13 +3475,11 @@ namespace
 				obstacleIndex++)
 			{
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
-				const bool floatingWorldspawnCutter = obstacle.ownerId == -1 && obstacle.hasBottomPlane;
-				if ((!obstacle.carvesWorldspawn && !floatingWorldspawnCutter) || triangleOwner != 0)
+				if (obstacle.ownerId != -1 || triangleOwner != 0 || !obstacle.hasBottomPlane)
 					continue;
-				if (floatingWorldspawnCutter &&
-					(fabsf(a[1] - (obstacle.bottomHeightX * a[0] + obstacle.bottomHeightZ * a[2] + obstacle.bottomHeightOffset)) > 0.5f ||
-					 fabsf(b[1] - (obstacle.bottomHeightX * b[0] + obstacle.bottomHeightZ * b[2] + obstacle.bottomHeightOffset)) > 0.5f ||
-					 fabsf(c[1] - (obstacle.bottomHeightX * c[0] + obstacle.bottomHeightZ * c[2] + obstacle.bottomHeightOffset)) > 0.5f))
+				if (fabsf(a[1] - (obstacle.bottomHeightX * a[0] + obstacle.bottomHeightZ * a[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					fabsf(b[1] - (obstacle.bottomHeightX * b[0] + obstacle.bottomHeightZ * b[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					fabsf(c[1] - (obstacle.bottomHeightX * c[0] + obstacle.bottomHeightZ * c[2] + obstacle.bottomHeightOffset)) > 0.5f)
 					continue;
 				const bool isButtonObstacle =
 					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
@@ -5759,99 +5437,61 @@ namespace swnav
 
 	bool NavMesh::Load(const char *path, const BuildSettings &settings)
 	{
-		return Load(path, settings, 0, 0);
-	}
-
-	bool NavMesh::Load(const char *path, const BuildSettings &settings,
-		char *error, int errorSize)
-	{
 		Clear();
 		if (!path)
-			return Fail(error, errorSize, "missing navmesh path");
+			return false;
 
 		FILE *file = 0;
 		fopen_s(&file, path, "rb");
 		if (!file)
-			return Fail(error, errorSize, "file not found or cannot be opened");
+			return false;
 
 		unsigned int magic = 0, version = 0, savedSettingsHash = 0;
 		unsigned int regionCount = 0;
 		int dataSize = 0;
-		const bool headerRead =
-			fread(&magic, sizeof(magic), 1, file) == 1 &&
+		bool ok = fread(&magic, sizeof(magic), 1, file) == 1 &&
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
-			fread(&dataSize, sizeof(dataSize), 1, file) == 1;
-		if (!headerRead)
-		{
-			fclose(file);
-			return Fail(error, errorSize, "truncated navmesh header");
-		}
-		if (magic != 0x4D4E5753)
-		{
-			fclose(file);
-			return Fail(error, errorSize, "invalid navmesh file signature");
-		}
-		if (version != 59)
-		{
-			fclose(file);
-			return Fail(error, errorSize, "unsupported navmesh file version");
-		}
-		if (savedSettingsHash != BuildSettingsHash(settings))
-		{
-			fclose(file);
-			return Fail(error, errorSize, "saved build settings do not match current cvars");
-		}
-		if (dataSize <= 0 || dataSize > 64 * 1024 * 1024)
-		{
-			fclose(file);
-			return Fail(error, errorSize, "invalid navmesh tile data size");
-		}
+			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
+			magic == 0x4D4E5753 && version == 59 &&
+			savedSettingsHash == BuildSettingsHash(settings) &&
+			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
-		unsigned char *data = (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM);
-		if (!data)
-		{
-			fclose(file);
-			return Fail(error, errorSize, "out of memory reading navmesh tile");
-		}
-		if (fread(data, 1, dataSize, file) != (size_t)dataSize)
-		{
-			fclose(file);
-			dtFree(data);
-			return Fail(error, errorSize, "truncated navmesh tile data");
-		}
+		unsigned char *data = ok ? (unsigned char *)dtAlloc(dataSize, DT_ALLOC_PERM) : 0;
+		if (ok && (!data || fread(data, 1, dataSize, file) != (size_t)dataSize))
+			ok = false;
 
 		std::vector<std::vector<Point> > loadedRegions;
-		if (fread(&regionCount, sizeof(regionCount), 1, file) != 1 ||
-			regionCount > MAX_CROUCH_REGIONS)
-		{
-			fclose(file);
-			dtFree(data);
-			return Fail(error, errorSize, "invalid or truncated crouch region list");
-		}
-		for (unsigned int i = 0; i < regionCount; i++)
+		if (ok && fread(&regionCount, sizeof(regionCount), 1, file) != 1)
+			ok = false;
+		if (ok && regionCount > MAX_CROUCH_REGIONS)
+			ok = false;
+		for (unsigned int i = 0; ok && i < regionCount; i++)
 		{
 			std::vector<Point> polygon(4);
 			if (fread(&polygon[0], sizeof(Point), polygon.size(), file) != polygon.size())
 			{
-				fclose(file);
-				dtFree(data);
-				return Fail(error, errorSize, "truncated crouch region data");
+				ok = false;
+				break;
 			}
 			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
 			{
 				const Point &p = polygon[vertex];
 				if (p.x != p.x || p.y != p.y || p.z != p.z ||
 					fabsf(p.x) > 32768.0f || fabsf(p.y) > 32768.0f || fabsf(p.z) > 32768.0f)
-				{
-					fclose(file);
-					dtFree(data);
-					return Fail(error, errorSize, "invalid crouch region coordinates");
-				}
+					ok = false;
 			}
-			loadedRegions.push_back(polygon);
+			if (ok)
+				loadedRegions.push_back(polygon);
 		}
 		fclose(file);
+
+		if (!ok)
+		{
+			if (data)
+				dtFree(data);
+			return false;
+		}
 
 		m_mesh = dtAllocNavMesh();
 		if (!m_mesh || dtStatusFailed(m_mesh->init(data, dataSize, DT_TILE_FREE_DATA)))
@@ -5860,14 +5500,14 @@ namespace swnav
 				dtFreeNavMesh(m_mesh);
 			m_mesh = 0;
 			dtFree(data);
-			return Fail(error, errorSize, "Detour rejected the saved navmesh tile");
+			return false;
 		}
 
 		m_query = dtAllocNavMeshQuery();
 		if (!m_query || dtStatusFailed(m_query->init(m_mesh, 8192)))
 		{
 			Clear();
-			return Fail(error, errorSize, "could not initialize the saved navmesh query");
+			return false;
 		}
 		m_crouchPolygons.swap(loadedRegions);
 		RebuildCrouchLookup();
@@ -5924,8 +5564,6 @@ namespace swnav
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
-		if (settings.generatorMode == 2)
-			AddWorldClipNodeCarvers(bsp, header, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)
 			AddFloatingWorldObstacles(geometry, settings.maxSlope,

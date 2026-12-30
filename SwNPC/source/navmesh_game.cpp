@@ -62,7 +62,7 @@ NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCe
 NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
-NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "0", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "8", s_bspMaxPolygonVertices);
@@ -93,7 +93,6 @@ static void ApplyBspPrecisePreset(void);
 static void ApplyBspFastPreset(void);
 
 static bool s_buildTried = false;
-static char s_navMeshMapName[128] = "";
 static float s_nextDrawTime = 0.0f;
 static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam traffic below the client temp-entity budget.
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
@@ -357,8 +356,6 @@ void NavMeshReset(void)
 	}
 
 	g_navMesh.Clear();
-	s_navMeshCarveDebugPoints.clear();
-	s_navMeshMapName[0] = 0;
 	s_buildTried = false;
 	s_nextDrawTime = 0.0f;
 	s_activeNavMeshMode = -1;
@@ -423,8 +420,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	if (!forceBuild)
 	{
-		char loadError[128] = "";
-		if (g_navMesh.Load(navPath, settings, loadError, sizeof(loadError)))
+		if (g_navMesh.Load(navPath, settings))
 		{
 			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, crouch regions %d)",
 				navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
@@ -432,8 +428,8 @@ static void BuildForCurrentMap(bool forceBuild = false)
 		}
 		else
 		{
-			LogToFile("[NavMesh] Could not load %s: %s", navPath, loadError);
-			ALERT(at_console, "[NavMesh] Could not load %s: %s\n", navPath, loadError);
+			LogToFile("[NavMesh] No compatible cached mesh for %s. Automatic generation is disabled; run npc_navmesh_generate to build it.",
+				STRING(gpGlobals->mapname));
 		}
 		return;
 	}
@@ -735,18 +731,6 @@ static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
 
 void NavMeshFrame(void)
 {
-	const char *currentMapName = STRING(gpGlobals->mapname);
-	if (currentMapName && currentMapName[0] && strcmp(currentMapName, s_navMeshMapName) != 0)
-	{
-		strncpy_s(s_navMeshMapName, sizeof(s_navMeshMapName), currentMapName, _TRUNCATE);
-		g_navMesh.Clear();
-		s_navMeshCarveDebugPoints.clear();
-		s_buildTried = false;
-		s_activeNavMeshMode = -1;
-		s_nextDrawTime = 0.0f;
-		LogToFile("[NavMesh] Map changed to %s; cached mesh load state reset", s_navMeshMapName);
-	}
-
 	const int mode = NavMeshMode();
 	if (mode <= 0)
 	{
