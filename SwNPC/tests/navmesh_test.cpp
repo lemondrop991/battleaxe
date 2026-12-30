@@ -28,6 +28,8 @@ struct Map
 	int numFaces = 0;
 	int worldFaceCount = 0;
 	bool entityFace = false;
+	std::vector<char> clipNodes;
+	int clipHeadNode = -1;
 	std::string brushEntityClass;
 	std::string brushEntityAngle;
 	int brushEntitySpawnFlags = 0;
@@ -97,6 +99,32 @@ struct Map
 		const float slope = (z1 - z0) / (x1 - x0);
 		const float normalLength = sqrtf(slope * slope + 1.0f);
 		Face(q, slope / normalLength, 0.0f, -1.0f / normalLength);
+	}
+
+	void ClipWorldBox(float x0, float y0, float z0, float x1, float y1, float z1)
+	{
+		const float clipPlanes[6][5] = {
+			{ 1, 0, 0, x0 - 16.0f, 0 }, { 1, 0, 0, x1 + 16.0f, 0 },
+			{ 0, 1, 0, y0 - 16.0f, 0 }, { 0, 1, 0, y1 + 16.0f, 0 },
+			{ 0, 0, 1, z0 - 36.0f, 0 }, { 0, 0, 1, z1 + 36.0f, 0 }
+		};
+		const int firstPlane = static_cast<int>(planes.size() / 5);
+		for (int i = 0; i < 6; i++)
+			planes.insert(planes.end(), clipPlanes[i], clipPlanes[i] + 5);
+		const int firstNode = static_cast<int>(clipNodes.size() / 8);
+		clipHeadNode = firstNode;
+		for (int i = 0; i < 6; i++)
+		{
+			const int plane = firstPlane + i;
+			short children[2] = { -1, -1 };
+			const bool insideFront = (i % 2) == 0;
+			const short next = i == 5 ? -2 : static_cast<short>(firstNode + i + 1);
+			children[insideFront ? 0 : 1] = next;
+			char node[8] = { 0 };
+			memcpy(node, &plane, sizeof(plane));
+			memcpy(node + 4, children, sizeof(children));
+			clipNodes.insert(clipNodes.end(), node, node + sizeof(node));
+		}
 	}
 
 	void EntityFloor(float x0, float y0, float x1, float y1, float z)
@@ -185,6 +213,8 @@ struct Map
 	{
 		int models[32] = { 0 };
 		models[15] = worldFaceCount;
+		if (clipHeadNode >= 0)
+			models[10] = clipHeadNode;
 		std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
 		if (numFaces > worldFaceCount && !brushEntityClass.empty())
 		{
@@ -248,6 +278,7 @@ struct Map
 		};
 		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
+		if (!clipNodes.empty()) lump(9, clipNodes.data(), clipNodes.size());
 		if (!nodes.empty()) lump(5, nodes.data(), nodes.size());
 		if (!leaves.empty()) lump(10, leaves.data(), leaves.size());
 		lump(3, verts.data(), verts.size() * 4);
@@ -312,6 +343,8 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 
 int main()
 {
+	Check(swnav::BuildSettings().bspObstaclePadding == 0.0f,
+		"direct BSP: default obstacle padding is zero");
 	const Point a = { -400, 0, 0 }, b = { 400, 0, 0 };
 	PathPoint p[32];
 	bool partial = false;
@@ -722,6 +755,48 @@ int main()
 			"direct BSP: non-solid trigger brush volumes do not become walkable ground");
 	}
 
+
+	{ // func_wall brushes carve only worldspawn floor faces
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.brushEntityClass = "func_wall";
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspObstaclePadding = 0.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point underWall = { 0, 0, 0 };
+		const Point clearFloor = { 160, 0, 0 };
+		Check(built && !mesh.ProjectPoint(underWall, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(clearFloor, projected, 2.0f, 0.5f),
+			"direct BSP: func_wall carve removes only its worldspawn footprint");
+	}
+
+	{ // clip-only collision hulls carve floors without visible brush faces
+		Map m;
+		m.Floor(-256, -256, 256, 256, 0);
+		m.ClipWorldBox(-32, -80, 0, 32, 80, 72);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspObstaclePadding = 0.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point underClip = { 0, 0, 0 };
+		const Point clearFloor = { 128, 0, 0 };
+		Check(built && !mesh.ProjectPoint(underClip, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(clearFloor, projected, 2.0f, 0.5f),
+			"direct BSP: clipnode brush carves worldspawn floor footprint");
+	}
+
 	{ // entity tops block worldspawn cutters but entity brushes never carve floors
 		Map m;
 		m.Floor(-256, -256, 256, 256, 0);
@@ -746,7 +821,7 @@ int main()
 			"direct BSP: entity top blocks the beam and entity faces do not carve");
 	}
 
-	{ // trigger-only breakables do not carve worldspawn floors
+	{ // only trigger-only breakables carve worldspawn floors
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
 		m.brushEntityClass = "func_breakable";
@@ -761,8 +836,8 @@ int main()
 		bool wrapsAround = false;
 		for (int i = 1; i + 1 < n; i++)
 			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
-		Check(n >= 2 && !partial && !wrapsAround,
-			"direct BSP: trigger-only func_breakable cannot carve a worldspawn floor");
+		Check(n >= 3 && !partial && wrapsAround,
+			"direct BSP: trigger-only func_breakable carves the worldspawn floor");
 		NavMesh mesh;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
@@ -770,9 +845,29 @@ int main()
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
 		const Point insideBreakable = { 0, 0, 0 };
-		Check(built && mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
-			"direct BSP: worldspawn floor remains beneath a trigger-only breakable");
+		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
+			"direct BSP: no worldspawn floor remains beneath a trigger-only breakable");
 	}
+
+	{ // breakables with additional spawnflags are not included in the carver list
+		Map m;
+		m.Floor(-256, -256, 256, 256, 0);
+		m.brushEntityClass = "func_breakable";
+		m.brushEntitySpawnFlags = 3;
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point floorUnderBreakable = { 0, 0, 0 };
+		Check(built && mesh.ProjectPoint(floorUnderBreakable, projected, 2.0f, 0.5f),
+			"direct BSP: non-exclusive trigger breakable spawnflags do not carve");
+	}
+
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
@@ -1307,6 +1402,36 @@ int main()
 		const unsigned char junk[200] = { 29 };
 		char error[64];
 		Check(!mesh.Build(junk, sizeof(junk), error, sizeof(error)) && !mesh.IsLoaded(), "bad file rejected");
+	}
+
+
+	{
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		const std::vector<unsigned char> bsp = m.Bsp();
+		char error[128] = "";
+		NavMesh builtMesh;
+		const bool built = builtMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const char *cachePath = "navmesh_test_cache.navmesh";
+		const bool saved = built && builtMesh.Save(cachePath, settings);
+		NavMesh loadedMesh;
+		const bool loaded = saved && loadedMesh.Load(cachePath, settings, error, sizeof(error));
+		Check(loaded && loadedMesh.PolyCount() == builtMesh.PolyCount(),
+			"navmesh cache: saved direct BSP mesh reloads with matching settings");
+
+		swnav::BuildSettings mismatchedSettings = settings;
+		mismatchedSettings.bspObstaclePadding = 1.0f;
+		NavMesh mismatchedMesh;
+		const bool mismatchRejected = saved &&
+			!mismatchedMesh.Load(cachePath, mismatchedSettings, error, sizeof(error)) &&
+			strstr(error, "settings") != 0;
+		Check(mismatchRejected,
+			"navmesh cache: load reports settings-hash mismatch clearly");
+		remove(cachePath);
 	}
 
 	printf(failures ? "%d FAILED\n" : "all passed\n", failures);

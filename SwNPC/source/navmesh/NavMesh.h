@@ -58,7 +58,7 @@ namespace swnav
 		// Direct BSP generator controls. All distances are GoldSrc units.
 		float bspVertexTolerance; // Quantization width for welding near-coincident source vertices.
 		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
-		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear
+		float bspObstaclePadding; // Extra clearance around selected solid carver footprints
 		float bspFloatDistance; // Vertical projection reach for raised faces and nearby worldspawn undersides.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..8; lower values keep the mesh more finely divided.
@@ -77,7 +77,7 @@ namespace swnav
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
-			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f), bspFloatDistance(5.0f),
+			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(0.0f), bspFloatDistance(5.0f),
 			bspMergePasses(12), bspMaxPolygonVertices(8),
 			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
 			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
@@ -117,6 +117,7 @@ namespace swnav
 		bool Build(const unsigned char *bsp, int size, char *error, int errorSize);
 		bool Save(const char *path, const BuildSettings &settings) const;
 		bool Load(const char *path, const BuildSettings &settings);
+		bool Load(const char *path, const BuildSettings &settings, char *error, int errorSize);
 		bool Save(const char *path, float standClearance, float crouchClearance) const;
 		bool Load(const char *path, float standClearance, float crouchClearance);
 		void Clear(void);
