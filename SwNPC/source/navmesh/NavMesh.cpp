@@ -32,6 +32,7 @@ namespace
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
 	const float CROUCH_CELL_SIZE = 16.0f;
+	const float DIRECT_FLOAT_NAVMESH_GROUND_OFFSET = 2.0f;
 	const int MAX_CROUCH_SAMPLES = 1000000;
 	const int MAX_CROUCH_REGIONS = 100000;
 	const int MAX_CROUCH_CEILINGS = 100000;
@@ -4676,7 +4677,10 @@ namespace
 				ab[0] * ac[1] - ab[1] * ac[0]
 			};
 			const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-			if (length <= 0.001f || n[1] / length < slopeCosine || fabsf(n[1]) <= 0.001f)
+			const float verticalNormal = n[1] / length;
+			const bool walkableTop = verticalNormal >= slopeCosine;
+			const bool underside = verticalNormal <= -slopeCosine;
+			if (length <= 0.001f || (!walkableTop && !underside) || fabsf(n[1]) <= 0.001f)
 				continue;
 
 			DirectFloatFloorTriangle floor;
@@ -4689,6 +4693,31 @@ namespace
 			floor.heightX = -n[0] / n[1];
 			floor.heightZ = -n[2] / n[1];
 			floor.heightOffset = planeD / n[1];
+
+			if (underside)
+			{
+				// Project downward-facing worldspawn faces onto nearby walkable
+				// surfaces. The final navmesh keeps its original BSP elevation;
+				// this 2-unit upper allowance is only for the overlap check, which
+				// compensates for the navmesh sitting slightly above physical ground.
+				// BuildDirectNavData already applies a 0.5-unit vertical epsilon.
+				const float minimumHeight = fminf(a[1], fminf(b[1], c[1]));
+				const float maximumHeight = fmaxf(a[1], fmaxf(b[1], c[1]));
+				DirectObstacle obstacle;
+				obstacle.minZ = minimumHeight - floatDistance;
+				obstacle.maxZ = maximumHeight + DIRECT_FLOAT_NAVMESH_GROUND_OFFSET - 0.5f;
+				obstacle.ownerId = -1;
+				obstacle.padding = 0.0f;
+				obstacle.hasTopPlane = true;
+				obstacle.topHeightX = floor.heightX;
+				obstacle.topHeightZ = floor.heightZ;
+				obstacle.topHeightOffset = floor.heightOffset;
+				obstacle.footprint.push_back(a[0]); obstacle.footprint.push_back(a[2]);
+				obstacle.footprint.push_back(b[0]); obstacle.footprint.push_back(b[2]);
+				obstacle.footprint.push_back(c[0]); obstacle.footprint.push_back(c[2]);
+				geometry.directObstacles.push_back(obstacle);
+				continue;
+			}
 
 			const int index = static_cast<int>(floors.size());
 			floors.push_back(floor);

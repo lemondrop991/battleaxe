@@ -1038,6 +1038,37 @@ int main()
 			"direct BSP: zero float distance disables floating-face carving");
 	}
 
+	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Ceiling(-64, -64, 64, 64, -1.5f);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 5.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point belowUnderside = { 0, 0, 0 };
+		const Point outsideUnderside = { 96, 0, 0 };
+		Check(built && !mesh.ProjectPoint(belowUnderside, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsideUnderside, projected, 2.0f, 0.5f),
+			"direct BSP: underside 1.5 units below the floor still carves only beneath its footprint");
+
+		Map beyondOffset;
+		beyondOffset.Floor(-128, -128, 128, 128, 0);
+		beyondOffset.Ceiling(-64, -64, 64, 64, -2.5f);
+		const std::vector<unsigned char> beyondBsp = beyondOffset.Bsp();
+		NavMesh beyondMesh;
+		const bool beyondBuilt = beyondMesh.Build(beyondBsp.data(),
+			static_cast<int>(beyondBsp.size()), settings, error, sizeof(error));
+		Check(beyondBuilt && beyondMesh.ProjectPoint(belowUnderside, projected, 2.0f, 0.5f),
+			"direct BSP: underside beyond the 2-unit ground offset does not carve");
+	}
+
 	{ // Direct BSP crouch cells remain separate from optimized Detour polygons.
 		Map m;
 		m.Floor(-128, -128, 128, 128, 0);
