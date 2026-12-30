@@ -479,6 +479,28 @@ int main()
 		Check(built && beside.PolyCount() == 1 && Probe::Walkable(beside, -2, 7),
 			"clip brush: floor ending at a solid face is unchanged");
 
+		Map insetWall;
+		insetWall.Floor(-256, -256, 0, 256, 0);
+		insetWall.ClipBrush(0, -256, 0, 64, 256, 128);
+		swnav::BuildSettings exactWallSettings = settings;
+		exactWallSettings.wallOffset = 0.0f;
+		NavMesh exactWall;
+		bsp = insetWall.Bsp();
+		built = exactWall.Build(bsp.data(), static_cast<int>(bsp.size()),
+			exactWallSettings, error, sizeof(error));
+		const bool exactBoundaryKept = built &&
+			Probe::Walkable(exactWall, -0.5f, 7);
+		swnav::BuildSettings insetWallSettings = settings;
+		insetWallSettings.wallOffset = 1.0f;
+		NavMesh insetWallMesh;
+		built = insetWallMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			insetWallSettings, error, sizeof(error));
+		Check(exactBoundaryKept && built &&
+			!Probe::Walkable(insetWallMesh, -0.5f, 7) &&
+			Probe::Walkable(insetWallMesh, -2.0f, 7) &&
+			Probe::Walkable(insetWallMesh, -80.0f, 7),
+			"wall offset: 1 unit moves only the wall-side navmesh boundary inward");
+
 		// Distant diagonal clip planes are traversed in the BSP tree, but must
 		// not shrink the support footprint at an unrelated room corner.
 		Map corner;
@@ -845,6 +867,31 @@ int main()
 			mesh.VisitPolygonAtPoint(wallTop, info, 0) &&
 			mesh.VisitPolygonAtPoint(outsideWall, info, 0),
 			"direct BSP: func_wall blocks worldspawn floor but retains its own top");
+
+		Map wallMargin;
+		wallMargin.Floor(-256, -128, 256, 128, 0);
+		wallMargin.brushEntityClass = "func_wall";
+		wallMargin.BrushBox(0, -64, 0, 64, 64, 72);
+		swnav::BuildSettings wallSettings;
+		wallSettings.generatorMode = 2;
+		wallSettings.bspObstaclePadding = 0.0f;
+		wallSettings.wallOffset = 0.0f;
+		NavMesh noWallMargin;
+		const std::vector<unsigned char> wallBsp = wallMargin.Bsp();
+		const bool noMarginBuilt = noWallMargin.Build(wallBsp.data(),
+			static_cast<int>(wallBsp.size()), wallSettings, error, sizeof(error));
+		const Point nearWall = { -0.5f, 0.0f, 0.0f };
+		const bool nearWallKept = noMarginBuilt &&
+			noWallMargin.VisitPolygonAtPoint(nearWall, info, 0);
+		wallSettings.wallOffset = 1.0f;
+		NavMesh oneUnitMargin;
+		const bool marginBuilt = oneUnitMargin.Build(wallBsp.data(),
+			static_cast<int>(wallBsp.size()), wallSettings, error, sizeof(error));
+		const Point clearFloor = { -2.0f, 0.0f, 0.0f };
+		Check(nearWallKept && marginBuilt &&
+			!oneUnitMargin.VisitPolygonAtPoint(nearWall, info, 0) &&
+			oneUnitMargin.VisitPolygonAtPoint(clearFloor, info, 0),
+			"wall offset: func_wall carve gains only the configured extra margin");
 	}
 	{ // additional spawnflags do not turn a breakable into trigger-only
 		Map m;

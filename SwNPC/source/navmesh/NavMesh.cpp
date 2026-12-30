@@ -3478,7 +3478,7 @@ namespace
 	// inside solid, with the origin raised by 'lift' above its resting height.
 	bool FindFreeHullOrigins(const std::vector<float> &area, float heightX, float heightZ,
 		float heightOffset, float lift, const Geometry &geometry,
-		std::vector<std::vector<float> > &freeAreas, std::vector<ObstaclePoint> &diagonals)
+		std::vector<std::vector<float> > &freeAreas, std::vector<ObstaclePoint> &wallDirections)
 	{
 		struct Work { int node; std::vector<float> polygon; };
 		std::vector<Work> pending(1);
@@ -3518,11 +3518,11 @@ namespace
 			const float c = plane.normal[2] * originHeight - plane.dist;
 			const float lengthSquared = a * a + b * b;
 
-			// The BSP walk also visits distant planes that merely choose which
-			// child contains this region. Only a diagonal wall crossing the local
-			// origin polygon may constrain its support footprint.
-			if (lengthSquared > 0.00000001f &&
-				fabsf(plane.normal[0]) > 0.001f && fabsf(plane.normal[1]) > 0.001f)
+			// Only vertical wall planes should constrain wall clearance. The
+			// BSP walk also visits internal split planes and floor/ramp planes;
+			// those must not reduce the supported floor area.
+			if (fabsf(plane.normal[2]) <= 0.001f &&
+				lengthSquared > 0.00000001f)
 			{
 				float minimumDistance = FLT_MAX, maximumDistance = -FLT_MAX;
 				for (size_t vertex = 0; vertex < polygon.size(); vertex += 3)
@@ -3534,13 +3534,11 @@ namespace
 				}
 				if (minimumDistance < -0.0001f && maximumDistance > 0.0001f)
 				{
-					const float wallLength = sqrtf(plane.normal[0] * plane.normal[0] +
-						plane.normal[1] * plane.normal[1]);
+					const float wallLength = sqrtf(a * a + b * b);
 					if (wallLength > 0.001f)
 					{
-						const ObstaclePoint direction = {
-							plane.normal[0] / wallLength, -plane.normal[1] / wallLength };
-						diagonals.push_back(direction);
+						const ObstaclePoint direction = { a / wallLength, b / wallLength };
+						wallDirections.push_back(direction);
 					}
 				}
 			}
@@ -3573,7 +3571,8 @@ namespace
 	// on the brush face instead of 16 units outside it, and leaves floor beside
 	// ordinary walls alone. The second pass at step height keeps stairs under a
 	// clip ramp, and low obstacles that can be stepped over.
-	void CarveClipHull(const Geometry &geometry, swnav::CarveDebugVisitor carveDebugVisitor,
+	void CarveClipHull(const Geometry &geometry, float wallOffset,
+		swnav::CarveDebugVisitor carveDebugVisitor,
 		std::vector<std::vector<float> > &fragments)
 	{
 		if (!geometry.clipNodes || geometry.clipRoot < 0 ||
@@ -3609,15 +3608,15 @@ namespace
 		for (int pass = 0; pass < 2 && !blocked.empty(); pass++)
 		{
 			std::vector<std::vector<float> > freeAreas;
-			std::vector<ObstaclePoint> diagonals;
+			std::vector<ObstaclePoint> wallDirections;
 			if (!FindFreeHullOrigins(area, heightX, heightZ, heightOffset, lifts[pass],
-				geometry, freeAreas, diagonals))
+				geometry, freeAreas, wallDirections))
 				return; // Malformed hull: keep the floor.
 
-			// The player's footprint is a square, which reaches 22 units
-			// diagonally, but common compilers grow an angled face by only 16,
-			// so thin angled clips would vanish. Trim the footprint to reach no
-			// more than 16 towards any diagonal wall near this floor.
+			// Keep the full support footprint on open sides. Only reduce its reach
+			// along wall normals, so open ledges and unrelated floor edges do not move.
+			const float supportHalfWidth = fmaxf(0.0f,
+				PLAYER_HALF_WIDTH - fminf(wallOffset, PLAYER_HALF_WIDTH - 0.001f));
 			const float square[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
 			std::vector<float> footprint;
 			for (int corner = 0; corner < 4; corner++)
@@ -3626,13 +3625,13 @@ namespace
 					square[corner][1] * PLAYER_HALF_WIDTH };
 				footprint.insert(footprint.end(), point, point + 3);
 			}
-			for (size_t d = 0; d < diagonals.size(); d++)
+			for (size_t d = 0; d < wallDirections.size(); d++)
 				for (int side = -1; side <= 1; side += 2)
 				{
-					// Keep side * dot(direction, point) >= -PLAYER_HALF_WIDTH.
+					// Keep wall-normal support at PLAYER_HALF_WIDTH - wallOffset.
 					std::vector<float> clipped;
-					ClipDirectPolygonHalfPlane(footprint, 0.0f, 0.0f, diagonals[d].y,
-						-diagonals[d].x, static_cast<float>(side), PLAYER_HALF_WIDTH,
+					ClipDirectPolygonHalfPlane(footprint, 0.0f, 0.0f, wallDirections[d].y,
+						-wallDirections[d].x, static_cast<float>(side), supportHalfWidth,
 						true, clipped);
 					footprint.swap(clipped);
 				}
@@ -3733,7 +3732,8 @@ namespace
 			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
 				geometry.triOwners[tri / 3] : 0;
 			if (triangleOwner == 0)
-				CarveClipHull(geometry, settings.carveDebugVisitor, fragments);
+				CarveClipHull(geometry, settings.wallOffset,
+					settings.carveDebugVisitor, fragments);
 			for (size_t obstacleIndex = 0;
 				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
 				obstacleIndex++)
@@ -3772,8 +3772,9 @@ namespace
 				}
 				if (liesOnObstacleTop)
 					continue;
-				const float obstaclePadding = obstacle.padding >= 0.0f ?
-					obstacle.padding : settings.bspObstaclePadding;
+				const float obstaclePadding = (obstacle.padding >= 0.0f ?
+					obstacle.padding : settings.bspObstaclePadding) +
+					(obstacle.carvesWorldspawn ? settings.wallOffset : 0.0f);
 				std::vector<std::vector<float> > trimmed;
 				if (obstacle.hasTopPlane)
 				{
