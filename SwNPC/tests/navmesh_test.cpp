@@ -378,6 +378,25 @@ static int Path(Map &map, Point a, Point b, PathPoint *points, bool &partial,
 	return mesh.FindPath(a, b, points, 32, 0.0f, &partial);
 }
 
+static bool AcceptSyntheticDrop(const Point &edge, const Point &outward,
+	Point &landing, void *context)
+{
+	const float landingZ = *static_cast<const float *>(context);
+	landing = Point{ edge.x + outward.x * 48.0f,
+		edge.y + outward.y * 48.0f, landingZ };
+	return edge.z - landing.z >= 18.0f;
+}
+
+static bool RejectSyntheticDrop(const Point &edge, const Point &outward,
+	Point &landing, void *context)
+{
+	(void)edge;
+	(void)outward;
+	(void)landing;
+	(void)context;
+	return false;
+}
+
 int main()
 {
 	const Point a = { -400, 0, 0 }, b = { 400, 0, 0 };
@@ -1134,6 +1153,37 @@ int main()
 			"direct BSP: downward probes hitting different lower polygons or height levels do not create a false step");
 	}
 
+	{ // Runtime drop discovery exposes a directed lower landing without adding a mesh link.
+		Map m;
+		m.Floor(-512, -256, 0, 256, 0);
+		m.Floor(32, -256, 512, 256, 64);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point high = { 400, 0, 64 };
+		const Point low = { -400, 0, 0 };
+		PathPoint partialPath[32];
+		bool partialDropPath = false;
+		const int partialCount = built ? mesh.FindPath(high, low, partialPath, 32,
+			0.0f, &partialDropPath) : 0;
+		const float landingZ = 0.0f;
+		Point takeoff, landing;
+		const bool dropFound = built && partialCount >= 2 && partialDropPath &&
+			mesh.FindDropCandidate(partialPath[partialCount - 1].pos, low, 20.0f,
+				AcceptSyntheticDrop, (void *)&landingZ, takeoff, landing);
+		Check(dropFound && takeoff.x > landing.x && landing.x < 0.0f &&
+			fabsf(landing.z - landingZ) < 0.1f,
+			"direct BSP: runtime drop discovery finds an exposed edge facing a lower floor");
+
+		Point rejectedTakeoff, rejectedLanding;
+		Check(!mesh.FindDropCandidate(partialPath[partialCount > 0 ? partialCount - 1 : 0].pos,
+			low, 20.0f, RejectSyntheticDrop, 0, rejectedTakeoff, rejectedLanding),
+			"direct BSP: runtime drop discovery rejects edges without a validated landing");
+	}
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);

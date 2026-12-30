@@ -1065,6 +1065,91 @@ namespace
 		return !NPCOverlapsSolidEntity(self, stepped);
 	}
 
+
+	bool FindNPCDropLanding(const swnav::Point &edge, const swnav::Point &outward,
+		swnav::Point &landing, void *context)
+	{
+		edict_t *self = static_cast<edict_t *>(context);
+		if (FNullEnt(self))
+			return false;
+
+		const float offsets[] = { 28.0f, 36.0f, 44.0f, 52.0f };
+		for (size_t offsetIndex = 0; offsetIndex < sizeof(offsets) / sizeof(offsets[0]); offsetIndex++)
+		{
+			const Vector sample(edge.x + outward.x * offsets[offsetIndex],
+				edge.y + outward.y * offsets[offsetIndex], edge.z);
+			TraceResult floorTrace;
+			TraceLine(sample + Vector(0.0f, 0.0f, 4.0f),
+				sample - Vector(0.0f, 0.0f, 1024.0f),
+				ignore_monsters, ignore_glass, self, &floorTrace);
+			if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
+				floorTrace.flFraction >= 1.0f || !IsWalkableStepSurface(floorTrace) ||
+				floorTrace.vecPlaneNormal.z <= 0.5f ||
+				edge.z - floorTrace.vecEndPos.z < 18.0f)
+				continue;
+
+			const int contents = POINT_CONTENTS(floorTrace.vecEndPos + Vector(0.0f, 0.0f, 1.0f));
+			if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
+				continue;
+
+			const swnav::Point floorPoint = {
+				floorTrace.vecEndPos.x, floorTrace.vecEndPos.y, floorTrace.vecEndPos.z
+			};
+			swnav::Point projected;
+			if (!g_navMesh.ProjectPoint(floorPoint, projected, 16.0f, 12.0f) ||
+				fabsf(projected.z - floorPoint.z) > 8.0f ||
+				edge.z - projected.z < 18.0f)
+				continue;
+
+			const float sampleX[5] = {
+				projected.x,
+				projected.x + self->v.mins.x + 2.0f,
+				projected.x + self->v.maxs.x - 2.0f,
+				projected.x + self->v.mins.x + 2.0f,
+				projected.x + self->v.maxs.x - 2.0f
+			};
+			const float sampleY[5] = {
+				projected.y,
+				projected.y + self->v.mins.y + 2.0f,
+				projected.y + self->v.mins.y + 2.0f,
+				projected.y + self->v.maxs.y - 2.0f,
+				projected.y + self->v.maxs.y - 2.0f
+			};
+			int supportCount = 0;
+			for (int sampleIndex = 0; sampleIndex < 5; sampleIndex++)
+			{
+				TraceResult supportTrace;
+				TraceLine(Vector(sampleX[sampleIndex], sampleY[sampleIndex], floorPoint.z + 8.0f),
+					Vector(sampleX[sampleIndex], sampleY[sampleIndex], floorPoint.z - 20.0f),
+					ignore_monsters, ignore_glass, self, &supportTrace);
+				if (!supportTrace.fStartSolid && !supportTrace.fAllSolid &&
+					supportTrace.flFraction < 1.0f && IsWalkableStepSurface(supportTrace) &&
+					supportTrace.vecPlaneNormal.z > 0.5f &&
+					fabsf(supportTrace.vecEndPos.z - floorPoint.z) <= 8.0f)
+					supportCount++;
+			}
+			if (supportCount < 3)
+				continue;
+
+			const Vector landingOrigin(projected.x, projected.y, projected.z - self->v.mins.z);
+			if (NPCOverlapsSolidEntity(self, landingOrigin))
+				continue;
+
+			// Validate the NPC's current hull at the landing position without
+			// imposing a standing-height requirement on crouch-capable NPCs.
+			TraceResult clearance;
+			TraceNPCStepHull(self, landingOrigin + Vector(0.0f, 0.0f, 2.0f),
+				landingOrigin + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, clearance);
+			if (clearance.fStartSolid || clearance.fAllSolid)
+				continue;
+
+			landing = projected;
+			return true;
+		}
+
+		return false;
+	}
+
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
 		bool wasGrounded, Vector &result, bool &isGrounded)
 	{
@@ -1087,11 +1172,15 @@ namespace
 			{
 				// Ordinary noclip travel follows physical floor samples and uses
 				// the navmesh only for small synthetic bridge seams.
-				isGrounded = FindWalkableSupport(self, candidate, from, result);
+				// A descent larger than normal step height must become a real
+				// gravity-driven fall rather than snapping to a lower support.
+				isGrounded = FindWalkableSupport(self, candidate, from, result,
+					17.0f, 17.0f);
 				if (!isGrounded)
 					isGrounded = FindFuncButtonTopSupport(self, candidate, from,
-						32.0f, 17.0f, result);
-				if (!isGrounded && FindNavMeshSupport(self, candidate, result))
+						17.0f, 17.0f, result);
+				if (!isGrounded && FindNavMeshSupport(self, candidate, result,
+					12.0f, 17.5f, 17.0f))
 					isGrounded = true;
 			}
 		}
@@ -1427,6 +1516,18 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	const Vector foot = GetBottomOrigin(m_iEntity);
 
+	if (m_navPathCount > 0 && m_navPathIndex >= 0 && m_navPathIndex < m_navPathCount &&
+		m_navPath[m_navPathIndex].drop)
+	{
+		const swnav::Point &drop = m_navPath[m_navPathIndex].pos;
+		const bool landedAtDrop = (pev->flags & FL_ONGROUND) &&
+			m_worldClipVerticalVelocity >= -0.1f &&
+			fabsf(foot.z - drop.z) <= 12.0f &&
+			GetDistance2D(foot, Vector(drop.x, drop.y, foot.z)) < 16.0f;
+		if (!landedAtDrop)
+			m_navPathTime = gpGlobals->time + 0.5f;
+	}
+
 	if (m_navPathTime <= gpGlobals->time)
 	{
 		// Stagger NPCs so they do not all search on the same frame.
@@ -1480,20 +1581,75 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		if (foundSupport)
 		{
 			bool partial = false;
-			const int count = g_navMesh.FindPath(start, goal, m_navPath, 32, NavMeshCornerClearance(), &partial);
-			// A partial corridor is still useful: follow it to the closest reachable
-			// polygon instead of standing still when the goal is disconnected.
+			swnav::PathPoint partialPath[32];
+			const int count = g_navMesh.FindPath(start, goal, partialPath, 32,
+				NavMeshCornerClearance(), &partial);
+			// A partial corridor remains a useful fallback when no physical drop
+			// can be validated.
 			if (count >= 2)
+			{
+				for (int point = 0; point < count; point++)
+					m_navPath[point] = partialPath[point];
 				m_navPathCount = count;
+			}
+
+			if (count >= 2 && partial)
+			{
+				swnav::Point takeoff, landing;
+				if (g_navMesh.FindDropCandidate(partialPath[count - 1].pos, goal, 20.0f,
+					FindNPCDropLanding, m_iEntity, takeoff, landing))
+				{
+					swnav::PathPoint approach[32], continuation[32];
+					bool approachPartial = false, continuationPartial = false;
+					const int approachCount = g_navMesh.FindPath(start, takeoff, approach, 32,
+						NavMeshCornerClearance(), &approachPartial);
+					const int continuationCount = g_navMesh.FindPath(landing, goal, continuation, 32,
+						NavMeshCornerClearance(), &continuationPartial);
+
+					if (approachCount >= 2 && !approachPartial && continuationCount >= 1 &&
+						approachCount + continuationCount <= 32)
+					{
+						for (int point = 0; point < approachCount; point++)
+							m_navPath[point] = approach[point];
+
+						// The landing waypoint is deliberately tagged. Path following
+						// holds here throughout the fall and advances only after landing.
+						swnav::PathPoint landingPoint = continuation[0];
+						landingPoint.pos = landing;
+						landingPoint.drop = true;
+						m_navPath[approachCount] = landingPoint;
+
+						for (int point = 1; point < continuationCount; point++)
+							m_navPath[approachCount + point] = continuation[point];
+
+						m_navPathCount = approachCount + continuationCount;
+					}
+				}
+			}
 		}
 	}
 
 	if (m_navPathCount == 0)
 		return false;
 
-	while (m_navPathIndex < m_navPathCount - 1 &&
-		GetDistance2D(foot, Vector(m_navPath[m_navPathIndex].pos.x, m_navPath[m_navPathIndex].pos.y, foot.z)) < 10.0f)
+	while (m_navPathIndex < m_navPathCount - 1)
+	{
+		const swnav::PathPoint &current = m_navPath[m_navPathIndex];
+		if (current.drop)
+		{
+			const bool landedAtDrop = (pev->flags & FL_ONGROUND) &&
+				m_worldClipVerticalVelocity >= -0.1f &&
+				fabsf(foot.z - current.pos.z) <= 12.0f &&
+				GetDistance2D(foot, Vector(current.pos.x, current.pos.y, foot.z)) < 16.0f;
+			if (!landedAtDrop)
+				break;
+		}
+
+		if (GetDistance2D(foot,
+			Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
+			break;
 		m_navPathIndex++;
+	}
 
 	const swnav::PathPoint &next = m_navPath[m_navPathIndex];
 	const Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);

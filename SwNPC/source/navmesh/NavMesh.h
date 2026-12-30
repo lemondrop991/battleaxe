@@ -20,7 +20,11 @@ namespace swnav
 	{
 		Point pos;
 		bool crouch;
+		bool drop; // Runtime-only landing waypoint; the NPC must touch down before advancing.
 	};
+
+	typedef bool (*DropLandingTest)(const Point &edge, const Point &outward,
+		Point &landing, void *context);
 
 	struct PolygonDebugInfo
 	{
@@ -127,6 +131,10 @@ namespace swnav
 		// Returns the number of points written, 0 if there is no path. partial is
 		// set when the path stops short of the goal.
 		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const;
+		// Finds an exposed edge on the polygon containing from, then asks the game
+		// layer to validate a real lower landing surface. No connection is stored.
+		bool FindDropCandidate(const Point &from, const Point &goal, float takeoffInset,
+			DropLandingTest landingTest, void *context, Point &takeoff, Point &landing) const;
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 

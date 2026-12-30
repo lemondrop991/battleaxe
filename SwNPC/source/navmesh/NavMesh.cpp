@@ -6332,6 +6332,7 @@ namespace swnav
 				m_mesh->getPolyArea(refs[i], &area);
 
 			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
+			basePoints[i].drop = false;
 
 			// Keep the generated mesh permissive, but pull intermediate funnel
 			// corners into the centre of their corridor polygon. This gives the
@@ -6419,6 +6420,7 @@ namespace swnav
 						a.z + (b.z - a.z) * crossingT
 					};
 					crossing.crouch = nextState;
+					crossing.drop = false;
 					out[written++] = crossing;
 					state = nextState;
 				}
@@ -6491,6 +6493,130 @@ namespace swnav
 
 		out = projected;
 		return true;
+	}
+
+
+	bool NavMesh::FindDropCandidate(const Point &from, const Point &goal, float takeoffInset,
+		DropLandingTest landingTest, void *context, Point &takeoff, Point &landing) const
+	{
+		if (!IsLoaded() || !landingTest || takeoffInset < 0.0f)
+			return false;
+
+		const float goldFrom[3] = { from.x, from.y, from.z };
+		float recastFrom[3], nearestFrom[3];
+		ToRecast(goldFrom, recastFrom);
+		const float fromExtents[3] = { 24.0f, 16.0f, 24.0f };
+		const dtQueryFilter filter;
+		dtPolyRef sourceRef = 0;
+		if (dtStatusFailed(m_query->findNearestPoly(recastFrom, fromExtents,
+			&filter, &sourceRef, nearestFrom)) || !sourceRef)
+			return false;
+
+		const dtMeshTile *tile = 0;
+		const dtPoly *poly = 0;
+		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &tile, &poly)) ||
+			!tile || !poly || poly->getType() != DT_POLYTYPE_GROUND || poly->vertCount < 3)
+			return false;
+
+		float centre[3] = { 0.0f, 0.0f, 0.0f };
+		for (int i = 0; i < poly->vertCount; i++)
+		{
+			const float *vertex = &tile->verts[poly->verts[i] * 3];
+			centre[0] += vertex[0];
+			centre[1] += vertex[1];
+			centre[2] += vertex[2];
+		}
+		const float inverseCount = 1.0f / static_cast<float>(poly->vertCount);
+		centre[0] *= inverseCount;
+		centre[1] *= inverseCount;
+		centre[2] *= inverseCount;
+		const Point centreGold = ToGold(centre);
+
+		bool found = false;
+		float bestScore = FLT_MAX;
+		for (int edgeIndex = 0; edgeIndex < poly->vertCount; edgeIndex++)
+		{
+			// A Detour link on this edge means the surface is already reachable
+			// through ordinary navmesh connectivity. Only expose true boundaries.
+			bool connected = false;
+			for (unsigned int linkIndex = poly->firstLink; linkIndex != DT_NULL_LINK;
+				linkIndex = tile->links[linkIndex].next)
+			{
+				if (tile->links[linkIndex].edge == edgeIndex && tile->links[linkIndex].ref)
+				{
+					connected = true;
+					break;
+				}
+			}
+			if (connected)
+				continue;
+
+			const float *a = &tile->verts[poly->verts[edgeIndex] * 3];
+			const float *b = &tile->verts[poly->verts[(edgeIndex + 1) % poly->vertCount] * 3];
+			const float edgeDx = b[0] - a[0];
+			const float edgeDz = b[2] - a[2];
+			if (edgeDx * edgeDx + edgeDz * edgeDz < 256.0f)
+				continue;
+
+			float middle[3];
+			middle[0] = (a[0] + b[0]) * 0.5f;
+			middle[1] = (a[1] + b[1]) * 0.5f;
+			middle[2] = (a[2] + b[2]) * 0.5f;
+			const Point edge = ToGold(middle);
+
+			float outwardX = edge.x - centreGold.x;
+			float outwardY = edge.y - centreGold.y;
+			const float outwardLength = sqrtf(outwardX * outwardX + outwardY * outwardY);
+			if (outwardLength <= 0.01f)
+				continue;
+			outwardX /= outwardLength;
+			outwardY /= outwardLength;
+
+			const float goalDx = goal.x - edge.x;
+			const float goalDy = goal.y - edge.y;
+			const float goalLength = sqrtf(goalDx * goalDx + goalDy * goalDy);
+			if (goalLength <= 0.01f)
+				continue;
+			const float alignment = (outwardX * goalDx + outwardY * goalDy) / goalLength;
+			if (alignment < 0.15f)
+				continue;
+
+			const Point requestedTakeoff = {
+				edge.x - outwardX * takeoffInset,
+				edge.y - outwardY * takeoffInset,
+				edge.z
+			};
+			const float goldTakeoff[3] = {
+				requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
+			};
+			float recastTakeoff[3], nearestTakeoff[3];
+			ToRecast(goldTakeoff, recastTakeoff);
+			const float takeoffExtents[3] = { 6.0f, 8.0f, 6.0f };
+			dtPolyRef takeoffRef = 0;
+			if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, takeoffExtents,
+				&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
+				continue;
+
+			Point candidateLanding;
+			const Point outward = { outwardX, outwardY, 0.0f };
+			if (!landingTest(edge, outward, candidateLanding, context) ||
+				edge.z - candidateLanding.z < 18.0f)
+				continue;
+
+			const float landingDx = candidateLanding.x - goal.x;
+			const float landingDy = candidateLanding.y - goal.y;
+			const float score = sqrtf(landingDx * landingDx + landingDy * landingDy) +
+				(1.0f - alignment) * 256.0f;
+			if (score >= bestScore)
+				continue;
+
+			bestScore = score;
+			takeoff = ToGold(nearestTakeoff);
+			landing = candidateLanding;
+			found = true;
+		}
+
+		return found;
 	}
 
 	// Populate the information and perimeter for a selected active ground polygon.
