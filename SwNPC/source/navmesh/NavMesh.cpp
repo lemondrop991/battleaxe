@@ -280,8 +280,8 @@ namespace
 
 	// Hull 3 is GoldSrc's crouching-player collision hull. Unlike visible BSP
 	// faces, it includes CLIP-only brushes and the compiler's collision bevels.
-	// Its vertical clip offset is +18 relative to a feet-origin crouched player
-	// (player mins 0, hull-3 clip mins -18).
+	// Navmesh points are feet positions; the crouched player's hull-3 origin is
+	// centered 18 units above the feet.
 	void AddCrouchClipHullModel(const unsigned char *bsp, const Header &header,
 		int modelIndex, const float *offset, const float *angles, int ownerId,
 		Geometry &out)
@@ -3436,6 +3436,8 @@ namespace
 	void DirectCrouchClipPoint(const DirectClipHull &hull,
 		const float *recastPoint, float *localPoint)
 	{
+		// Hull 3 is 36 units tall and centered on the crouched player's origin.
+		// Convert our feet position to that origin before entering the model.
 		const float world[3] = {
 			recastPoint[0] - hull.origin[0],
 			-recastPoint[2] - hull.origin[1],
@@ -5396,7 +5398,8 @@ namespace swnav
 
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
-		AddCrouchClipHullModel(bsp, header, 0, noOffset, 0, 0, geometry);
+		if (settings.generatorMode == 2)
+			AddCrouchClipHullModel(bsp, header, 0, noOffset, 0, 0, geometry);
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)

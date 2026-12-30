@@ -141,15 +141,44 @@ struct Map
 		planes.insert(planes.end(), leftPlane, leftPlane + 5);
 		planes.insert(planes.end(), rightPlane, rightPlane + 5);
 		const short empty = -1, solid = -2;
-		const int firstNode[2] = { firstPlane + 1, 0 };
+		const int firstNode[2] = { firstPlane, 0 };
 		const short firstChildren[2] = { 1, empty };
-		const int secondNode[2] = { firstPlane + 2, 0 };
+		const int secondNode[2] = { firstPlane + 1, 0 };
 		const short secondChildren[2] = { empty, solid };
 		clipNodes.resize(16, 0);
 		memcpy(&clipNodes[0], &firstNode[0], 4);
 		memcpy(&clipNodes[4], &firstChildren[0], 4);
 		memcpy(&clipNodes[8], &secondNode[0], 4);
 		memcpy(&clipNodes[12], &secondChildren[0], 4);
+	}
+
+	// A collision-only crouch hull volume around a low worldspawn obstruction.
+	// The bounds are already expanded for hull 3, so a feet point at z=0 maps
+	// to a hull origin at z=18 and is blocked by the [-18,20] vertical interval.
+	void CrouchClipBox(float minX, float maxX, float minY, float maxY,
+		float minZ, float maxZ)
+	{
+		const int firstPlane = static_cast<int>(planes.size() / 5);
+		const float boxPlanes[6][5] = {
+			{ 1.0f, 0.0f, 0.0f, minX, 0.0f },
+			{ -1.0f, 0.0f, 0.0f, -maxX, 0.0f },
+			{ 0.0f, 1.0f, 0.0f, minY, 0.0f },
+			{ 0.0f, -1.0f, 0.0f, -maxY, 0.0f },
+			{ 0.0f, 0.0f, 1.0f, minZ, 0.0f },
+			{ 0.0f, 0.0f, -1.0f, -maxZ, 0.0f }
+		};
+		planes.insert(planes.end(), &boxPlanes[0][0], &boxPlanes[0][0] + 30);
+		clipNodes.resize(6 * 8, 0);
+		const short empty = -1, solid = -2;
+		for (int node = 0; node < 6; node++)
+		{
+			const int planeIndex = firstPlane + node;
+			const short children[2] = {
+				node == 5 ? solid : static_cast<short>(node + 1), empty
+			};
+			memcpy(&clipNodes[node * 8], &planeIndex, 4);
+			memcpy(&clipNodes[node * 8 + 4], children, 4);
+		}
 	}
 
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
@@ -1034,6 +1063,27 @@ int main()
 		const Point high = { 400, 0, 64 };
 		const int n = Path(m, a, high, p, partial);
 		Check(n == 0 || partial, "64 unit ledge: no full path");
+	}
+
+	{ // A 1-2 unit raised worldspawn box still blocks crouched clearance.
+		Map m;
+		m.Floor(-256, -256, 256, 256, 0);
+		m.CrouchClipBox(-96, 96, -96, 96, -18, 20);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 31.0f;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point underBox = { 0, 0, 0 };
+		const Point outsideBox = { 160, 0, 0 };
+		Check(built && !mesh.ProjectPoint(underBox, projected, 2.0f, 2.0f) &&
+			mesh.ProjectPoint(outsideBox, projected, 2.0f, 2.0f),
+			"direct BSP: crouch clip hull removes floor below a low worldspawn obstruction");
 	}
 
 	{ // Collision-only CLIP geometry blocks navmesh and prevents thin-wall links.
