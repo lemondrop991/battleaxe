@@ -31,6 +31,10 @@ namespace
 	const float AGENT_RADIUS = 20.0f;
 	const float STAND_HEIGHT = 72.0f;
 	const float CROUCH_HEIGHT = 36.0f;
+	const float PLAYER_HALF_WIDTH = 16.0f;
+	const float STEP_HEIGHT = 18.0f; // sv_stepsize default.
+	const int CONTENTS_SOLID_LEAF = -2;
+	const int MAX_CLIP_HULL_VISITS = 100000;
 	const float CROUCH_CELL_SIZE = 16.0f;
 	const float DIRECT_FLOAT_NAVMESH_GROUND_OFFSET = 2.0f;
 	const int MAX_CROUCH_SAMPLES = 1000000;
@@ -57,13 +61,14 @@ namespace
 
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
-		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_LEAFS = 10, LUMP_EDGES = 12,
+		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_CLIPNODES = 9, LUMP_LEAFS = 10, LUMP_EDGES = 12,
 		LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
 
 	struct Lump { int offset, length; };
 	struct Header { int version; Lump lumps[LUMP_COUNT]; };
 	struct Plane { float normal[3]; float dist; int type; };
 	struct Node { int plane; short children[2]; short mins[3], maxs[3]; unsigned short firstFace, numFaces; };
+	struct ClipNode { int plane; short children[2]; };
 	struct Leaf { int contents, visofs; short mins[3], maxs[3]; unsigned short firstMarkSurface, numMarkSurfaces; unsigned char ambient[4]; };
 	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
 	struct Edge { unsigned short v[2]; };
@@ -94,6 +99,12 @@ namespace
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
 		std::unordered_set<int> buttonOwners;
+		// World model's crouching-player collision hull. Invisible clip brushes
+		// have no faces, so they are only found here.
+		const ClipNode *clipNodes;
+		const Plane *clipPlanes;
+		int clipNodeCount, clipPlaneCount, clipRoot;
+		Geometry(void) : clipNodes(0), clipPlanes(0), clipNodeCount(0), clipPlaneCount(0), clipRoot(-1) {}
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -592,6 +603,47 @@ namespace
 		return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 	}
 
+	// Counter-clockwise convex hull; leaves 'hull' empty for degenerate input.
+	// Sorts 'points' in place.
+	void BuildConvexHull(std::vector<ObstaclePoint> &points, std::vector<ObstaclePoint> &hull)
+	{
+		hull.clear();
+		std::sort(points.begin(), points.end(), [](const ObstaclePoint &a, const ObstaclePoint &b)
+		{
+			return a.x < b.x || (a.x == b.x && a.y < b.y);
+		});
+		std::vector<ObstaclePoint> unique;
+		unique.reserve(points.size());
+		for (size_t i = 0; i < points.size(); i++)
+		{
+			if (unique.empty() || fabsf(points[i].x - unique.back().x) > 0.001f ||
+				fabsf(points[i].y - unique.back().y) > 0.001f)
+				unique.push_back(points[i]);
+		}
+		if (unique.size() < 3)
+			return;
+
+		hull.reserve(unique.size() * 2);
+		for (size_t i = 0; i < unique.size(); i++)
+		{
+			while (hull.size() >= 2 &&
+				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], unique[i]) <= 0.001f)
+				hull.pop_back();
+			hull.push_back(unique[i]);
+		}
+		const size_t lowerSize = hull.size() + 1;
+		for (size_t i = unique.size() - 1; i > 0; i--)
+		{
+			const ObstaclePoint &point = unique[i - 1];
+			while (hull.size() >= lowerSize &&
+				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], point) <= 0.001f)
+				hull.pop_back();
+			hull.push_back(point);
+		}
+		if (hull.size() > 1)
+			hull.pop_back();
+	}
+
 	// Solid brush entities occupy collision volume as well as exposing walkable
 	// top faces. Build a convex XY footprint so direct BSP generation clips
 	// other floors passing through the solid volume. The owner's own faces
@@ -648,41 +700,8 @@ namespace
 		if (points.size() < 4 || maxZ - minZ < 1.0f)
 			return;
 
-		std::sort(points.begin(), points.end(), [](const ObstaclePoint &a, const ObstaclePoint &b)
-		{
-			return a.x < b.x || (a.x == b.x && a.y < b.y);
-		});
-		std::vector<ObstaclePoint> unique;
-		unique.reserve(points.size());
-		for (size_t i = 0; i < points.size(); i++)
-		{
-			if (unique.empty() || fabsf(points[i].x - unique.back().x) > 0.001f ||
-				fabsf(points[i].y - unique.back().y) > 0.001f)
-				unique.push_back(points[i]);
-		}
-		if (unique.size() < 3)
-			return;
-
 		std::vector<ObstaclePoint> hull;
-		hull.reserve(unique.size() * 2);
-		for (size_t i = 0; i < unique.size(); i++)
-		{
-			while (hull.size() >= 2 &&
-				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], unique[i]) <= 0.001f)
-				hull.pop_back();
-			hull.push_back(unique[i]);
-		}
-		const size_t lowerSize = hull.size() + 1;
-		for (size_t i = unique.size() - 1; i > 0; i--)
-		{
-			const ObstaclePoint &point = unique[i - 1];
-			while (hull.size() >= lowerSize &&
-				ObstacleCross(hull[hull.size() - 2], hull[hull.size() - 1], point) <= 0.001f)
-				hull.pop_back();
-			hull.push_back(point);
-		}
-		if (hull.size() > 1)
-			hull.pop_back();
+		BuildConvexHull(points, hull);
 		if (hull.size() < 3)
 			return;
 
@@ -3424,6 +3443,163 @@ namespace
 	}
 
 
+	// Returns the parts of a floor area where a crouching player's origin is not
+	// inside solid, with the origin raised by 'lift' above its resting height.
+	bool FindFreeHullOrigins(const std::vector<float> &area, float heightX, float heightZ,
+		float heightOffset, float lift, const Geometry &geometry,
+		std::vector<std::vector<float> > &freeAreas)
+	{
+		struct Work { int node; std::vector<float> polygon; };
+		std::vector<Work> pending(1);
+		pending[0].node = geometry.clipRoot;
+		pending[0].polygon = area;
+
+		// A box resting on a slope touches it at its uphill corner.
+		const float originHeight = heightOffset + CROUCH_HEIGHT * 0.5f +
+			PLAYER_HALF_WIDTH * (fabsf(heightX) + fabsf(heightZ)) + 0.5f + lift;
+		int visits = 0;
+		while (!pending.empty())
+		{
+			const int nodeIndex = pending.back().node;
+			std::vector<float> polygon;
+			polygon.swap(pending.back().polygon);
+			pending.pop_back();
+
+			if (++visits > MAX_CLIP_HULL_VISITS)
+				return false;
+			if (nodeIndex < 0)
+			{
+				if (nodeIndex != CONTENTS_SOLID_LEAF)
+					freeAreas.push_back(polygon);
+				continue;
+			}
+			if (nodeIndex >= geometry.clipNodeCount)
+				return false;
+			const ClipNode &node = geometry.clipNodes[nodeIndex];
+			if (node.plane < 0 || node.plane >= geometry.clipPlaneCount)
+				return false;
+			const Plane &plane = geometry.clipPlanes[node.plane];
+
+			// Signed plane distance as a function of Recast (x, z), using
+			// GoldSrc (x, y, z) = Recast (x, -z, y).
+			const float a = plane.normal[0] + plane.normal[2] * heightX;
+			const float b = -plane.normal[1] + plane.normal[2] * heightZ;
+			const float c = plane.normal[2] * originHeight - plane.dist;
+			const float lengthSquared = a * a + b * b;
+			for (int side = 0; side < 2; side++) // 0 is in front of the plane.
+			{
+				Work next;
+				next.node = node.children[side];
+				if (lengthSquared <= 0.00000001f)
+				{
+					if ((c >= 0.0f) == (side == 0))
+						next.polygon = polygon;
+				}
+				else
+				{
+					const float px = -a * c / lengthSquared, pz = -b * c / lengthSquared;
+					ClipDirectPolygonHalfPlane(polygon, px, pz, px + b, pz - a,
+						1.0f, 0.0f, side == 0, next.polygon);
+				}
+				if (!next.polygon.empty())
+					pending.push_back(next);
+			}
+		}
+		return true;
+	}
+
+	// Remove floor that only invisible collision (clip brushes) makes
+	// unusable. The hull is every solid grown by the player box, so a floor
+	// point is usable when a free origin lies within a half-width of it on
+	// either axis. Testing that, rather than the point itself, keeps the hole
+	// on the brush face instead of 16 units outside it, and leaves floor beside
+	// ordinary walls alone. The second pass at step height keeps stairs under a
+	// clip ramp, and low obstacles that can be stepped over.
+	void CarveClipHull(const Geometry &geometry, swnav::CarveDebugVisitor carveDebugVisitor,
+		std::vector<std::vector<float> > &fragments)
+	{
+		if (!geometry.clipNodes || geometry.clipRoot < 0 ||
+			geometry.clipRoot >= geometry.clipNodeCount || fragments.size() != 1)
+			return;
+
+		const std::vector<float> triangle = fragments[0];
+		const float *p = &triangle[0], *q = &triangle[3], *r = &triangle[6];
+		const float ux = q[0] - p[0], uz = q[2] - p[2], vx = r[0] - p[0], vz = r[2] - p[2];
+		const float determinant = ux * vz - vx * uz;
+		if (fabsf(determinant) <= 0.000001f)
+			return;
+		const float heightX = ((q[1] - p[1]) * vz - (r[1] - p[1]) * uz) / determinant;
+		const float heightZ = (ux * (r[1] - p[1]) - vx * (q[1] - p[1])) / determinant;
+		const float heightOffset = p[1] - heightX * p[0] - heightZ * p[2];
+
+		// Free origins just outside the triangle also keep its edges usable.
+		const float x0 = fminf(p[0], fminf(q[0], r[0])) - PLAYER_HALF_WIDTH;
+		const float x1 = fmaxf(p[0], fmaxf(q[0], r[0])) + PLAYER_HALF_WIDTH;
+		const float z0 = fminf(p[2], fminf(q[2], r[2])) - PLAYER_HALF_WIDTH;
+		const float z1 = fmaxf(p[2], fmaxf(q[2], r[2])) + PLAYER_HALF_WIDTH;
+		const float corners[4][2] = { { x0, z0 }, { x1, z0 }, { x1, z1 }, { x0, z1 } };
+		std::vector<float> area;
+		for (int i = 0; i < 4; i++)
+		{
+			area.push_back(corners[i][0]);
+			area.push_back(heightOffset + heightX * corners[i][0] + heightZ * corners[i][1]);
+			area.push_back(corners[i][1]);
+		}
+
+		std::vector<std::vector<float> > blocked(1, triangle);
+		const float lifts[2] = { 0.0f, STEP_HEIGHT };
+		for (int pass = 0; pass < 2 && !blocked.empty(); pass++)
+		{
+			std::vector<std::vector<float> > freeAreas;
+			if (!FindFreeHullOrigins(area, heightX, heightZ, heightOffset, lifts[pass],
+				geometry, freeAreas))
+				return; // Malformed hull: keep the floor.
+
+			for (size_t i = 0; i < freeAreas.size() && !blocked.empty(); i++)
+			{
+				// Convex hull of the free area grown by the player's footprint.
+				std::vector<ObstaclePoint> points;
+				for (size_t v = 0; v < freeAreas[i].size(); v += 3)
+					for (int corner = 0; corner < 4; corner++)
+					{
+						const ObstaclePoint point = {
+							freeAreas[i][v] + ((corner & 1) ? PLAYER_HALF_WIDTH : -PLAYER_HALF_WIDTH),
+							freeAreas[i][v + 2] + ((corner & 2) ? PLAYER_HALF_WIDTH : -PLAYER_HALF_WIDTH) };
+						points.push_back(point);
+					}
+				std::vector<ObstaclePoint> hull;
+				BuildConvexHull(points, hull);
+				DirectObstacle reach;
+				for (size_t v = 0; v < hull.size(); v++)
+				{
+					reach.footprint.push_back(hull[v].x);
+					reach.footprint.push_back(hull[v].y);
+				}
+				std::vector<std::vector<float> > remaining;
+				for (size_t b = 0; b < blocked.size(); b++)
+					SubtractDirectObstacle(blocked[b], reach, 0.0f, remaining, 0);
+				blocked.swap(remaining);
+			}
+		}
+
+		for (size_t b = 0; b < blocked.size(); b++)
+		{
+			if (DirectClipAreaXZ(blocked[b]) < 1.0f)
+				continue; // Numerical sliver.
+			DirectObstacle hole;
+			for (size_t v = 0; v < blocked[b].size(); v += 3)
+			{
+				hole.footprint.push_back(blocked[b][v]);
+				hole.footprint.push_back(blocked[b][v + 2]);
+			}
+			std::vector<std::vector<float> > trimmed;
+			for (size_t f = 0; f < fragments.size(); f++)
+				SubtractDirectObstacle(fragments[f], hole, 0.0f, trimmed, carveDebugVisitor);
+			fragments.swap(trimmed);
+		}
+	}
+
+
 	bool BuildDirectNavData(const Geometry &geometry, const swnav::BuildSettings &settings,
 		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
 	{
@@ -3474,6 +3650,8 @@ namespace
 			const float floorHeight = (a[1] + b[1] + c[1]) / 3.0f;
 			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
 				geometry.triOwners[tri / 3] : 0;
+			if (triangleOwner == 0)
+				CarveClipHull(geometry, settings.carveDebugVisitor, fragments);
 			for (size_t obstacleIndex = 0;
 				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
 				obstacleIndex++)
@@ -5416,7 +5594,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 59;
+		const unsigned int version = 60;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -5459,7 +5637,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 59 &&
+			magic == 0x4D4E5753 && version == 60 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -5571,6 +5749,15 @@ namespace swnav
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
+		if (settings.generatorMode == 2)
+		{
+			int modelCount = 0;
+			const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+			geometry.clipNodes = LumpData<ClipNode>(bsp, header, LUMP_CLIPNODES, geometry.clipNodeCount);
+			geometry.clipPlanes = LumpData<Plane>(bsp, header, LUMP_PLANES, geometry.clipPlaneCount);
+			if (modelCount > 0)
+				geometry.clipRoot = models[0].headNode[3]; // Crouching player hull.
+		}
 		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)
 			AddFloatingWorldObstacles(geometry, settings.maxSlope,
 				settings.bspFloatDistance, settings.bspMergePasses);

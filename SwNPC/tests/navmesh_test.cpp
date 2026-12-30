@@ -35,6 +35,14 @@ struct Map
 	float worldSolidNormalX = 1.0f;
 	float worldSolidNormalY = 0.0f;
 	float worldSolidPlaneDist = 0.0f;
+	std::vector<float> clipBrushes; // x0 y0 z0 x1 y1 z1 per brush.
+
+	// An invisible clip brush: present only in the collision hull.
+	void ClipBrush(float x0, float y0, float z0, float x1, float y1, float z1)
+	{
+		const float bounds[6] = { x0, y0, z0, x1, y1, z1 };
+		clipBrushes.insert(clipBrushes.end(), bounds, bounds + 6);
+	}
 
 	void Polygon(const float (*points)[3], int count, float nx, float ny, float nz)
 	{
@@ -212,10 +220,38 @@ struct Map
 				"\"\n\"model\" \"*1\"\n";
 			if (!brushEntityAngle.empty())
 				entities += "\"angle\" \"" + brushEntityAngle + "\"\n";
-			entities += "\"spawnflags\" \"" + spawnFlags + "\"\n}\n";
+			entities += std::string("\"spawnflags\" \"") + spawnFlags + "\"\n}\n";
 		}
 
 		std::vector<char> nodes, leaves;
+		// Hull 3 as the compiler writes it: brushes grown by the crouching
+		// player box, and axial planes always facing positive.
+		std::vector<short> clipNodes;
+		const size_t brushCount = clipBrushes.size() / 6;
+		for (size_t brush = 0; brush < brushCount; brush++)
+		{
+			const float grow[3] = { 16.0f, 16.0f, 18.0f };
+			const short outside = brush + 1 < brushCount ?
+				static_cast<short>((brush + 1) * 6) : -1;
+			for (int side = 0; side < 6; side++)
+			{
+				const int axis = side % 3;
+				const bool minimum = side < 3;
+				float plane[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+				plane[axis] = 1.0f;
+				plane[3] = minimum ? clipBrushes[brush * 6 + axis] - grow[axis] :
+					clipBrushes[brush * 6 + 3 + axis] + grow[axis];
+				const int planeIndex = static_cast<int>(planes.size() / 5);
+				planes.insert(planes.end(), plane, plane + 5);
+				const short inside = side == 5 ? -2 :
+					static_cast<short>(brush * 6 + side + 1);
+				short node[4] = { 0, 0, minimum ? inside : outside, minimum ? outside : inside };
+				memcpy(node, &planeIndex, sizeof(planeIndex));
+				clipNodes.insert(clipNodes.end(), node, node + 4);
+			}
+		}
+		if (brushCount)
+			models[12] = 0; // world model hull-3 headnode.
 		if (worldSolidOnPositiveX)
 		{
 			const int planeIndex = static_cast<int>(planes.size() / 5);
@@ -248,6 +284,7 @@ struct Map
 		};
 		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
+		if (!clipNodes.empty()) lump(9, clipNodes.data(), clipNodes.size() * sizeof(short));
 		if (!nodes.empty()) lump(5, nodes.data(), nodes.size());
 		if (!leaves.empty()) lump(10, leaves.data(), leaves.size());
 		lump(3, verts.data(), verts.size() * 4);
@@ -315,6 +352,68 @@ int main()
 	const Point a = { -400, 0, 0 }, b = { 400, 0, 0 };
 	PathPoint p[32];
 	bool partial = false;
+
+	{ // clip brushes: holes follow the brush faces, not the grown hull
+		struct Probe
+		{
+			static bool Walkable(const NavMesh &mesh, float x, float y)
+			{
+				swnav::PolygonDebugInfo info;
+				const Point point = { x, y, 0 };
+				return mesh.VisitPolygonAtPoint(point, info, 0);
+			}
+		};
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		char error[128] = "";
+
+		Map m;
+		m.Floor(-512, -256, -40, 256, 0);
+		m.Floor(-40, -256, 40, 256, 0);
+		m.Floor(40, -256, 512, 256, 0);
+		m.ClipBrush(-32, -96, 0, 32, 96, 128);
+		NavMesh mesh;
+		std::vector<unsigned char> bsp = m.Bsp();
+		bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(built && !Probe::Walkable(mesh, 0, 0) && !Probe::Walkable(mesh, -30, 90) &&
+			!Probe::Walkable(mesh, 30, -90), "clip brush: floor inside the brush is removed");
+		Check(built && Probe::Walkable(mesh, -34, 3) && Probe::Walkable(mesh, 34, 3) &&
+			Probe::Walkable(mesh, 3, 98) && Probe::Walkable(mesh, 3, -98),
+			"clip brush: floor just outside every face is kept");
+		PathPoint around[32];
+		bool incomplete = true;
+		const Point from = { -200, 0, 0 }, to = { 200, 0, 0 };
+		const int count = built ? mesh.FindPath(from, to, around, 32, 0.0f, &incomplete) : 0;
+		Check(count > 2 && !incomplete, "clip brush: path goes around");
+
+		struct Case { float z0, z1; bool walkable; const char *what; };
+		const Case cases[] = {
+			{ 0, 16, true, "clip brush: a step-height obstacle keeps the floor" },
+			{ 0, 32, false, "clip brush: an obstacle too high to step on is carved" },
+			{ 48, 128, true, "clip brush: crouch clearance underneath keeps the floor" },
+			{ 24, 128, false, "clip brush: no crouch clearance underneath is carved" }
+		};
+		for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		{
+			Map one;
+			one.Floor(-256, -256, 256, 256, 0);
+			one.ClipBrush(-48, -48, cases[i].z0, 48, 48, cases[i].z1);
+			NavMesh result;
+			bsp = one.Bsp();
+			built = result.Build(bsp.data(), static_cast<int>(bsp.size()), settings, error, sizeof(error));
+			Check(built && Probe::Walkable(result, 3, 7) == cases[i].walkable, cases[i].what);
+		}
+
+		// The hull also contains ordinary walls; floor beside them must stay.
+		Map wall;
+		wall.Floor(-256, -256, 0, 256, 0);
+		wall.ClipBrush(0, -256, 0, 64, 256, 128);
+		NavMesh beside;
+		bsp = wall.Bsp();
+		built = beside.Build(bsp.data(), static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(built && beside.PolyCount() == 1 && Probe::Walkable(beside, -2, 7),
+			"clip brush: floor ending at a solid face is unchanged");
+	}
 
 	{ // open floor
 		Map m;
