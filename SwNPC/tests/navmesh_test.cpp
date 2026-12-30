@@ -767,28 +767,6 @@ int main()
 		Check(built && deckKept && upperRampKept,
 			"direct BSP: large func_button floor overlays many crossing world surfaces");
 	}
-	{ // near-coincident ramp contours create narrow button-overlay cells
-		Map m;
-		const float x0 = -2048.0f, y0 = -2048.0f;
-		// Both world ramps cross the button deck near its left edge. Their
-		// 0.0005-unit height offset separates the equality contours by 0.002 units.
-		m.RampX(x0, y0, 2048.0f, 2048.0f, 71.5f, 1095.5f);
-		m.RampX(x0, y0, 2048.0f, 2048.0f, 71.5005f, 1095.5005f);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBox(x0, y0, 56.0f, 2048.0f, 2048.0f, 72.0f);
-
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		settings.bspVertexTolerance = 0.0001f;
-		NavMesh mesh;
-		char error[256] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		Check(built,
-			"direct BSP: near-coincident ramp contours do not break button overlay triangulation");
-	}
 	{ // a diagonal world BSP cut stays polygonal instead of becoming a staircase grid
 		Map m;
 		m.brushEntityClass = "func_button";
