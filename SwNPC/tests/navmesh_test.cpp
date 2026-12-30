@@ -167,7 +167,8 @@ struct Map
 			{ 0.0f, 0.0f, 1.0f, minZ, 0.0f },
 			{ 0.0f, 0.0f, -1.0f, -maxZ, 0.0f }
 		};
-		planes.insert(planes.end(), &boxPlanes[0][0], &boxPlanes[0][0] + 30);
+		for (int plane = 0; plane < 6; plane++)
+			planes.insert(planes.end(), boxPlanes[plane], boxPlanes[plane] + 5);
 		clipNodes.resize(6 * 8, 0);
 		const short empty = -1, solid = -2;
 		for (int node = 0; node < 6; node++)

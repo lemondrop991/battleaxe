@@ -3567,8 +3567,12 @@ namespace
 		pending.push_back(first);
 		std::vector<std::vector<float> > result;
 		int visits = 0;
-		const int MAX_CLIP_VISITS = 20000;
-		const size_t MAX_CLIP_FRAGMENTS = 2048;
+		// Clip hulls can contain almost the BSP format's full clipnode budget.
+		// Avoid silently accepting an unclipped polygon just because a map is
+		// complicated; unsupported traversal now fails the navmesh build.
+		const int MAX_CLIP_VISITS = hull.nodeCount > 16384 ?
+			hull.nodeCount * 4 : 65536;
+		const size_t MAX_CLIP_FRAGMENTS = 8192;
 
 		while (!pending.empty())
 		{
@@ -3763,10 +3767,10 @@ namespace
 						continue;
 					}
 					std::vector<std::vector<float> > kept;
-					if (ClipDirectPolygonAgainstCrouchHull(source, hull, kept))
-						unclipped.insert(unclipped.end(), kept.begin(), kept.end());
-					else
-						unclipped.push_back(source); // Fail open on malformed or pathological clip trees.
+					if (!ClipDirectPolygonAgainstCrouchHull(source, hull, kept))
+						return Fail(error, errorSize,
+							"direct generator: crouch clip hull traversal failed or exceeded its safety budget");
+					unclipped.insert(unclipped.end(), kept.begin(), kept.end());
 				}
 				fragments.swap(unclipped);
 			}
