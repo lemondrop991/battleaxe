@@ -78,8 +78,11 @@ namespace
 		float padding;
 		bool hasTopPlane;
 		float topHeightX, topHeightZ, topHeightOffset;
+		bool hasBottomPlane;
+		float bottomHeightX, bottomHeightZ, bottomHeightOffset;
 		DirectObstacle(void) : minZ(0.0f), maxZ(0.0f), ownerId(0), padding(-1.0f),
-			hasTopPlane(false), topHeightX(0.0f), topHeightZ(0.0f), topHeightOffset(0.0f) {}
+			hasTopPlane(false), topHeightX(0.0f), topHeightZ(0.0f), topHeightOffset(0.0f),
+			hasBottomPlane(false), bottomHeightX(0.0f), bottomHeightZ(0.0f), bottomHeightOffset(0.0f) {}
 	};
 
 	struct Geometry
@@ -3472,7 +3475,11 @@ namespace
 				obstacleIndex++)
 			{
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
-				if (obstacle.ownerId == triangleOwner)
+				if (obstacle.ownerId != -1 || triangleOwner != 0 || !obstacle.hasBottomPlane)
+					continue;
+				if (fabsf(a[1] - (obstacle.bottomHeightX * a[0] + obstacle.bottomHeightZ * a[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					fabsf(b[1] - (obstacle.bottomHeightX * b[0] + obstacle.bottomHeightZ * b[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					fabsf(c[1] - (obstacle.bottomHeightX * c[0] + obstacle.bottomHeightZ * c[2] + obstacle.bottomHeightOffset)) > 0.5f)
 					continue;
 				const bool isButtonObstacle =
 					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
@@ -4737,7 +4744,9 @@ namespace
 	struct DirectFloatFloorTriangle
 	{
 		const float *a, *b, *c;
+		int ownerId;
 		float minX, maxX, minZ, maxZ;
+		float minHeight, maxHeight;
 		float heightX, heightZ, heightOffset;
 	};
 
@@ -4829,9 +4838,13 @@ namespace
 	{
 		return left.ownerId == -1 && right.ownerId == -1 &&
 			left.hasTopPlane && right.hasTopPlane &&
+			left.hasBottomPlane && right.hasBottomPlane &&
 			fabsf(left.topHeightX - right.topHeightX) <= 0.001f &&
 			fabsf(left.topHeightZ - right.topHeightZ) <= 0.001f &&
 			fabsf(left.topHeightOffset - right.topHeightOffset) <= 0.125f &&
+			fabsf(left.bottomHeightX - right.bottomHeightX) <= 0.001f &&
+			fabsf(left.bottomHeightZ - right.bottomHeightZ) <= 0.001f &&
+			fabsf(left.bottomHeightOffset - right.bottomHeightOffset) <= 0.125f &&
 			fabsf(left.padding - right.padding) <= 0.001f;
 	}
 
@@ -4962,17 +4975,18 @@ namespace
 
 		const size_t firstFloatingObstacle = geometry.directObstacles.size();
 		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		const float undersideCosine = cosf(5.0f * 0.01745329251994329577f);
 		std::vector<DirectFloatFloorTriangle> floors;
 		floors.reserve(geometry.tris.size() / 6);
 		CrouchCeilingGrid grid;
 		std::vector<int> broad;
 		size_t references = 0;
 
-		// Upward-facing worldspawn triangles only describe nearby floor
-		// coverage. They do not become cutters.
+		// Upward-facing walkable triangles describe first-hit surfaces.
+		// Entity faces can block a beam, but only worldspawn floors are cut.
 		for (size_t tri = 0; tri + 2 < geometry.tris.size(); tri += 3)
 		{
-			if (tri / 3 >= geometry.triOwners.size() || geometry.triOwners[tri / 3] != 0)
+			if (tri / 3 >= geometry.triOwners.size())
 				continue;
 			const int ia = geometry.tris[tri], ib = geometry.tris[tri + 1], ic = geometry.tris[tri + 2];
 			if (ia < 0 || ib < 0 || ic < 0 ||
@@ -4996,10 +5010,13 @@ namespace
 
 			DirectFloatFloorTriangle floor;
 			floor.a = a; floor.b = b; floor.c = c;
+			floor.ownerId = geometry.triOwners[tri / 3];
 			floor.minX = fminf(a[0], fminf(b[0], c[0]));
 			floor.maxX = fmaxf(a[0], fmaxf(b[0], c[0]));
 			floor.minZ = fminf(a[2], fminf(b[2], c[2]));
 			floor.maxZ = fmaxf(a[2], fmaxf(b[2], c[2]));
+			floor.minHeight = fminf(a[1], fminf(b[1], c[1]));
+			floor.maxHeight = fmaxf(a[1], fmaxf(b[1], c[1]));
 			const float planeD = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
 			floor.heightX = -n[0] / n[1];
 			floor.heightZ = -n[2] / n[1];
@@ -5053,7 +5070,7 @@ namespace
 				ab[0] * ac[1] - ab[1] * ac[0]
 			};
 			const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-			if (length <= 0.001f || n[1] / length > -slopeCosine)
+			if (length <= 0.001f || n[1] / length > -undersideCosine)
 				continue;
 
 			const float planeD = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
@@ -5105,7 +5122,10 @@ namespace
 
 			for (size_t candidate = 0; candidate < candidates.size(); candidate++)
 			{
-				const DirectFloatFloorTriangle &floor = floors[candidates[candidate]];
+				const int floorIndex = candidates[candidate];
+				const DirectFloatFloorTriangle &floor = floors[floorIndex];
+				if (floor.ownerId != 0)
+					continue;
 				if (floor.maxX < minX - 0.01f || floor.minX > maxX + 0.01f ||
 					floor.maxZ < minZ - 0.01f || floor.minZ > maxZ + 0.01f)
 					continue;
@@ -5139,9 +5159,6 @@ namespace
 				if (overlap.empty())
 					continue;
 
-				// Keep only the part where the underside is no more than
-				// floatDistance below the floor and no more than the small
-				// ground-offset tolerance above it.
 				std::vector<float> withinReach, aboveGroundOffset;
 				ClipDirectPolygonHeightPlane(overlap, floor.heightX, floor.heightZ,
 					floor.heightOffset + floatDistance + 0.5f, false, withinReach);
@@ -5153,25 +5170,129 @@ namespace
 				if (aboveGroundOffset.empty())
 					continue;
 
-				DirectObstacle obstacle;
-				obstacle.minZ = fminf(a[1], fminf(b[1], c[1])) - floatDistance;
-				obstacle.maxZ = fmaxf(a[1], fmaxf(b[1], c[1])) +
-					DIRECT_FLOAT_NAVMESH_GROUND_OFFSET;
-				obstacle.ownerId = -1;
-				obstacle.padding = 0.0f;
-				obstacle.hasTopPlane = true;
-				obstacle.topHeightX = undersideHeightX;
-				obstacle.topHeightZ = undersideHeightZ;
-				obstacle.topHeightOffset = undersideHeightOffset;
-				for (size_t vertex = 0; vertex < aboveGroundOffset.size() / 3; vertex++)
+				std::vector<std::vector<float> > visibleFragments(1, aboveGroundOffset);
+				for (size_t occluder = 0;
+					occluder < candidates.size() && !visibleFragments.empty(); occluder++)
 				{
-					obstacle.footprint.push_back(aboveGroundOffset[vertex * 3]);
-					obstacle.footprint.push_back(aboveGroundOffset[vertex * 3 + 2]);
+					const int occluderIndex = candidates[occluder];
+					if (occluderIndex == floorIndex)
+						continue;
+					const DirectFloatFloorTriangle &higher = floors[occluderIndex];
+					if (higher.maxHeight <= floor.minHeight + 0.5f ||
+						higher.minHeight > fmaxf(a[1], fmaxf(b[1], c[1])) +
+							DIRECT_FLOAT_NAVMESH_GROUND_OFFSET ||
+						higher.maxX < floor.minX - 0.01f ||
+						higher.minX > floor.maxX + 0.01f ||
+						higher.maxZ < floor.minZ - 0.01f ||
+						higher.minZ > floor.maxZ + 0.01f)
+						continue;
+
+					const float *higherPoints[3] = { higher.a, higher.b, higher.c };
+					double higherArea = 0.0;
+					for (int edge = 0; edge < 3; edge++)
+					{
+						const float *p = higherPoints[edge];
+						const float *q = higherPoints[(edge + 1) % 3];
+						higherArea += static_cast<double>(p[0]) * q[2] -
+							static_cast<double>(q[0]) * p[2];
+					}
+					if (fabs(higherArea) <= 0.001)
+						continue;
+					const float higherOrientation = higherArea > 0.0f ? 1.0f : -1.0f;
+
+					std::vector<std::vector<float> > remaining;
+					for (size_t fragment = 0; fragment < visibleFragments.size(); fragment++)
+					{
+						std::vector<float> higherSurface = visibleFragments[fragment];
+						for (size_t vertex = 0; vertex < higherSurface.size() / 3; vertex++)
+						{
+							float *point = &higherSurface[vertex * 3];
+							point[1] = higher.heightX * point[0] +
+								higher.heightZ * point[2] + higher.heightOffset;
+						}
+						for (int edge = 0; edge < 3 && !higherSurface.empty(); edge++)
+						{
+							const float *p = higherPoints[edge];
+							const float *q = higherPoints[(edge + 1) % 3];
+							std::vector<float> clipped;
+							ClipDirectPolygonHalfPlane(higherSurface, p[0], p[2],
+								q[0], q[2], higherOrientation, 0.0f, true, clipped);
+							higherSurface.swap(clipped);
+						}
+						if (higherSurface.empty())
+						{
+							remaining.push_back(visibleFragments[fragment]);
+							continue;
+						}
+
+						std::vector<float> aboveCurrentFloor, belowUnderside;
+						ClipDirectPolygonHeightPlane(higherSurface, floor.heightX,
+							floor.heightZ, floor.heightOffset + 0.5f, true,
+							aboveCurrentFloor);
+						if (aboveCurrentFloor.empty())
+						{
+							remaining.push_back(visibleFragments[fragment]);
+							continue;
+						}
+						ClipDirectPolygonHeightPlane(aboveCurrentFloor,
+							undersideHeightX, undersideHeightZ,
+							undersideHeightOffset + DIRECT_FLOAT_NAVMESH_GROUND_OFFSET,
+							false, belowUnderside);
+						if (belowUnderside.empty())
+						{
+							remaining.push_back(visibleFragments[fragment]);
+							continue;
+						}
+
+						DirectObstacle hiddenMask;
+						for (size_t vertex = 0; vertex < belowUnderside.size() / 3; vertex++)
+						{
+							hiddenMask.footprint.push_back(belowUnderside[vertex * 3]);
+							hiddenMask.footprint.push_back(belowUnderside[vertex * 3 + 2]);
+						}
+						RemoveCollinearDirectFootprintVertices(hiddenMask.footprint);
+						if (!IsConvexDirectFootprint(hiddenMask.footprint))
+						{
+							remaining.push_back(visibleFragments[fragment]);
+							continue;
+						}
+
+						std::vector<std::vector<float> > outsideHidden;
+						SubtractDirectObstacle(visibleFragments[fragment], hiddenMask,
+							0.0f, outsideHidden, 0);
+						remaining.insert(remaining.end(), outsideHidden.begin(),
+							outsideHidden.end());
+					}
+					visibleFragments.swap(remaining);
 				}
-				RemoveCollinearDirectFootprintVertices(obstacle.footprint);
-				if (!IsConvexDirectFootprint(obstacle.footprint))
-					continue;
-				geometry.directObstacles.push_back(obstacle);
+
+				for (size_t fragment = 0; fragment < visibleFragments.size(); fragment++)
+				{
+					const std::vector<float> &visible = visibleFragments[fragment];
+					DirectObstacle obstacle;
+					obstacle.minZ = fminf(a[1], fminf(b[1], c[1])) - floatDistance;
+					obstacle.maxZ = fmaxf(a[1], fmaxf(b[1], c[1])) +
+						DIRECT_FLOAT_NAVMESH_GROUND_OFFSET;
+					obstacle.ownerId = -1;
+					obstacle.padding = 0.0f;
+					obstacle.hasTopPlane = true;
+					obstacle.topHeightX = undersideHeightX;
+					obstacle.topHeightZ = undersideHeightZ;
+					obstacle.topHeightOffset = undersideHeightOffset;
+					obstacle.hasBottomPlane = true;
+					obstacle.bottomHeightX = floor.heightX;
+					obstacle.bottomHeightZ = floor.heightZ;
+					obstacle.bottomHeightOffset = floor.heightOffset;
+					for (size_t vertex = 0; vertex < visible.size() / 3; vertex++)
+					{
+						obstacle.footprint.push_back(visible[vertex * 3]);
+						obstacle.footprint.push_back(visible[vertex * 3 + 2]);
+					}
+					RemoveCollinearDirectFootprintVertices(obstacle.footprint);
+					if (!IsConvexDirectFootprint(obstacle.footprint))
+						continue;
+					geometry.directObstacles.push_back(obstacle);
+				}
 			}
 		}
 

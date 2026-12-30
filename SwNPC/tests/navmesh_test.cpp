@@ -88,6 +88,17 @@ struct Map
 		Face(q, -slope / normalLength, 0.0f, 1.0f / normalLength);
 	}
 
+	void DownwardRampX(float x0, float y0, float x1, float y1, float z0, float z1)
+	{
+		const float q[4][3] = {
+			{ x0, y0, z0 }, { x1, y0, z1 },
+			{ x1, y1, z1 }, { x0, y1, z0 }
+		};
+		const float slope = (z1 - z0) / (x1 - x0);
+		const float normalLength = sqrtf(slope * slope + 1.0f);
+		Face(q, slope / normalLength, 0.0f, -1.0f / normalLength);
+	}
+
 	void EntityFloor(float x0, float y0, float x1, float y1, float z)
 	{
 		entityFace = true;
@@ -710,7 +721,32 @@ int main()
 			settings, error, sizeof(error)),
 			"direct BSP: non-solid trigger brush volumes do not become walkable ground");
 	}
-	{ // trigger-only breakables become solid navmesh holes and paths wrap around them
+
+	{ // entity tops block worldspawn cutters but entity brushes never carve floors
+		Map m;
+		m.Floor(-256, -256, 256, 256, 0);
+		m.brushEntityClass = "func_door";
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
+		m.Ceiling(-64, -96, 64, 96, 76);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 80.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point floorUnderDoor = { 0, 0, 0 };
+		const Point doorTop = { 0, 0, 72 };
+		Check(built &&
+			mesh.ProjectPoint(floorUnderDoor, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(doorTop, projected, 2.0f, 0.5f),
+			"direct BSP: entity top blocks the beam and entity faces do not carve");
+	}
+
+	{ // trigger-only breakables do not carve worldspawn floors
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
 		m.brushEntityClass = "func_breakable";
@@ -725,17 +761,17 @@ int main()
 		bool wrapsAround = false;
 		for (int i = 1; i + 1 < n; i++)
 			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
-		Check(n >= 3 && !partial && wrapsAround,
-			"direct BSP: trigger-only func_breakable footprint is removed and path wraps around");
+		Check(n >= 2 && !partial && !wrapsAround,
+			"direct BSP: trigger-only func_breakable cannot carve a worldspawn floor");
 		NavMesh mesh;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
 		swnav::PolygonDebugInfo info;
-		const Point insideBreakable = { 0, 0, 64 };
-		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
-			"direct BSP: no floor polygon remains beneath a trigger-only breakable");
+		const Point insideBreakable = { 0, 0, 0 };
+		Check(built && mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
+			"direct BSP: worldspawn floor remains beneath a trigger-only breakable");
 	}
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
 		Map m;
@@ -1076,7 +1112,7 @@ int main()
 			"direct BSP: upward-facing platform faces do not cast cutters");
 	}
 
-	{ // A nearby underside extrudes through all floors beneath its footprint.
+	{ // A nearby underside stops at the first floor face beneath its footprint.
 		Map m;
 		m.Floor(-128, -128, 128, 128, 0);
 		m.Floor(-128, -128, 128, 128, -16);
@@ -1105,10 +1141,10 @@ int main()
 		const Point lowerOutside = { 96, 0, -16 };
 		Check(built &&
 			!mesh.ProjectPoint(upperInside, projected, 2.0f, 0.5f) &&
-			!mesh.ProjectPoint(lowerInside, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(lowerInside, projected, 2.0f, 0.5f) &&
 			mesh.ProjectPoint(upperOutside, projected, 2.0f, 0.5f) &&
 			mesh.ProjectPoint(lowerOutside, projected, 2.0f, 0.5f),
-			"direct BSP: underside cutter removes every floor beneath its footprint only");
+			"direct BSP: underside cutter removes only the first floor face");
 
 		NavMesh uncarved;
 		settings.bspFloatDistance = 0.0f;
@@ -1132,7 +1168,7 @@ int main()
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		settings.bspCrouchEnabled = 0;
-		settings.bspFloatDistance = 1.0f;
+		settings.bspFloatDistance = 70.0f;
 		g_carveDebugCount = 0;
 		settings.carveDebugVisitor = CountCarveDebugPoint;
 		char error[128] = "";
@@ -1141,11 +1177,13 @@ int main()
 			settings, error, sizeof(error));
 		Point projected;
 		const Point insidePatch = { -96, -96, 0 };
+		const Point patchTop = { -96, -96, 63 };
 		const Point outsidePatch = { 96, -64, 0 };
 		Check(built && g_carveDebugCount > 0 &&
-			!mesh.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
-			mesh.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
-			"direct BSP: exact nearby floor overlap is carved and reported to debug");
+			mesh.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
+			!mesh.ProjectPoint(patchTop, projected, 2.0f, 0.5f) &&
+			!mesh.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
+			"direct BSP: higher floor blocks the cutter only beneath its footprint");
 
 		g_carveDebugCount = 0;
 		NavMesh noFloat;
@@ -1154,8 +1192,29 @@ int main()
 			static_cast<int>(bsp.size()), settings, error, sizeof(error));
 		Check(noFloatBuilt && g_carveDebugCount == 0 &&
 			noFloat.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
+			noFloat.ProjectPoint(patchTop, projected, 2.0f, 0.5f) &&
 			noFloat.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
 			"direct BSP: zero float disables local underside cutters and debug markers");
+	}
+
+
+	{ // angled underside facets do not project cutters through crouch openings
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.DownwardRampX(-64, -64, 64, 64, 64, 84);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 80.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point underFacet = { 0, 0, 0 };
+		Check(built && mesh.ProjectPoint(underFacet, projected, 2.0f, 0.5f),
+			"direct BSP: angled downward facets do not carve navmesh");
 	}
 
 	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.
