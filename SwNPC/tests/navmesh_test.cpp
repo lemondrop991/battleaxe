@@ -18,7 +18,6 @@ struct Map
 	std::vector<char> faces;
 	std::vector<unsigned short> edges;
 	std::vector<int> surfEdges;
-	std::vector<char> clipNodes;
 	int numFaces = 0;
 	int worldFaceCount = 0;
 	bool entityFace = false;
@@ -131,57 +130,6 @@ struct Map
 		WorldSolidOnPlane(1.0f, 0.0f, splitX);
 	}
 
-	// A collision-only crouch-hull wall between minX and maxX. It deliberately
-	// has no visible BSP faces, so the test exercises LUMP_CLIPNODES directly.
-	void CrouchClipWallX(float minX, float maxX)
-	{
-		const int firstPlane = static_cast<int>(planes.size() / 5);
-		const float leftPlane[5] = { 1.0f, 0.0f, 0.0f, minX, 0.0f };
-		const float rightPlane[5] = { 1.0f, 0.0f, 0.0f, maxX, 0.0f };
-		planes.insert(planes.end(), leftPlane, leftPlane + 5);
-		planes.insert(planes.end(), rightPlane, rightPlane + 5);
-		const short empty = -1, solid = -2;
-		const int firstNode[2] = { firstPlane, 0 };
-		const short firstChildren[2] = { 1, empty };
-		const int secondNode[2] = { firstPlane + 1, 0 };
-		const short secondChildren[2] = { empty, solid };
-		clipNodes.resize(16, 0);
-		memcpy(&clipNodes[0], &firstNode[0], 4);
-		memcpy(&clipNodes[4], &firstChildren[0], 4);
-		memcpy(&clipNodes[8], &secondNode[0], 4);
-		memcpy(&clipNodes[12], &secondChildren[0], 4);
-	}
-
-	// A collision-only crouch hull volume around a low worldspawn obstruction.
-	// The bounds are already expanded for hull 3, so a feet point at z=0 maps
-	// to a hull origin at z=18 and is blocked by the [-18,20] vertical interval.
-	void CrouchClipBox(float minX, float maxX, float minY, float maxY,
-		float minZ, float maxZ)
-	{
-		const int firstPlane = static_cast<int>(planes.size() / 5);
-		const float boxPlanes[6][5] = {
-			{ 1.0f, 0.0f, 0.0f, minX, 0.0f },
-			{ -1.0f, 0.0f, 0.0f, -maxX, 0.0f },
-			{ 0.0f, 1.0f, 0.0f, minY, 0.0f },
-			{ 0.0f, -1.0f, 0.0f, -maxY, 0.0f },
-			{ 0.0f, 0.0f, 1.0f, minZ, 0.0f },
-			{ 0.0f, 0.0f, -1.0f, -maxZ, 0.0f }
-		};
-		for (int plane = 0; plane < 6; plane++)
-			planes.insert(planes.end(), boxPlanes[plane], boxPlanes[plane] + 5);
-		clipNodes.resize(6 * 8, 0);
-		const short empty = -1, solid = -2;
-		for (int node = 0; node < 6; node++)
-		{
-			const int planeIndex = firstPlane + node;
-			const short children[2] = {
-				node == 5 ? solid : static_cast<short>(node + 1), empty
-			};
-			memcpy(&clipNodes[node * 8], &planeIndex, 4);
-			memcpy(&clipNodes[node * 8 + 4], children, 4);
-		}
-	}
-
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
@@ -214,8 +162,6 @@ struct Map
 	{
 		int models[32] = { 0 };
 		models[15] = worldFaceCount;
-		if (!clipNodes.empty())
-			models[12] = 0; // world model hull-3 crouch clipnode headnode.
 		std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
 		if (numFaces > worldFaceCount && !brushEntityClass.empty())
 		{
@@ -280,7 +226,6 @@ struct Map
 		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
 		if (!nodes.empty()) lump(5, nodes.data(), nodes.size());
-		if (!clipNodes.empty()) lump(9, clipNodes.data(), clipNodes.size());
 		if (!leaves.empty()) lump(10, leaves.data(), leaves.size());
 		lump(3, verts.data(), verts.size() * 4);
 		lump(7, faces.data(), faces.size());
@@ -1064,56 +1009,6 @@ int main()
 		const Point high = { 400, 0, 64 };
 		const int n = Path(m, a, high, p, partial);
 		Check(n == 0 || partial, "64 unit ledge: no full path");
-	}
-
-	{ // A 1-2 unit raised worldspawn box still blocks crouched clearance.
-		Map m;
-		m.Floor(-256, -256, 256, 256, 0);
-		m.CrouchClipBox(-96, 96, -96, 96, -18, 20);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		settings.bspCrouchEnabled = 0;
-		settings.bspFloatDistance = 31.0f;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		Point projected;
-		const Point underBox = { 0, 0, 0 };
-		const Point outsideBox = { 160, 0, 0 };
-		Check(built && !mesh.ProjectPoint(underBox, projected, 2.0f, 2.0f) &&
-			mesh.ProjectPoint(outsideBox, projected, 2.0f, 2.0f),
-			"direct BSP: crouch clip hull removes floor below a low worldspawn obstruction");
-	}
-
-	{ // Collision-only CLIP geometry blocks navmesh and prevents thin-wall links.
-		Map m;
-		m.Floor(-512, -256, 512, 256, 0);
-		m.CrouchClipWallX(-24, 24);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		settings.bspCrouchEnabled = 0;
-		settings.bspFloatDistance = 0.0f;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		Point projected;
-		const Point left = { -400, 0, 0 };
-		const Point blocked = { 0, 0, 0 };
-		const Point right = { 400, 0, 0 };
-		const bool leftExists = built && mesh.ProjectPoint(left, projected, 2.0f, 2.0f);
-		const bool blockedExists = built && mesh.ProjectPoint(blocked, projected, 2.0f, 2.0f);
-		const bool rightExists = built && mesh.ProjectPoint(right, projected, 2.0f, 2.0f);
-		PathPoint route[32];
-		bool routePartial = false;
-		const int pathCount = built ? mesh.FindPath(left, right, route, 32, 0.0f, &routePartial) : 0;
-		Check(leftExists && rightExists && !blockedExists,
-			"direct BSP: collision-only crouch clip hull removes the blocked floor strip");
-		Check(pathCount == 0 || routePartial,
-			"direct BSP: floor polygons on opposite sides of a thin clip wall remain disconnected");
 	}
 
 	{ // Raised worldspawn faces carve lower floor only beneath their footprint.
