@@ -1,0 +1,38 @@
+mkdir .github\workflows
+
+(
+echo name: Update Graphify Report
+echo.
+echo on:
+echo   push:
+echo     branches: [ main, master ]
+echo     paths-ignore:
+echo       - 'graphify-out/GRAPH_REPORT.md'
+echo.
+echo permissions:
+echo   contents: write
+echo.
+echo jobs:
+echo   update-graph:
+echo     runs-on: ubuntu-latest
+echo     steps:
+echo       - uses: actions/checkout@v4
+echo.
+echo       - uses: actions/setup-python@v5
+echo         with:
+echo           python-version: '3.12'
+echo.
+echo       - name: Install and run Graphify
+echo         run: ^|
+echo           pip install graphifyy
+echo           graphify extract . --code-only
+echo           graphify cluster-only . --no-label
+echo.
+echo       - name: Commit updated report
+echo         run: ^|
+echo           git config user.name "github-actions[bot]"
+echo           git config user.email "github-actions[bot]@https://github.com"
+echo           git add -f graphify-out/GRAPH_REPORT.md
+echo           git diff --staged --quiet ^|^| git commit -m "chore: update GRAPH_REPORT.md [skip ci]"
+echo           git push
+) > .github\workflows\update-graphify.yml
