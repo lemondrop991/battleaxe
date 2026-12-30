@@ -4677,10 +4677,12 @@ namespace
 				ab[0] * ac[1] - ab[1] * ac[0]
 			};
 			const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+			if (length <= 0.001f || fabsf(n[1]) <= 0.001f)
+				continue;
 			const float verticalNormal = n[1] / length;
 			const bool walkableTop = verticalNormal >= slopeCosine;
 			const bool underside = verticalNormal <= -slopeCosine;
-			if (length <= 0.001f || (!walkableTop && !underside) || fabsf(n[1]) <= 0.001f)
+			if (!walkableTop && !underside)
 				continue;
 
 			DirectFloatFloorTriangle floor;
