@@ -1994,7 +1994,7 @@ namespace
 		// Overlay cuts can create narrow cells that are much smaller than the
 		// source BSP weld tolerance. Keep those distinct here; the later edge
 		// conformance pass is responsible for stitching near-coincident seams.
-		const float overlayVertexTolerance = fminf(vertexTolerance, 0.005f);
+		const float overlayVertexTolerance = fminf(vertexTolerance, 0.0005f);
 		std::unordered_map<DirectVertexKey, int, DirectVertexHash> overlayVertexLookup;
 		overlayVertexLookup.reserve(vertices.size() / 3 + 64);
 		for (size_t vertex = 0; vertex < vertices.size() / 3; vertex++)
@@ -2287,11 +2287,21 @@ namespace
 				DirectPolygon fragment = source;
 				if (!AppendConformingPolygonPieces(fragment, boundary, vertices, result))
 				{
-					char fragmentError[192];
+					double twiceAreaXZ = 0.0;
+					for (size_t edge = 0; edge < boundary.size(); edge++)
+					{
+						const float *a = &vertices[boundary[edge] * 3];
+						const float *b = &vertices[boundary[(edge + 1) % boundary.size()] * 3];
+						twiceAreaXZ += static_cast<double>(a[0]) * b[2] -
+							static_cast<double>(b[0]) * a[2];
+					}
+					const float fragmentArea = DirectPolygonArea(boundary, vertices);
+					char fragmentError[256];
 					snprintf(fragmentError, sizeof(fragmentError),
-						"direct generator: button surface overlay could not triangulate fragment (owner %d, cell %d, vertices %d, output %d)",
+						"direct generator: button overlay triangulation failed (owner %d, cell %d, verts %d, xz area %.6g, surface area %.6g, output %d)",
 						source.ownerId, static_cast<int>(cell),
-						static_cast<int>(boundary.size()), static_cast<int>(result.size()));
+						static_cast<int>(boundary.size()), fabs(twiceAreaXZ) * 0.5,
+						fragmentArea, static_cast<int>(result.size()));
 					return Fail(error, errorSize, fragmentError);
 				}
 				if (result.size() > MAX_BOOLEAN_POLYGONS)
@@ -2459,6 +2469,54 @@ namespace
 		if (fabs(signedArea) <= 0.002)
 			return false;
 		const float orientation = signedArea > 0.0 ? 1.0f : -1.0f;
+
+		// A four-vertex cell can be a very narrow convex or slightly concave
+		// quadrilateral. Test both diagonals directly instead of asking the
+		// ear-clipping point test to classify a fourth point within a fixed
+		// 0.001-unit tolerance of a thin triangle.
+		if (boundary.size() == 4)
+		{
+			const int diagonals[2][2][3] = {
+				{ { 0, 1, 2 }, { 0, 2, 3 } },
+				{ { 1, 2, 3 }, { 1, 3, 0 } }
+			};
+			for (int diagonal = 0; diagonal < 2; diagonal++)
+			{
+				const int *first = diagonals[diagonal][0];
+				const int *second = diagonals[diagonal][1];
+				const float *a0 = &vertices[boundary[first[0]] * 3];
+				const float *a1 = &vertices[boundary[first[1]] * 3];
+				const float *a2 = &vertices[boundary[first[2]] * 3];
+				const float *b0 = &vertices[boundary[second[0]] * 3];
+				const float *b1 = &vertices[boundary[second[1]] * 3];
+				const float *b2 = &vertices[boundary[second[2]] * 3];
+				if (orientation * DirectCrossXZ(a0, a1, a2) <= 0.000001f ||
+					orientation * DirectCrossXZ(b0, b1, b2) <= 0.000001f)
+					continue;
+
+				DirectPolygon firstTriangle = source;
+				firstTriangle.verts.clear();
+				firstTriangle.verts.push_back(boundary[first[0]]);
+				firstTriangle.verts.push_back(boundary[first[1]]);
+				firstTriangle.verts.push_back(boundary[first[2]]);
+				firstTriangle.area = DirectPolygonArea(firstTriangle.verts, vertices);
+
+				DirectPolygon secondTriangle = source;
+				secondTriangle.verts.clear();
+				secondTriangle.verts.push_back(boundary[second[0]]);
+				secondTriangle.verts.push_back(boundary[second[1]]);
+				secondTriangle.verts.push_back(boundary[second[2]]);
+				secondTriangle.area = DirectPolygonArea(secondTriangle.verts, vertices);
+				if (firstTriangle.area <= 0.000001f ||
+					secondTriangle.area <= 0.000001f ||
+					output.size() + 2 >= 65534)
+					continue;
+
+				output.push_back(firstTriangle);
+				output.push_back(secondTriangle);
+				return true;
+			}
+		}
 
 		std::vector<int> remaining(boundary);
 		std::vector<DirectPolygon> pieces;
