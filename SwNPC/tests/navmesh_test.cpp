@@ -746,7 +746,7 @@ int main()
 			"direct BSP: entity top blocks the beam and entity faces do not carve");
 	}
 
-	{ // trigger-only breakables do not carve worldspawn floors
+	{ // trigger-only breakables carve their footprint from worldspawn floors
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
 		m.brushEntityClass = "func_breakable";
@@ -755,14 +755,47 @@ int main()
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		settings.bspObstaclePadding = 16.0f;
-		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 0 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		bool wrapsAround = false;
-		for (int i = 1; i + 1 < n; i++)
-			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
-		Check(n >= 2 && !partial && !wrapsAround,
-			"direct BSP: trigger-only func_breakable cannot carve a worldspawn floor");
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point insideBreakable = { 0, 0, 0 };
+		const Point outsideBreakable = { 100, 0, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(insideBreakable, info, 0) &&
+			mesh.VisitPolygonAtPoint(outsideBreakable, info, 0),
+			"direct BSP: trigger-only func_breakable carves only its worldspawn footprint");
+	}
+	{ // func_wall contributes its own top and blocks worldspawn beneath its volume
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.brushEntityClass = "func_wall";
+		m.BrushBox(-32, -80, 0, 32, 80, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point insideWall = { 0, 0, 0 };
+		const Point wallTop = { 0, 0, 72 };
+		const Point outsideWall = { 100, 0, 0 };
+		Check(built && !mesh.VisitPolygonAtPoint(insideWall, info, 0) &&
+			mesh.VisitPolygonAtPoint(wallTop, info, 0) &&
+			mesh.VisitPolygonAtPoint(outsideWall, info, 0),
+			"direct BSP: func_wall blocks worldspawn floor but retains its own top");
+	}
+	{ // additional spawnflags do not turn a breakable into trigger-only
+		Map m;
+		m.Floor(-256, -128, 256, 128, 0);
+		m.brushEntityClass = "func_breakable";
+		m.brushEntitySpawnFlags = 3;
+		m.BrushBox(-32, -64, 0, 32, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
 		NavMesh mesh;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
@@ -771,7 +804,7 @@ int main()
 		swnav::PolygonDebugInfo info;
 		const Point insideBreakable = { 0, 0, 0 };
 		Check(built && mesh.VisitPolygonAtPoint(insideBreakable, info, 0),
-			"direct BSP: worldspawn floor remains beneath a trigger-only breakable");
+			"direct BSP: breakables with extra spawnflags are not trigger-only carvers");
 	}
 	{ // breakables damaged by bullets or other damage are not navmesh geometry
 		Map m;
