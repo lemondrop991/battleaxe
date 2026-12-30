@@ -1063,6 +1063,16 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
+		const int fiveUnitPolygonCount = built ? mesh.PolyCount() : 0;
+		Check(built && fiveUnitPolygonCount <= 8,
+			"direct BSP: a floating quad remains a small set of polygons");
+		NavMesh longFloatMesh;
+		settings.bspFloatDistance = 31.0f;
+		const bool longFloatBuilt = longFloatMesh.Build(bsp.data(),
+			static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(longFloatBuilt && longFloatMesh.PolyCount() == fiveUnitPolygonCount,
+			"direct BSP: increasing float reach does not subdivide a flat floating face");
+		settings.bspFloatDistance = 5.0f;
 		Point projected;
 		const Point belowRaisedFace = { 0, 0, 0 };
 		const Point outsideRaisedFace = { 96, 0, 0 };
@@ -1075,6 +1085,31 @@ int main()
 			settings, error, sizeof(error));
 		Check(uncarvedBuilt && uncarved.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f),
 			"direct BSP: zero float distance disables floating-face carving");
+	}
+
+
+	{ // A floating face cuts only the part of a sloped floor within its local height range.
+		Map m;
+		m.RampX(-128, -128, 128, 128, 0, 24);
+		m.Floor(-64, -64, 64, 64, 20);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 5.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point belowFloatRange = { 0, 12, -32 };
+		const Point insideFloatRange = { 48, 16.5f, -32 };
+		const Point outsideFootprint = { 80, 19.5f, -32 };
+		Check(built &&
+			mesh.ProjectPoint(belowFloatRange, projected, 2.0f, 0.5f) &&
+			!mesh.ProjectPoint(insideFloatRange, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsideFootprint, projected, 2.0f, 0.5f),
+			"direct BSP: floating-face carving follows local floor height and footprint");
 	}
 
 	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.

@@ -78,6 +78,12 @@ namespace
 		float padding;
 		bool hasTopPlane;
 		float topHeightX, topHeightZ, topHeightOffset;
+		bool hasHeightRangePlane;
+		float minHeightOffset, maxHeightOffset;
+
+		DirectObstacle(void) : minZ(0.0f), maxZ(0.0f), ownerId(0), padding(-1.0f),
+			hasTopPlane(false), topHeightX(0.0f), topHeightZ(0.0f), topHeightOffset(0.0f),
+			hasHeightRangePlane(false), minHeightOffset(0.0f), maxHeightOffset(0.0f) {}
 	};
 
 	struct Geometry
@@ -3293,6 +3299,55 @@ namespace
 			output.clear();
 	}
 
+	void ClipDirectPolygonHeightPlane(const std::vector<float> &source,
+		float heightX, float heightZ, float heightOffset, bool keepAbove,
+		std::vector<float> &output)
+	{
+		output.clear();
+		const size_t count = source.size() / 3;
+		if (count < 3)
+			return;
+
+		auto distance = [&](const float *point)
+		{
+			return point[1] - (heightX * point[0] + heightZ * point[2] + heightOffset);
+		};
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t previous = (i + count - 1) % count;
+			const float *a = &source[previous * 3];
+			const float *b = &source[i * 3];
+			const float da = distance(a), db = distance(b);
+			const bool aInside = keepAbove ? da >= -0.0001f : da <= 0.0001f;
+			const bool bInside = keepAbove ? db >= -0.0001f : db <= 0.0001f;
+			if (aInside != bInside)
+			{
+				const float denominator = da - db;
+				if (fabsf(denominator) > 0.000001f)
+				{
+					const float t = da / denominator;
+					float intersection[3];
+					for (int axis = 0; axis < 3; axis++)
+						intersection[axis] = a[axis] + (b[axis] - a[axis]) * t;
+					AppendClipPoint(output, intersection);
+				}
+			}
+			if (bInside)
+				AppendClipPoint(output, b);
+		}
+		if (output.size() >= 9)
+		{
+			const size_t last = output.size() - 3;
+			const float dx = output[0] - output[last];
+			const float dy = output[1] - output[last + 1];
+			const float dz = output[2] - output[last + 2];
+			if (dx * dx + dy * dy + dz * dz <= 0.0000001f)
+				output.resize(last);
+		}
+		if (output.size() < 9 || DirectClipAreaXZ(output) <= 0.001f)
+			output.clear();
+	}
+
 	// Subtract one convex brush footprint from one convex floor fragment. The
 	// outside fragments are retained in disjoint strips; the final inside
 	// fragment is discarded, leaving a true hole that paths must go around.
@@ -3418,16 +3473,52 @@ namespace
 				}
 				if (liesOnObstacleTop)
 					continue;
-				if (floorHeight < obstacle.minZ - 0.5f ||
-					floorHeight > obstacle.maxZ + 0.5f)
-					continue;
-
 				const float obstaclePadding = obstacle.padding >= 0.0f ?
 					obstacle.padding : settings.bspObstaclePadding;
 				std::vector<std::vector<float> > trimmed;
-				for (size_t fragment = 0; fragment < fragments.size(); fragment++)
-					SubtractDirectObstacle(fragments[fragment], obstacle,
-						obstaclePadding, trimmed);
+				if (obstacle.hasHeightRangePlane)
+				{
+					for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+					{
+						std::vector<float> aboveMinimum, belowMinimum;
+						ClipDirectPolygonHeightPlane(fragments[fragment],
+							obstacle.topHeightX, obstacle.topHeightZ,
+							obstacle.topHeightOffset + obstacle.minHeightOffset,
+							true, aboveMinimum);
+						ClipDirectPolygonHeightPlane(fragments[fragment],
+							obstacle.topHeightX, obstacle.topHeightZ,
+							obstacle.topHeightOffset + obstacle.minHeightOffset,
+							false, belowMinimum);
+						if (!belowMinimum.empty())
+							trimmed.push_back(belowMinimum);
+						if (aboveMinimum.empty())
+							continue;
+
+						std::vector<float> overlap, aboveMaximum;
+						ClipDirectPolygonHeightPlane(aboveMinimum,
+							obstacle.topHeightX, obstacle.topHeightZ,
+							obstacle.topHeightOffset + obstacle.maxHeightOffset,
+							false, overlap);
+						ClipDirectPolygonHeightPlane(aboveMinimum,
+							obstacle.topHeightX, obstacle.topHeightZ,
+							obstacle.topHeightOffset + obstacle.maxHeightOffset,
+							true, aboveMaximum);
+						if (!aboveMaximum.empty())
+							trimmed.push_back(aboveMaximum);
+						if (!overlap.empty())
+							SubtractDirectObstacle(overlap, obstacle,
+								obstaclePadding, trimmed);
+					}
+				}
+				else
+				{
+					if (floorHeight < obstacle.minZ - 0.5f ||
+						floorHeight > obstacle.maxZ + 0.5f)
+						continue;
+					for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+						SubtractDirectObstacle(fragments[fragment], obstacle,
+							obstaclePadding, trimmed);
+				}
 				fragments.swap(trimmed);
 			}
 
@@ -3668,6 +3759,14 @@ namespace
 		// segment and each resulting polygon remains convex.
 		if (!ConformDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance))
 			return Fail(error, errorSize, "direct generator: could not conform partial BSP edges into valid convex polygons");
+
+		// Edge conformance inserts T-junction vertices and may split polygons.
+		// Dissolve the resulting coplanar fragments, then conform once more so
+		// every shared edge still has matching endpoints before adjacency.
+		MergeButtonOverlayFragments(polygons, vertices,
+			settings.bspMergePasses, settings.bspMaxPolygonVertices);
+		if (!ConformDirectPolygonEdges(polygons, vertices, settings.bspEdgeTolerance))
+			return Fail(error, errorSize, "direct generator: could not reconform merged BSP polygons");
 		if (polygons.size() > 60000)
 			return Fail(error, errorSize, "direct generator: conforming BSP edges exceeds Detour's single-tile polygon limit");
 
@@ -4643,12 +4742,226 @@ namespace
 		return !(negative && positive);
 	}
 
+
+	struct DirectObstacleEdgeRef
+	{
+		int obstacle;
+		int edge;
+		bool forward;
+	};
+
+	DirectEdgeKey MakeDirectFootprintEdgeKey(float ax, float az, float bx, float bz,
+		bool &forward)
+	{
+		const int qax = QuantizeDirect(ax), qaz = QuantizeDirect(az);
+		const int qbx = QuantizeDirect(bx), qbz = QuantizeDirect(bz);
+		forward = qax < qbx || (qax == qbx && qaz < qbz);
+		DirectEdgeKey key;
+		if (forward)
+		{
+			key.ax = qax; key.az = qaz; key.bx = qbx; key.bz = qbz;
+		}
+		else
+		{
+			key.ax = qbx; key.az = qbz; key.bx = qax; key.bz = qaz;
+		}
+		return key;
+	}
+
+	void RemoveCollinearDirectFootprintVertices(std::vector<float> &footprint)
+	{
+		bool changed = true;
+		while (changed && footprint.size() / 2 > 3)
+		{
+			changed = false;
+			const size_t count = footprint.size() / 2;
+			for (size_t i = 0; i < count; i++)
+			{
+				const size_t previous = (i + count - 1) % count;
+				const size_t next = (i + 1) % count;
+				const float ax = footprint[previous * 2], az = footprint[previous * 2 + 1];
+				const float bx = footprint[i * 2], bz = footprint[i * 2 + 1];
+				const float cx = footprint[next * 2], cz = footprint[next * 2 + 1];
+				const float abx = bx - ax, abz = bz - az;
+				const float bcx = cx - bx, bcz = cz - bz;
+				const float cross = abx * bcz - abz * bcx;
+				const float dot = abx * bcx + abz * bcz;
+				const float scale = sqrtf((abx * abx + abz * abz) *
+					(bcx * bcx + bcz * bcz));
+				if (fabsf(cross) <= 0.001f * (scale + 1.0f) && dot >= -0.001f)
+				{
+					footprint.erase(footprint.begin() + i * 2,
+						footprint.begin() + i * 2 + 2);
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
+
+	bool IsConvexDirectFootprint(const std::vector<float> &footprint)
+	{
+		const size_t count = footprint.size() / 2;
+		if (count < 3)
+			return false;
+		float sign = 0.0f;
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t next = (i + 1) % count;
+			const size_t after = (i + 2) % count;
+			const float ax = footprint[i * 2], az = footprint[i * 2 + 1];
+			const float bx = footprint[next * 2], bz = footprint[next * 2 + 1];
+			const float cx = footprint[after * 2], cz = footprint[after * 2 + 1];
+			const float cross = (bx - ax) * (cz - bz) - (bz - az) * (cx - bx);
+			if (fabsf(cross) <= 0.001f)
+				continue;
+			if (sign == 0.0f)
+				sign = cross;
+			else if (sign * cross < -0.001f)
+				return false;
+		}
+		return sign != 0.0f;
+	}
+
+	bool SameFloatingObstaclePlane(const DirectObstacle &left,
+		const DirectObstacle &right)
+	{
+		return left.ownerId == -1 && right.ownerId == -1 &&
+			left.hasHeightRangePlane && right.hasHeightRangePlane &&
+			left.hasTopPlane == right.hasTopPlane &&
+			fabsf(left.topHeightX - right.topHeightX) <= 0.001f &&
+			fabsf(left.topHeightZ - right.topHeightZ) <= 0.001f &&
+			fabsf(left.topHeightOffset - right.topHeightOffset) <= 0.125f &&
+			fabsf(left.minHeightOffset - right.minHeightOffset) <= 0.001f &&
+			fabsf(left.maxHeightOffset - right.maxHeightOffset) <= 0.001f &&
+			fabsf(left.padding - right.padding) <= 0.001f;
+	}
+
+	// Triangles from one BSP face describe one continuous floating surface.
+	// Join adjacent footprints before subtraction so their fan diagonals never
+	// become artificial cuts in the lower floor.
+	void MergeFloatingDirectObstacles(std::vector<DirectObstacle> &obstacles,
+		size_t firstObstacle, int mergePasses)
+	{
+		if (mergePasses < 1 || firstObstacle >= obstacles.size())
+			return;
+
+		for (int pass = 0; pass < mergePasses; pass++)
+		{
+			std::unordered_map<DirectEdgeKey, std::vector<DirectObstacleEdgeRef>,
+				DirectEdgeHash> edges;
+			edges.reserve((obstacles.size() - firstObstacle) * 2);
+			for (size_t obstacle = firstObstacle; obstacle < obstacles.size(); obstacle++)
+			{
+				const std::vector<float> &footprint = obstacles[obstacle].footprint;
+				const size_t count = footprint.size() / 2;
+				for (size_t edge = 0; edge < count; edge++)
+				{
+					const size_t next = (edge + 1) % count;
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectFootprintEdgeKey(
+						footprint[edge * 2], footprint[edge * 2 + 1],
+						footprint[next * 2], footprint[next * 2 + 1], forward);
+					if (key.ax == key.bx && key.az == key.bz)
+						continue;
+					DirectObstacleEdgeRef ref;
+					ref.obstacle = static_cast<int>(obstacle);
+					ref.edge = static_cast<int>(edge);
+					ref.forward = forward;
+					edges[key].push_back(ref);
+				}
+			}
+
+			std::vector<unsigned char> consumed(obstacles.size(), 0);
+			std::vector<DirectObstacle> merged;
+			merged.reserve(obstacles.size() - firstObstacle);
+			int mergedCount = 0;
+			for (size_t obstacle = firstObstacle; obstacle < obstacles.size(); obstacle++)
+			{
+				if (consumed[obstacle])
+					continue;
+				bool joined = false;
+				const std::vector<float> &leftFootprint = obstacles[obstacle].footprint;
+				const size_t leftCount = leftFootprint.size() / 2;
+				for (size_t edge = 0; edge < leftCount && !joined; edge++)
+				{
+					const size_t next = (edge + 1) % leftCount;
+					bool forward = false;
+					const DirectEdgeKey key = MakeDirectFootprintEdgeKey(
+						leftFootprint[edge * 2], leftFootprint[edge * 2 + 1],
+						leftFootprint[next * 2], leftFootprint[next * 2 + 1], forward);
+					std::unordered_map<DirectEdgeKey,
+						std::vector<DirectObstacleEdgeRef>, DirectEdgeHash>::const_iterator
+						group = edges.find(key);
+					if (group == edges.end())
+						continue;
+
+					for (size_t candidate = 0; candidate < group->second.size(); candidate++)
+					{
+						const DirectObstacleEdgeRef &otherRef = group->second[candidate];
+						if (otherRef.obstacle <= static_cast<int>(obstacle) ||
+							consumed[otherRef.obstacle] || otherRef.forward == forward)
+							continue;
+						const DirectObstacle &left = obstacles[obstacle];
+						const DirectObstacle &right = obstacles[otherRef.obstacle];
+						if (!SameFloatingObstaclePlane(left, right))
+							continue;
+
+						const std::vector<float> &rightFootprint = right.footprint;
+						const size_t rightCount = rightFootprint.size() / 2;
+						std::vector<float> boundary;
+						boundary.reserve(leftCount + rightCount - 2);
+						for (size_t step = 1; step <= leftCount; step++)
+						{
+							const size_t point = (edge + step) % leftCount;
+							boundary.push_back(leftFootprint[point * 2]);
+							boundary.push_back(leftFootprint[point * 2 + 1]);
+						}
+						for (size_t step = 1; step + 1 < rightCount; step++)
+						{
+							const size_t point = (static_cast<size_t>(otherRef.edge) +
+								step + 1) % rightCount;
+							boundary.push_back(rightFootprint[point * 2]);
+							boundary.push_back(rightFootprint[point * 2 + 1]);
+						}
+						RemoveCollinearDirectFootprintVertices(boundary);
+						if (!IsConvexDirectFootprint(boundary))
+							continue;
+
+						DirectObstacle combined = left;
+						combined.footprint.swap(boundary);
+						combined.minZ = fminf(left.minZ, right.minZ);
+						combined.maxZ = fmaxf(left.maxZ, right.maxZ);
+						merged.push_back(combined);
+						consumed[obstacle] = 1;
+						consumed[otherRef.obstacle] = 1;
+						mergedCount++;
+						joined = true;
+						break;
+					}
+				}
+				if (!joined && !consumed[obstacle])
+				{
+					merged.push_back(obstacles[obstacle]);
+					consumed[obstacle] = 1;
+				}
+			}
+
+			if (mergedCount == 0)
+				break;
+			obstacles.erase(obstacles.begin() + firstObstacle, obstacles.end());
+			obstacles.insert(obstacles.end(), merged.begin(), merged.end());
+		}
+	}
+
 	// Project raised worldspawn floor faces down and carve only where a lower
 	// walkable BSP face actually overlaps within the configured vertical gap.
-	void AddFloatingWorldObstacles(Geometry &geometry, float maxSlope, float floatDistance)
+	void AddFloatingWorldObstacles(Geometry &geometry, float maxSlope, float floatDistance,
+		int mergePasses)
 	{
 		if (floatDistance <= 0.0f || geometry.tris.empty())
 			return;
+		const size_t firstFloatingObstacle = geometry.directObstacles.size();
 		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
 		std::vector<DirectFloatFloorTriangle> floors;
 		floors.reserve(geometry.tris.size() / 6);
@@ -4714,6 +5027,9 @@ namespace
 				obstacle.topHeightX = floor.heightX;
 				obstacle.topHeightZ = floor.heightZ;
 				obstacle.topHeightOffset = floor.heightOffset;
+				obstacle.hasHeightRangePlane = true;
+				obstacle.minHeightOffset = -floatDistance - 0.5f;
+				obstacle.maxHeightOffset = DIRECT_FLOAT_NAVMESH_GROUND_OFFSET;
 				obstacle.footprint.push_back(a[0]); obstacle.footprint.push_back(a[2]);
 				obstacle.footprint.push_back(b[0]); obstacle.footprint.push_back(b[2]);
 				obstacle.footprint.push_back(c[0]); obstacle.footprint.push_back(c[2]);
@@ -4818,11 +5134,17 @@ namespace
 			obstacle.topHeightX = upper.heightX;
 			obstacle.topHeightZ = upper.heightZ;
 			obstacle.topHeightOffset = upper.heightOffset;
+			obstacle.hasHeightRangePlane = true;
+			obstacle.minHeightOffset = -floatDistance - 0.5f;
+			obstacle.maxHeightOffset = 0.5f;
 			obstacle.footprint.push_back(upper.a[0]); obstacle.footprint.push_back(upper.a[2]);
 			obstacle.footprint.push_back(upper.b[0]); obstacle.footprint.push_back(upper.b[2]);
 			obstacle.footprint.push_back(upper.c[0]); obstacle.footprint.push_back(upper.c[2]);
 			geometry.directObstacles.push_back(obstacle);
 		}
+
+		MergeFloatingDirectObstacles(geometry.directObstacles,
+			firstFloatingObstacle, mergePasses);
 	}
 
 	bool PointInCrouchPolygon(const std::vector<swnav::Point> &polygon,
@@ -5091,7 +5413,8 @@ namespace swnav
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)
-			AddFloatingWorldObstacles(geometry, settings.maxSlope, settings.bspFloatDistance);
+			AddFloatingWorldObstacles(geometry, settings.maxSlope,
+				settings.bspFloatDistance, settings.bspMergePasses);
 
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
