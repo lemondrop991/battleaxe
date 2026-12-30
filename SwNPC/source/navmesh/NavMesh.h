@@ -57,7 +57,7 @@ namespace swnav
 		float bspVertexTolerance; // Quantization width for welding near-coincident source vertices.
 		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
 		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear
-		float bspFloatDistance; // Carve lower worldspawn floors beneath raised faces.
+		float bspFloatDistance; // Additional vertical tolerance for raised worldspawn-face carving.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..6; lower values keep the mesh more finely divided.
 		int bspCrouchEnabled;

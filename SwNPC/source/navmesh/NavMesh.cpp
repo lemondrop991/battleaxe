@@ -56,18 +56,35 @@ namespace
 
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
-		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_LEAFS = 10, LUMP_EDGES = 12,
-		LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
+		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_CLIPNODES = 9, LUMP_LEAFS = 10,
+		LUMP_EDGES = 12, LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
 
 	struct Lump { int offset, length; };
 	struct Header { int version; Lump lumps[LUMP_COUNT]; };
 	struct Plane { float normal[3]; float dist; int type; };
 	struct Node { int plane; short children[2]; short mins[3], maxs[3]; unsigned short firstFace, numFaces; };
+	struct ClipNode { int plane; short children[2]; };
 	struct Leaf { int contents, visofs; short mins[3], maxs[3]; unsigned short firstMarkSurface, numMarkSurfaces; unsigned char ambient[4]; };
 	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
 	struct Edge { unsigned short v[2]; };
 	struct TexInfo { float vecs[2][4]; int mipTex, flags; };
 	struct Model { float mins[3], maxs[3], origin[3]; int headNode[4]; int visLeafs, firstFace, numFaces; };
+
+	struct DirectClipHull
+	{
+		const ClipNode *nodes;
+		int nodeCount;
+		const Plane *planes;
+		int planeCount;
+		int headNode;
+		float origin[3];
+		float angles[3];
+		float boundsMin[3];
+		float boundsMax[3];
+		bool hasAngles;
+		bool hasBounds;
+		int ownerId;
+	};
 
 	struct DirectObstacle
 	{
@@ -85,6 +102,7 @@ namespace
 		std::vector<int> tris;
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
+		std::vector<DirectClipHull> crouchClipHulls;
 		std::unordered_set<int> buttonOwners;
 	};
 
@@ -258,6 +276,79 @@ namespace
 				out.triOwners.push_back(ownerId);
 			}
 		}
+	}
+
+	// Hull 3 is GoldSrc's crouching-player collision hull. Unlike visible BSP
+	// faces, it includes CLIP-only brushes and the compiler's collision bevels.
+	// Its vertical clip offset is +18 relative to a feet-origin crouched player
+	// (player mins 0, hull-3 clip mins -18).
+	void AddCrouchClipHullModel(const unsigned char *bsp, const Header &header,
+		int modelIndex, const float *offset, const float *angles, int ownerId,
+		Geometry &out)
+	{
+		int modelCount = 0, clipNodeCount = 0, planeCount = 0;
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+		const ClipNode *clipNodes = LumpData<ClipNode>(bsp, header, LUMP_CLIPNODES, clipNodeCount);
+		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
+		if (modelIndex < 0 || modelIndex >= modelCount || clipNodeCount <= 0 || !clipNodes)
+			return;
+
+		const Model &model = models[modelIndex];
+		const int headNode = model.headNode[3];
+		if (headNode >= clipNodeCount || headNode < -1)
+			return;
+
+		DirectClipHull hull;
+		hull.nodes = clipNodes;
+		hull.nodeCount = clipNodeCount;
+		hull.planes = planes;
+		hull.planeCount = planeCount;
+		hull.headNode = headNode;
+		hull.hasAngles = angles != 0;
+		hull.hasBounds = ownerId != 0;
+		hull.ownerId = ownerId;
+		memcpy(hull.origin, offset, sizeof(hull.origin));
+		if (angles)
+			memcpy(hull.angles, angles, sizeof(hull.angles));
+		else
+			memset(hull.angles, 0, sizeof(hull.angles));
+
+		for (int axis = 0; axis < 3; axis++)
+		{
+			hull.boundsMin[axis] = FLT_MAX;
+			hull.boundsMax[axis] = -FLT_MAX;
+		}
+		if (hull.hasBounds)
+		{
+			for (int corner = 0; corner < 8; corner++)
+			{
+				const float local[3] = {
+					(corner & 1) ? model.maxs[0] : model.mins[0],
+					(corner & 2) ? model.maxs[1] : model.mins[1],
+					(corner & 4) ? model.maxs[2] : model.mins[2]
+				};
+				float transformed[3];
+				if (angles)
+					RotateGoldVector(local, angles, transformed);
+				else
+					memcpy(transformed, local, sizeof(transformed));
+				for (int axis = 0; axis < 3; axis++)
+				{
+					const float world = transformed[axis] + offset[axis];
+					if (world < hull.boundsMin[axis]) hull.boundsMin[axis] = world;
+					if (world > hull.boundsMax[axis]) hull.boundsMax[axis] = world;
+				}
+			}
+			// Hull 3 extends the model's collision volume by the crouching
+			// player's dimensions. Keep a generous broad-phase margin so the
+			// bevelled clip hull is never skipped at its outer edge.
+			for (int axis = 0; axis < 3; axis++)
+			{
+				hull.boundsMin[axis] -= 48.0f;
+				hull.boundsMax[axis] += 48.0f;
+			}
+		}
+		out.crouchClipHulls.push_back(hull);
 	}
 
 
@@ -781,7 +872,10 @@ namespace
 				if (isBreakable)
 				{
 					if (triggerOnlyBreakable)
+					{
 						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+						AddCrouchClipHullModel(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+					}
 					continue; // Damageable breakables are ignored entirely.
 				}
 
@@ -814,6 +908,7 @@ namespace
 				if (className == "func_button")
 					AddButtonBoundsFloor(bsp, header, modelIndex, origin, ownerId, out);
 				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+				AddCrouchClipHullModel(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 			}
 			else
 			{
@@ -3335,6 +3430,228 @@ namespace
 	}
 
 
+	// Evaluate a GoldSrc crouch-hull plane at a world-space navmesh feet point.
+	// BSP clip hull 3 is authored for a player whose mins.z is -18 relative to
+	// the hull origin, while our navmesh points are feet origins (mins.z = 0).
+	void DirectCrouchClipPoint(const DirectClipHull &hull,
+		const float *recastPoint, float *localPoint)
+	{
+		const float world[3] = {
+			recastPoint[0] - hull.origin[0],
+			-recastPoint[2] - hull.origin[1],
+			recastPoint[1] + 18.0f - hull.origin[2]
+		};
+		if (!hull.hasAngles)
+		{
+			memcpy(localPoint, world, sizeof(world));
+			return;
+		}
+
+		const float pitch = hull.angles[0] * 0.01745329251994329577f;
+		const float yaw = hull.angles[1] * 0.01745329251994329577f;
+		const float roll = hull.angles[2] * 0.01745329251994329577f;
+		const float sp = sinf(pitch), cp = cosf(pitch);
+		const float sy = sinf(yaw), cy = cosf(yaw);
+		const float sr = sinf(roll), cr = cosf(roll);
+		const float forward[3] = { cp * cy, cp * sy, -sp };
+		const float right[3] = { -sr * sp * cy + cr * sy,
+			-sr * sp * sy - cr * cy, -sr * cp };
+		const float up[3] = { cr * sp * cy + sr * sy,
+			cr * sp * sy - sr * cy, cr * cp };
+		localPoint[0] = world[0] * forward[0] + world[1] * forward[1] + world[2] * forward[2];
+		localPoint[1] = -(world[0] * right[0] + world[1] * right[1] + world[2] * right[2]);
+		localPoint[2] = world[0] * up[0] + world[1] * up[1] + world[2] * up[2];
+	}
+
+	bool DirectClipBoundsOverlap(const DirectClipHull &hull,
+		const std::vector<float> &polygon)
+	{
+		if (!hull.hasBounds || polygon.size() < 9)
+			return true;
+		float minimum[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+		float maximum[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for (size_t i = 0; i + 2 < polygon.size(); i += 3)
+		{
+			const float gold[3] = { polygon[i], -polygon[i + 2], polygon[i + 1] };
+			for (int axis = 0; axis < 3; axis++)
+			{
+				if (gold[axis] < minimum[axis]) minimum[axis] = gold[axis];
+				if (gold[axis] > maximum[axis]) maximum[axis] = gold[axis];
+			}
+		}
+		for (int axis = 0; axis < 3; axis++)
+			if (maximum[axis] < hull.boundsMin[axis] || minimum[axis] > hull.boundsMax[axis])
+				return false;
+		return true;
+	}
+
+	struct DirectClipWork
+	{
+		int child;
+		int depth;
+		std::vector<float> polygon;
+	};
+
+	void SplitDirectClipPolygon(const std::vector<float> &source,
+		const std::vector<float> &distances, bool keepFront,
+		std::vector<float> &output)
+	{
+		output.clear();
+		const size_t count = source.size() / 3;
+		if (count < 3 || distances.size() != count)
+			return;
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t next = (i + 1) % count;
+			const float da = distances[i], db = distances[next];
+			const bool insideA = keepFront ? da >= -0.0001f : da <= 0.0001f;
+			const bool insideB = keepFront ? db >= -0.0001f : db <= 0.0001f;
+			const float *a = &source[i * 3];
+			const float *b = &source[next * 3];
+			if (insideA != insideB)
+			{
+				const float denominator = da - db;
+				if (fabsf(denominator) > 0.000001f)
+				{
+					const float fraction = da / denominator;
+					const float point[3] = {
+						a[0] + (b[0] - a[0]) * fraction,
+						a[1] + (b[1] - a[1]) * fraction,
+						a[2] + (b[2] - a[2]) * fraction
+					};
+					if (output.size() < 3 ||
+						fabsf(output[output.size() - 3] - point[0]) > 0.0001f ||
+						fabsf(output[output.size() - 2] - point[1]) > 0.0001f ||
+						fabsf(output[output.size() - 1] - point[2]) > 0.0001f)
+						output.insert(output.end(), point, point + 3);
+				}
+			}
+			if (insideB)
+			{
+				if (output.size() < 3 ||
+					fabsf(output[output.size() - 3] - b[0]) > 0.0001f ||
+					fabsf(output[output.size() - 2] - b[1]) > 0.0001f ||
+					fabsf(output[output.size() - 1] - b[2]) > 0.0001f)
+					output.insert(output.end(), b, b + 3);
+			}
+		}
+		if (output.size() >= 6)
+		{
+			const size_t last = output.size() - 3;
+			if (fabsf(output[0] - output[last]) <= 0.0001f &&
+				fabsf(output[1] - output[last + 1]) <= 0.0001f &&
+				fabsf(output[2] - output[last + 2]) <= 0.0001f)
+				output.resize(last);
+		}
+		if (output.size() < 9)
+			output.clear();
+	}
+
+	// Subtract every solid region of the crouching player's clip hull from a
+	// source floor polygon. Splits happen on the original BSP clipnode planes,
+	// so thin walls and collision-only CLIP brushes leave exact gaps instead
+	// of allowing Detour to connect the floor polygons on opposite sides.
+	bool ClipDirectPolygonAgainstCrouchHull(const std::vector<float> &source,
+		const DirectClipHull &hull, std::vector<std::vector<float> > &kept)
+	{
+		if (source.size() < 9 || !hull.nodes || hull.nodeCount <= 0 ||
+			!hull.planes || hull.headNode >= hull.nodeCount)
+			return false;
+		std::vector<DirectClipWork> pending;
+		DirectClipWork first;
+		first.child = hull.headNode;
+		first.depth = 0;
+		first.polygon = source;
+		pending.push_back(first);
+		std::vector<std::vector<float> > result;
+		int visits = 0;
+		const int MAX_CLIP_VISITS = 20000;
+		const size_t MAX_CLIP_FRAGMENTS = 2048;
+
+		while (!pending.empty())
+		{
+			DirectClipWork work;
+			work.child = pending.back().child;
+			work.depth = pending.back().depth;
+			work.polygon.swap(pending.back().polygon);
+			pending.pop_back();
+			if (++visits > MAX_CLIP_VISITS || work.depth > hull.nodeCount + 1)
+				return false;
+			if (work.polygon.size() < 9)
+				continue;
+
+			if (work.child < 0)
+			{
+				const int contents = work.child;
+				if (contents != -2 && contents != -8)
+					result.push_back(work.polygon);
+				continue;
+			}
+			if (work.child >= hull.nodeCount)
+				return false;
+			const ClipNode &node = hull.nodes[work.child];
+			if (node.plane < 0 || node.plane >= hull.planeCount)
+				return false;
+			const Plane &plane = hull.planes[node.plane];
+			const size_t vertexCount = work.polygon.size() / 3;
+			std::vector<float> distances(vertexCount);
+			float minimum = FLT_MAX, maximum = -FLT_MAX;
+			for (size_t vertex = 0; vertex < vertexCount; vertex++)
+			{
+				float local[3];
+				DirectCrouchClipPoint(hull, &work.polygon[vertex * 3], local);
+				const float distance = plane.normal[0] * local[0] +
+					plane.normal[1] * local[1] + plane.normal[2] * local[2] - plane.dist;
+				distances[vertex] = distance;
+				if (distance < minimum) minimum = distance;
+				if (distance > maximum) maximum = distance;
+			}
+
+			if (minimum >= -0.0001f)
+			{
+				DirectClipWork next;
+				next.child = node.children[0];
+				next.depth = work.depth + 1;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else if (maximum <= 0.0001f)
+			{
+				DirectClipWork next;
+				next.child = node.children[1];
+				next.depth = work.depth + 1;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else
+			{
+				std::vector<float> front, back;
+				SplitDirectClipPolygon(work.polygon, distances, true, front);
+				SplitDirectClipPolygon(work.polygon, distances, false, back);
+				if (!front.empty())
+				{
+					DirectClipWork next;
+					next.child = node.children[0];
+					next.depth = work.depth + 1;
+					next.polygon.swap(front);
+					pending.push_back(next);
+				}
+				if (!back.empty())
+				{
+					DirectClipWork next;
+					next.child = node.children[1];
+					next.depth = work.depth + 1;
+					next.polygon.swap(back);
+					pending.push_back(next);
+				}
+			}
+			if (pending.size() + result.size() > MAX_CLIP_FRAGMENTS)
+				return false;
+		}
+		kept.insert(kept.end(), result.begin(), result.end());
+		return true;
+	}
+
 	bool BuildDirectNavData(const Geometry &geometry, const swnav::BuildSettings &settings,
 		unsigned char **navDataOut, int *navSizeOut, char *error, int errorSize)
 	{
@@ -3428,6 +3745,28 @@ namespace
 					SubtractDirectObstacle(fragments[fragment], obstacle,
 						obstaclePadding, trimmed);
 				fragments.swap(trimmed);
+			}
+
+			for (size_t hullIndex = 0;
+				hullIndex < geometry.crouchClipHulls.size() && !fragments.empty(); hullIndex++)
+			{
+				const DirectClipHull &hull = geometry.crouchClipHulls[hullIndex];
+				std::vector<std::vector<float> > unclipped;
+				for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+				{
+					const std::vector<float> &source = fragments[fragment];
+					if (!DirectClipBoundsOverlap(hull, source))
+					{
+						unclipped.push_back(source);
+						continue;
+					}
+					std::vector<std::vector<float> > kept;
+					if (ClipDirectPolygonAgainstCrouchHull(source, hull, kept))
+						unclipped.insert(unclipped.end(), kept.begin(), kept.end());
+					else
+						unclipped.push_back(source); // Fail open on malformed or pathological clip trees.
+				}
+				fragments.swap(unclipped);
 			}
 
 			for (size_t fragment = 0; fragment < fragments.size(); fragment++)
@@ -5057,6 +5396,7 @@ namespace swnav
 
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
+		AddCrouchClipHullModel(bsp, header, 0, noOffset, 0, 0, geometry);
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)
