@@ -732,6 +732,41 @@ int main()
 			!mesh.VisitPolygonAtPoint(worldWallTop, info, 0),
 			"direct BSP: synthesized func_button top is sculpted around worldspawn walls");
 	}
+	{ // large func_button floor overlay: many world surfaces cross one large button deck
+		Map m;
+		const int columns = 8, rows = 8;
+		const float x0 = -2048.0f, y0 = -2048.0f, tile = 512.0f;
+		for (int row = 0; row < rows; row++)
+			for (int column = 0; column < columns; column++)
+			{
+				const float left = x0 + column * tile;
+				const float front = y0 + row * tile;
+				const int offset = (column * 3 + row * 5) % 6;
+				// Each face crosses the deck at a different X position.
+				m.RampX(left, front, left + tile, front + tile,
+					60.0f + offset, 84.0f - 2.0f * offset);
+			}
+		m.brushEntityClass = "func_button";
+		m.brushEntityAngle = "-1";
+		m.BrushBox(x0, y0, 56.0f, x0 + columns * tile, y0 + rows * tile, 72.0f);
+
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[192] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point buttonDeck = { x0 + 32.0f, y0 + 32.0f, 72.0f };
+		const Point upperWorldRamp = { x0 + tile - 32.0f, y0 + 32.0f, 83.0f };
+		const bool deckKept = built && mesh.VisitPolygonAtPoint(buttonDeck, info, 0) &&
+			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
+		const bool upperRampKept = built && mesh.VisitPolygonAtPoint(upperWorldRamp, info, 0) &&
+			info.surfacePosition.z > 80.0f;
+		Check(built && deckKept && upperRampKept,
+			"direct BSP: large func_button floor overlays many crossing world surfaces");
+	}
 	{ // a diagonal world BSP cut stays polygonal instead of becoming a staircase grid
 		Map m;
 		m.brushEntityClass = "func_button";

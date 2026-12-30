@@ -1759,6 +1759,9 @@ namespace
 	bool AppendConformingPolygonPieces(const DirectPolygon &source,
 		const std::vector<int> &boundary, const std::vector<float> &vertices,
 		std::vector<DirectPolygon> &output);
+	bool AppendConformingPolygonTriangles(const DirectPolygon &source,
+		const std::vector<int> &boundary, const std::vector<float> &vertices,
+		std::vector<DirectPolygon> &output);
 
 	struct DirectFootprintPoint
 	{
@@ -1982,12 +1985,28 @@ namespace
 	}
 
 	bool ApplyButtonSurfaceBoolean(std::vector<DirectPolygon> &polygons,
-		std::vector<float> &vertices,
-		std::unordered_map<DirectVertexKey, int, DirectVertexHash> &vertexLookup,
-		const Geometry &geometry, float vertexTolerance, char *error, int errorSize)
+		std::vector<float> &vertices, const Geometry &geometry,
+		float vertexTolerance, char *error, int errorSize)
 	{
 		if (geometry.buttonOwners.empty() || polygons.empty())
 			return true;
+
+		// Overlay cuts can create narrow cells that are much smaller than the
+		// source BSP weld tolerance. Keep those distinct here; the later edge
+		// conformance pass is responsible for stitching near-coincident seams.
+		const float overlayVertexTolerance = fminf(vertexTolerance, 0.005f);
+		std::unordered_map<DirectVertexKey, int, DirectVertexHash> overlayVertexLookup;
+		overlayVertexLookup.reserve(vertices.size() / 3 + 64);
+		for (size_t vertex = 0; vertex < vertices.size() / 3; vertex++)
+		{
+			const float *position = &vertices[vertex * 3];
+			const DirectVertexKey key = {
+				static_cast<int>(floorf(position[0] / overlayVertexTolerance + 0.5f)),
+				static_cast<int>(floorf(position[1] / overlayVertexTolerance + 0.5f)),
+				static_cast<int>(floorf(position[2] / overlayVertexTolerance + 0.5f))
+			};
+			overlayVertexLookup.insert(std::make_pair(key, static_cast<int>(vertex)));
+		}
 
 		std::unordered_map<int, float> buttonBottoms;
 		for (size_t obstacle = 0; obstacle < geometry.directObstacles.size(); obstacle++)
@@ -2241,19 +2260,19 @@ namespace
 						footprint[point].z
 					};
 					const DirectVertexKey key = {
-						static_cast<int>(floorf(position[0] / vertexTolerance + 0.5f)),
-						static_cast<int>(floorf(position[1] / vertexTolerance + 0.5f)),
-						static_cast<int>(floorf(position[2] / vertexTolerance + 0.5f))
+						static_cast<int>(floorf(position[0] / overlayVertexTolerance + 0.5f)),
+						static_cast<int>(floorf(position[1] / overlayVertexTolerance + 0.5f)),
+						static_cast<int>(floorf(position[2] / overlayVertexTolerance + 0.5f))
 					};
 					std::unordered_map<DirectVertexKey, int, DirectVertexHash>::iterator found =
-						vertexLookup.find(key);
+						overlayVertexLookup.find(key);
 					int index = -1;
-					if (found != vertexLookup.end())
+					if (found != overlayVertexLookup.end())
 						index = found->second;
 					else
 					{
 						index = static_cast<int>(vertices.size() / 3);
-						vertexLookup.insert(std::make_pair(key, index));
+						overlayVertexLookup.insert(std::make_pair(key, index));
 						vertices.insert(vertices.end(), position, position + 3);
 					}
 					if (boundary.empty() || boundary.back() != index)
@@ -2267,7 +2286,14 @@ namespace
 
 				DirectPolygon fragment = source;
 				if (!AppendConformingPolygonPieces(fragment, boundary, vertices, result))
-					return Fail(error, errorSize, "direct generator: button surface overlay produced an invalid convex fragment");
+				{
+					char fragmentError[192];
+					snprintf(fragmentError, sizeof(fragmentError),
+						"direct generator: button surface overlay could not triangulate fragment (owner %d, cell %d, vertices %d, output %d)",
+						source.ownerId, static_cast<int>(cell),
+						static_cast<int>(boundary.size()), static_cast<int>(result.size()));
+					return Fail(error, errorSize, fragmentError);
+				}
 				if (result.size() > MAX_BOOLEAN_POLYGONS)
 					return Fail(error, errorSize, "direct generator: button surface overlay exceeds Detour's polygon limit");
 			}
@@ -2519,17 +2545,17 @@ namespace
 			pending.pop_back();
 
 			if (current.size() < 3)
-				return false;
+				return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 
 			if (current.size() <= DT_VERTS_PER_POLYGON)
 			{
 				if (!IsConvexDirectPolygon(current, vertices))
-					return false;
+					return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 				DirectPolygon piece = source;
 				piece.verts.swap(current);
 				piece.area = DirectPolygonArea(piece.verts, vertices);
 				if (piece.area <= 0.001f)
-					return false;
+					return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 				pieces.push_back(piece);
 				continue;
 			}
@@ -2583,7 +2609,7 @@ namespace
 			}
 
 			if (bestStart < 0 || bestDelta < 2)
-				return false;
+				return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 
 			std::vector<int> first, second;
 			first.reserve(bestDelta + 1);
@@ -2595,12 +2621,12 @@ namespace
 
 			if (first.size() < 3 || second.size() < 3 ||
 				first.size() >= current.size() || second.size() >= current.size())
-				return false;
+				return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 
 			pending.push_back(second);
 			pending.push_back(first);
 			if (output.size() + pending.size() > 65534)
-				return false;
+				return AppendConformingPolygonTriangles(source, boundary, vertices, output);
 		}
 
 		output.insert(output.end(), pieces.begin(), pieces.end());
@@ -3976,7 +4002,7 @@ namespace
 		// which were not themselves part of the button overlap.
 		const float booleanVertexTolerance = settings.bspVertexTolerance > 0.001f ?
 			settings.bspVertexTolerance : 0.0625f;
-		if (!ApplyButtonSurfaceBoolean(polygons, vertices, vertexLookup, geometry,
+		if (!ApplyButtonSurfaceBoolean(polygons, vertices, geometry,
 			booleanVertexTolerance, error, errorSize))
 			return false;
 
