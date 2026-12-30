@@ -481,6 +481,7 @@ int main()
 
 		Map insetWall;
 		insetWall.Floor(-256, -256, 0, 256, 0);
+		insetWall.WallX(0, -256, 256, 0, 128, -1);
 		insetWall.ClipBrush(0, -256, 0, 64, 256, 128);
 		swnav::BuildSettings exactWallSettings = settings;
 		exactWallSettings.wallOffset = 0.0f;
@@ -498,8 +499,9 @@ int main()
 		Check(exactBoundaryKept && built &&
 			!Probe::Walkable(insetWallMesh, -0.5f, 7) &&
 			Probe::Walkable(insetWallMesh, -2.0f, 7) &&
-			Probe::Walkable(insetWallMesh, -80.0f, 7),
-			"wall offset: 1 unit moves only the wall-side navmesh boundary inward");
+			Probe::Walkable(insetWallMesh, -80.0f, 7) &&
+			Probe::Walkable(insetWallMesh, -255.5f, 7),
+			"wall offset: source floor face is inset once at a wall edge, while the open ledge stays unchanged");
 
 		// Distant diagonal clip planes are traversed in the BSP tree, but must
 		// not shrink the support footprint at an unrelated room corner.

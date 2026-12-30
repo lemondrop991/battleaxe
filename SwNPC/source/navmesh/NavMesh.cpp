@@ -104,7 +104,9 @@ namespace
 		const ClipNode *clipNodes;
 		const Plane *clipPlanes;
 		int clipNodeCount, clipPlaneCount, clipRoot;
-		Geometry(void) : clipNodes(0), clipPlanes(0), clipNodeCount(0), clipPlaneCount(0), clipRoot(-1) {}
+		float wallOffset;
+		Geometry(void) : clipNodes(0), clipPlanes(0), clipNodeCount(0), clipPlaneCount(0),
+			clipRoot(-1), wallOffset(0.0f) {}
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -182,6 +184,86 @@ namespace
 				input[1] * right[axis] + input[2] * up[axis];
 	}
 
+	struct ModelFacePoint { float x, y, z; };
+	typedef std::tuple<int, int, int, int, int, int> ModelEdgeKey;
+
+	int QuantizeModelCoordinate(float value)
+	{
+		return static_cast<int>(value >= 0.0f ?
+			floorf(value * 256.0f + 0.5f) : ceilf(value * 256.0f - 0.5f));
+	}
+
+	ModelFacePoint TransformModelVertex(const float *verts, int vertex,
+		const float *offset, const float *angles)
+	{
+		const float local[3] = { verts[vertex * 3], verts[vertex * 3 + 1], verts[vertex * 3 + 2] };
+		float transformed[3];
+		if (angles) RotateGoldVector(local, angles, transformed);
+		else memcpy(transformed, local, sizeof(transformed));
+		const ModelFacePoint point = {
+			transformed[0] + offset[0], transformed[1] + offset[1], transformed[2] + offset[2]
+		};
+		return point;
+	}
+
+	ModelEdgeKey MakeModelEdgeKey(const ModelFacePoint &a, const ModelFacePoint &b)
+	{
+		int ax=QuantizeModelCoordinate(a.x), ay=QuantizeModelCoordinate(a.y), az=QuantizeModelCoordinate(a.z);
+		int bx=QuantizeModelCoordinate(b.x), by=QuantizeModelCoordinate(b.y), bz=QuantizeModelCoordinate(b.z);
+		if (std::tie(bx,by,bz) < std::tie(ax,ay,az))
+		{
+			std::swap(ax,bx); std::swap(ay,by); std::swap(az,bz);
+		}
+		return std::make_tuple(ax,ay,az,bx,by,bz);
+	}
+
+	float ModelFaceSignedArea(const std::vector<ModelFacePoint> &polygon)
+	{
+		double area=0.0;
+		for(size_t i=0;i<polygon.size();i++)
+		{
+			const ModelFacePoint &a=polygon[i], &b=polygon[(i+1)%polygon.size()];
+			area+=static_cast<double>(a.x)*b.y-static_cast<double>(b.x)*a.y;
+		}
+		return static_cast<float>(area*0.5);
+	}
+
+	void ClipModelFaceFromWallEdge(const std::vector<ModelFacePoint> &source,
+		const ModelFacePoint &edgeA, const ModelFacePoint &edgeB,
+		float orientation, float inset, std::vector<ModelFacePoint> &output)
+	{
+		output.clear();
+		const float dx=edgeB.x-edgeA.x, dy=edgeB.y-edgeA.y;
+		const float edgeLength=sqrtf(dx*dx+dy*dy);
+		if(edgeLength<=0.001f || source.size()<3) { output=source; return; }
+		for(size_t i=0;i<source.size();i++)
+		{
+			const ModelFacePoint &a=source[i], &b=source[(i+1)%source.size()];
+			const float distanceA=orientation*(dx*(a.y-edgeA.y)-dy*(a.x-edgeA.x))/edgeLength-inset;
+			const float distanceB=orientation*(dx*(b.y-edgeA.y)-dy*(b.x-edgeA.x))/edgeLength-inset;
+			const bool insideA=distanceA>=-0.0001f, insideB=distanceB>=-0.0001f;
+			if(insideA!=insideB)
+			{
+				const float denominator=distanceA-distanceB;
+				if(fabsf(denominator)>0.000001f)
+				{
+					const float fraction=distanceA/denominator;
+					const ModelFacePoint intersection={
+						a.x+(b.x-a.x)*fraction,a.y+(b.y-a.y)*fraction,a.z+(b.z-a.z)*fraction
+					};
+					output.push_back(intersection);
+				}
+			}
+			if(insideB) output.push_back(b);
+		}
+		if(output.size()>1)
+		{
+			const ModelFacePoint &a=output.front(), &b=output.back();
+			const float dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z;
+			if(dx*dx+dy*dy+dz*dz<=0.0000001f) output.pop_back();
+		}
+	}
+
 	void AddModel(const unsigned char *bsp, const Header &header, int modelIndex,
 		const float *offset, Geometry &out, const float *angles = 0, int ownerId = 0)
 	{
@@ -199,6 +281,46 @@ namespace
 			return;
 
 		const Model &model = models[modelIndex];
+		std::map<ModelEdgeKey, bool> verticalWallEdges;
+		if (out.wallOffset > 0.0001f)
+		{
+			for (int f = model.firstFace; f < model.firstFace + model.numFaces; f++)
+			{
+				if (f < 0 || f >= numFaces)
+					continue;
+				const Face &face = faces[f];
+				const int planeIndex = static_cast<unsigned short>(face.plane);
+				if (planeIndex >= numPlanes || face.numEdges < 3)
+					continue;
+				const float sign = face.side ? -1.0f : 1.0f;
+				const float localNormal[3] = {
+					planes[planeIndex].normal[0] * sign,
+					planes[planeIndex].normal[1] * sign,
+					planes[planeIndex].normal[2] * sign
+				};
+				float wallNormal[3];
+				if (angles) RotateGoldVector(localNormal, angles, wallNormal);
+				else memcpy(wallNormal, localNormal, sizeof(wallNormal));
+				if (fabsf(wallNormal[2]) > 0.001f)
+					continue;
+				for (int e = 0; e < face.numEdges; e++)
+				{
+					const int surf = face.firstEdge + e;
+					if (surf < 0 || surf >= numSurfEdges)
+						break;
+					const int edgeIndex = surfEdges[surf] >= 0 ? surfEdges[surf] : -surfEdges[surf];
+					if (edgeIndex < 0 || edgeIndex >= numEdges)
+						break;
+					const Edge &edge = edges[edgeIndex];
+					if (edge.v[0] >= numVerts || edge.v[1] >= numVerts)
+						break;
+					const ModelFacePoint a = TransformModelVertex(verts, edge.v[0], offset, angles);
+					const ModelFacePoint b = TransformModelVertex(verts, edge.v[1], offset, angles);
+					verticalWallEdges[MakeModelEdgeKey(a, b)] = true;
+				}
+			}
+		}
+
 		for (int f = model.firstFace; f < model.firstFace + model.numFaces; f++)
 		{
 			if (f < 0 || f >= numFaces)
@@ -212,35 +334,23 @@ namespace
 			if (face.texInfo >= 0 && face.texInfo < numTexInfo && SkipTexture(bsp, header, texInfo[face.texInfo].mipTex))
 				continue;
 
-			const int base = static_cast<int>(out.verts.size() / 3);
-			int added = 0;
+			std::vector<ModelFacePoint> polygon;
+			polygon.reserve(face.numEdges);
 			for (int e = 0; e < face.numEdges; e++)
 			{
-				const int s = face.firstEdge + e;
-				if (s < 0 || s >= numSurfEdges)
+				const int surf = face.firstEdge + e;
+				if (surf < 0 || surf >= numSurfEdges)
 					break;
-
-				const int edge = surfEdges[s] >= 0 ? surfEdges[s] : -surfEdges[s];
-				if (edge >= numEdges)
+				const int edgeIndex = surfEdges[surf] >= 0 ? surfEdges[surf] : -surfEdges[surf];
+				if (edgeIndex < 0 || edgeIndex >= numEdges)
 					break;
-
-				const int v = edges[edge].v[surfEdges[s] >= 0 ? 0 : 1];
-				if (v >= numVerts)
+				const int vertex = edges[edgeIndex].v[surfEdges[surf] >= 0 ? 0 : 1];
+				if (vertex < 0 || vertex >= numVerts)
 					break;
-
-				const float local[3] = { verts[v * 3], verts[v * 3 + 1], verts[v * 3 + 2] };
-				float transformed[3];
-				if (angles)
-					RotateGoldVector(local, angles, transformed);
-				else
-					memcpy(transformed, local, sizeof(transformed));
-				const float gold[3] = { transformed[0] + offset[0],
-					transformed[1] + offset[1], transformed[2] + offset[2] };
-				float rc[3];
-				ToRecast(gold, rc);
-				out.verts.insert(out.verts.end(), rc, rc + 3);
-				added++;
+				polygon.push_back(TransformModelVertex(verts, vertex, offset, angles));
 			}
+			if (polygon.size() < 3)
+				continue;
 
 			// The face's plane says which way it points; wind triangles to match,
 			// because Recast decides walkability from the winding.
@@ -252,6 +362,42 @@ namespace
 				RotateGoldVector(localNormal, angles, goldNormal);
 			else
 				memcpy(goldNormal, localNormal, sizeof(goldNormal));
+
+			// Inset walkable source faces once at exact edges shared with vertical
+			// BSP wall faces. No clip-hull plane walk or wall subtraction is needed.
+			if (out.wallOffset > 0.0001f && goldNormal[2] > 0.001f &&
+				!verticalWallEdges.empty())
+			{
+				const float area = ModelFaceSignedArea(polygon);
+				if (fabsf(area) > 0.001f)
+				{
+					const float orientation = area > 0.0f ? 1.0f : -1.0f;
+					const std::vector<ModelFacePoint> original = polygon;
+					for (size_t edge = 0; edge < original.size() && polygon.size() >= 3; edge++)
+					{
+						const ModelFacePoint &a = original[edge];
+						const ModelFacePoint &b = original[(edge + 1) % original.size()];
+						if (verticalWallEdges.find(MakeModelEdgeKey(a, b)) == verticalWallEdges.end())
+							continue;
+						std::vector<ModelFacePoint> insetPolygon;
+						ClipModelFaceFromWallEdge(polygon, a, b, orientation,
+							out.wallOffset, insetPolygon);
+						polygon.swap(insetPolygon);
+					}
+				}
+			}
+			if (polygon.size() < 3)
+				continue;
+
+			const int base = static_cast<int>(out.verts.size() / 3);
+			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+			{
+				const float gold[3] = { polygon[vertex].x, polygon[vertex].y, polygon[vertex].z };
+				float rc[3];
+				ToRecast(gold, rc);
+				out.verts.insert(out.verts.end(), rc, rc + 3);
+			}
+			const int added = static_cast<int>(polygon.size());
 			float normal[3];
 			ToRecast(goldNormal, normal);
 
@@ -263,14 +409,12 @@ namespace
 				const float w[3] = { vc[0] - va[0], vc[1] - va[1], vc[2] - va[2] };
 				const float dot = (u[1] * w[2] - u[2] * w[1]) * normal[0] +
 					(u[2] * w[0] - u[0] * w[2]) * normal[1] + (u[0] * w[1] - u[1] * w[0]) * normal[2];
-
 				if (dot < 0.0f)
 				{
 					const int swap = b;
 					b = c;
 					c = swap;
 				}
-
 				out.tris.push_back(a);
 				out.tris.push_back(b);
 				out.tris.push_back(c);
@@ -644,12 +788,74 @@ namespace
 			hull.pop_back();
 	}
 
+	void ExpandConvexHull(const std::vector<ObstaclePoint> &source,
+		float distance, std::vector<ObstaclePoint> &expanded)
+	{
+		expanded.clear();
+		if (source.size() < 3)
+			return;
+		if (distance <= 0.0001f)
+		{
+			expanded = source;
+			return;
+		}
+		double area = 0.0;
+		for (size_t i = 0; i < source.size(); i++)
+		{
+			const ObstaclePoint &a = source[i], &b = source[(i + 1) % source.size()];
+			area += static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
+		}
+		const float orientation = area >= 0.0 ? 1.0f : -1.0f;
+		for (size_t i = 0; i < source.size(); i++)
+		{
+			const ObstaclePoint &previous = source[(i + source.size() - 1) % source.size()];
+			const ObstaclePoint &current = source[i], &next = source[(i + 1) % source.size()];
+			const float pX = current.x - previous.x, pY = current.y - previous.y;
+			const float nX = next.x - current.x, nY = next.y - current.y;
+			const float pLength = sqrtf(pX * pX + pY * pY);
+			const float nLength = sqrtf(nX * nX + nY * nY);
+			if (pLength <= 0.001f || nLength <= 0.001f)
+			{
+				expanded.clear();
+				return;
+			}
+			const float n1x = orientation * pY / pLength, n1y = -orientation * pX / pLength;
+			const float n2x = orientation * nY / nLength, n2y = -orientation * nX / nLength;
+			const float rhs1 = n1x * current.x + n1y * current.y + distance;
+			const float rhs2 = n2x * current.x + n2y * current.y + distance;
+			const float determinant = n1x * n2y - n1y * n2x;
+			ObstaclePoint point;
+			if (fabsf(determinant) > 0.00001f)
+			{
+				point.x = (rhs1 * n2y - n1y * rhs2) / determinant;
+				point.y = (n1x * rhs2 - rhs1 * n2x) / determinant;
+			}
+			else
+			{
+				float nx = n1x + n2x, ny = n1y + n2y;
+				const float length = sqrtf(nx * nx + ny * ny);
+				if (length <= 0.001f)
+				{
+					expanded.clear();
+					return;
+				}
+				point.x = current.x + nx * distance / length;
+				point.y = current.y + ny * distance / length;
+			}
+			expanded.push_back(point);
+		}
+		if (expanded.size() < 3)
+			expanded.clear();
+	}
+
+
 	// Solid brush entities occupy collision volume as well as exposing walkable
 	// top faces. Build a convex XY footprint so direct BSP generation clips
 	// other floors passing through the solid volume. The owner's own faces
 	// remain walkable and are exempt from their own obstacle.
 	void AddBrushObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
-		const float *offset, const float *angles, int ownerId, bool carveWorldspawn, Geometry &out)
+		const float *offset, const float *angles, int ownerId, bool carveWorldspawn,
+		bool applyWallOffset, Geometry &out)
 	{
 		int numModels, numFaces, numVerts, numEdges, numSurfEdges;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -704,6 +910,13 @@ namespace
 		BuildConvexHull(points, hull);
 		if (hull.size() < 3)
 			return;
+		if (applyWallOffset && out.wallOffset > 0.0001f)
+		{
+			std::vector<ObstaclePoint> expanded;
+			ExpandConvexHull(hull, out.wallOffset, expanded);
+			if (expanded.size() >= 3)
+				hull.swap(expanded);
+		}
 
 		DirectObstacle obstacle;
 		obstacle.minZ = minZ;
@@ -814,7 +1027,8 @@ namespace
 				if (isBreakable)
 				{
 					if (triggerOnlyBreakable)
-						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, true, out);
+						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles,
+							ownerId, true, false, out);
 					continue; // Damageable breakables are ignored entirely.
 				}
 
@@ -847,7 +1061,7 @@ namespace
 				if (className == "func_button")
 					AddButtonBoundsFloor(bsp, header, modelIndex, origin, ownerId, out);
 				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles,
-					ownerId, className == "func_wall", out);
+					ownerId, className == "func_wall", className == "func_wall", out);
 			}
 			else
 			{
@@ -3478,7 +3692,7 @@ namespace
 	// inside solid, with the origin raised by 'lift' above its resting height.
 	bool FindFreeHullOrigins(const std::vector<float> &area, float heightX, float heightZ,
 		float heightOffset, float lift, const Geometry &geometry,
-		std::vector<std::vector<float> > &freeAreas, std::vector<ObstaclePoint> &wallDirections)
+		std::vector<std::vector<float> > &freeAreas)
 	{
 		struct Work { int node; std::vector<float> polygon; };
 		std::vector<Work> pending(1);
@@ -3518,30 +3732,6 @@ namespace
 			const float c = plane.normal[2] * originHeight - plane.dist;
 			const float lengthSquared = a * a + b * b;
 
-			// Only vertical wall planes should constrain wall clearance. The
-			// BSP walk also visits internal split planes and floor/ramp planes;
-			// those must not reduce the supported floor area.
-			if (fabsf(plane.normal[2]) <= 0.001f &&
-				lengthSquared > 0.00000001f)
-			{
-				float minimumDistance = FLT_MAX, maximumDistance = -FLT_MAX;
-				for (size_t vertex = 0; vertex < polygon.size(); vertex += 3)
-				{
-					const float distance = a * polygon[vertex] +
-						b * polygon[vertex + 2] + c;
-					minimumDistance = fminf(minimumDistance, distance);
-					maximumDistance = fmaxf(maximumDistance, distance);
-				}
-				if (minimumDistance < -0.0001f && maximumDistance > 0.0001f)
-				{
-					const float wallLength = sqrtf(a * a + b * b);
-					if (wallLength > 0.001f)
-					{
-						const ObstaclePoint direction = { a / wallLength, b / wallLength };
-						wallDirections.push_back(direction);
-					}
-				}
-			}
 			for (int side = 0; side < 2; side++) // 0 is in front of the plane.
 			{
 				Work next;
@@ -3571,7 +3761,7 @@ namespace
 	// on the brush face instead of 16 units outside it, and leaves floor beside
 	// ordinary walls alone. The second pass at step height keeps stairs under a
 	// clip ramp, and low obstacles that can be stepped over.
-	void CarveClipHull(const Geometry &geometry, float wallOffset,
+	void CarveClipHull(const Geometry &geometry,
 		swnav::CarveDebugVisitor carveDebugVisitor,
 		std::vector<std::vector<float> > &fragments)
 	{
@@ -3608,15 +3798,12 @@ namespace
 		for (int pass = 0; pass < 2 && !blocked.empty(); pass++)
 		{
 			std::vector<std::vector<float> > freeAreas;
-			std::vector<ObstaclePoint> wallDirections;
 			if (!FindFreeHullOrigins(area, heightX, heightZ, heightOffset, lifts[pass],
-				geometry, freeAreas, wallDirections))
+				geometry, freeAreas))
 				return; // Malformed hull: keep the floor.
 
-			// Keep the full support footprint on open sides. Only reduce its reach
-			// along wall normals, so open ledges and unrelated floor edges do not move.
-			const float supportHalfWidth = fmaxf(0.0f,
-				PLAYER_HALF_WIDTH - fminf(wallOffset, PLAYER_HALF_WIDTH - 0.001f));
+			// Visible wall boundaries were inset when BSP faces were collected.
+			// This pass now handles only collision-only clip geometry.
 			const float square[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
 			std::vector<float> footprint;
 			for (int corner = 0; corner < 4; corner++)
@@ -3625,16 +3812,6 @@ namespace
 					square[corner][1] * PLAYER_HALF_WIDTH };
 				footprint.insert(footprint.end(), point, point + 3);
 			}
-			for (size_t d = 0; d < wallDirections.size(); d++)
-				for (int side = -1; side <= 1; side += 2)
-				{
-					// Keep wall-normal support at PLAYER_HALF_WIDTH - wallOffset.
-					std::vector<float> clipped;
-					ClipDirectPolygonHalfPlane(footprint, 0.0f, 0.0f, wallDirections[d].y,
-						-wallDirections[d].x, static_cast<float>(side), supportHalfWidth,
-						true, clipped);
-					footprint.swap(clipped);
-				}
 
 			for (size_t i = 0; i < freeAreas.size() && !blocked.empty(); i++)
 			{
@@ -3732,8 +3909,7 @@ namespace
 			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
 				geometry.triOwners[tri / 3] : 0;
 			if (triangleOwner == 0)
-				CarveClipHull(geometry, settings.wallOffset,
-					settings.carveDebugVisitor, fragments);
+				CarveClipHull(geometry, settings.carveDebugVisitor, fragments);
 			for (size_t obstacleIndex = 0;
 				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
 				obstacleIndex++)
@@ -3772,9 +3948,8 @@ namespace
 				}
 				if (liesOnObstacleTop)
 					continue;
-				const float obstaclePadding = (obstacle.padding >= 0.0f ?
-					obstacle.padding : settings.bspObstaclePadding) +
-					(obstacle.carvesWorldspawn ? settings.wallOffset : 0.0f);
+				const float obstaclePadding = obstacle.padding >= 0.0f ?
+					obstacle.padding : settings.bspObstaclePadding;
 				std::vector<std::vector<float> > trimmed;
 				if (obstacle.hasTopPlane)
 				{
@@ -5829,6 +6004,8 @@ namespace swnav
 		}
 
 		Geometry geometry;
+		geometry.wallOffset = settings.generatorMode == 2 ?
+			fmaxf(0.0f, settings.wallOffset) : 0.0f;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
