@@ -780,6 +780,7 @@ int main()
 
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
+		settings.bspVertexTolerance = 0.0001f;
 		NavMesh mesh;
 		char error[256] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
