@@ -1444,7 +1444,7 @@ namespace
 	// Direct BSP floor geometry path. Upward-facing BSP triangles are retained
 	// without refinement, then merged into convex Detour polygons. Partial shared
 	// edges are conformed by inserting matching boundary vertices, with balanced
-	// interior cuts only when a polygon exceeds Detour's Detour polygon vertex limit.
+	// interior cuts only when a polygon boundary exceeds Detour's configured vertex limit.
 	struct DirectVertexKey
 	{
 		int x, y, z;
@@ -2582,7 +2582,7 @@ namespace
 	// Conform partially shared BSP boundaries before Detour adjacency is built.
 	// Endpoints from a shorter opposing edge are inserted into the longer edge;
 	// the polygon is cut across an interior diagonal only if the resulting
-	// boundary would exceed Detour's Detour polygon vertex limit.
+	// boundary would exceed Detour's configured vertex limit.
 	bool ConformDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
 		std::vector<float> &vertices, float edgeTolerance)
 	{
