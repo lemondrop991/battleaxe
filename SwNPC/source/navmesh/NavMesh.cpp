@@ -56,13 +56,14 @@ namespace
 
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
-		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_LEAFS = 10, LUMP_EDGES = 12,
+		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_CLIPNODES = 9, LUMP_LEAFS = 10, LUMP_EDGES = 12,
 		LUMP_SURFEDGES = 13, LUMP_MODELS = 14, LUMP_COUNT = 15 };
 
 	struct Lump { int offset, length; };
 	struct Header { int version; Lump lumps[LUMP_COUNT]; };
 	struct Plane { float normal[3]; float dist; int type; };
 	struct Node { int plane; short children[2]; short mins[3], maxs[3]; unsigned short firstFace, numFaces; };
+	struct ClipNode { short plane; short children[2]; };
 	struct Leaf { int contents, visofs; short mins[3], maxs[3]; unsigned short firstMarkSurface, numMarkSurfaces; unsigned char ambient[4]; };
 	struct Face { short plane, side; int firstEdge; short numEdges, texInfo; unsigned char styles[4]; int lightOffset; };
 	struct Edge { unsigned short v[2]; };
@@ -86,6 +87,14 @@ namespace
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
 		std::unordered_set<int> buttonOwners;
+		const Plane *collisionPlanes;
+		int collisionPlaneCount;
+		const ClipNode *worldClipNodes;
+		int worldClipNodeCount;
+		int worldClipHeadNode;
+
+		Geometry(void) : collisionPlanes(0), collisionPlaneCount(0),
+			worldClipNodes(0), worldClipNodeCount(0), worldClipHeadNode(-1) {}
 	};
 
 	// A rotation, not a mirror, so triangle winding is preserved.
@@ -784,6 +793,12 @@ namespace
 						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
 					continue; // Damageable breakables are ignored entirely.
 				}
+
+				// Doors are dynamic movers; their map-start brush position must
+				// not contribute static navmesh faces or obstacles. NPC touches
+				// use the engine's normal door-opening behavior at runtime.
+				if (className == "func_door" || className == "func_door_rotating")
+					continue;
 
 				// Trigger volumes and known non-solid brush entities are not floors.
 				if (className == "worldspawn" ||
@@ -3236,6 +3251,193 @@ namespace
 		polygon.insert(polygon.end(), point, point + 3);
 	}
 
+	struct DirectClipHullWork
+	{
+		int child;
+		int lastPlane;
+		std::vector<float> polygon;
+	};
+
+	float DirectClipHullDistance(const float *point, const Plane &plane)
+	{
+		// Recast=(GoldSrc X, GoldSrc Z, -GoldSrc Y). Hull 1's player origin
+		// is at the NPC foot position plus 36 units.
+		return point[0] * plane.normal[0] - point[2] * plane.normal[1] +
+			(point[1] + 36.0f) * plane.normal[2] - plane.dist;
+	}
+
+	void ClipDirectPolygonToClipPlane(const std::vector<float> &source,
+		const Plane &plane, bool keepFront, std::vector<float> &output)
+	{
+		output.clear();
+		const size_t count = source.size() / 3;
+		if (count < 3)
+			return;
+		for (size_t i = 0; i < count; i++)
+		{
+			const size_t previous = (i + count - 1) % count;
+			const float *a = &source[previous * 3];
+			const float *b = &source[i * 3];
+			const float da = DirectClipHullDistance(a, plane);
+			const float db = DirectClipHullDistance(b, plane);
+			const bool aInside = keepFront ? da >= -0.0001f : da <= 0.0001f;
+			const bool bInside = keepFront ? db >= -0.0001f : db <= 0.0001f;
+			if (aInside != bInside)
+			{
+				const float denominator = da - db;
+				if (fabsf(denominator) > 0.000001f)
+				{
+					const float t = da / denominator;
+					float intersection[3];
+					for (int axis = 0; axis < 3; axis++)
+						intersection[axis] = a[axis] + (b[axis] - a[axis]) * t;
+					AppendClipPoint(output, intersection);
+				}
+			}
+			if (bInside)
+				AppendClipPoint(output, b);
+		}
+		if (output.size() >= 9)
+		{
+			const size_t last = output.size() - 3;
+			const float dx = output[0] - output[last];
+			const float dy = output[1] - output[last + 1];
+			const float dz = output[2] - output[last + 2];
+			if (dx * dx + dy * dy + dz * dz <= 0.0000001f)
+				output.resize(last);
+		}
+		if (output.size() < 9 || DirectClipAreaXZ(output) <= 0.001f)
+			output.clear();
+	}
+
+	// Clip source floor triangles against GoldSrc's player collision hull.
+	// Solid regions whose final boundary is vertical (including clip-only
+	// brushes) become navmesh holes. Horizontal ceiling blockers are retained,
+	// allowing the existing crouch overlay to mark low-clearance passages.
+	void ClipDirectPolygonAgainstWorldPlayerHull(const Geometry &geometry,
+		const std::vector<float> &source, std::vector<std::vector<float> > &walkable)
+	{
+		if (!geometry.worldClipNodes || geometry.worldClipNodeCount <= 0 ||
+			!geometry.collisionPlanes || geometry.worldClipHeadNode < 0 ||
+			source.size() < 9)
+		{
+			walkable.push_back(source);
+			return;
+		}
+
+		const size_t outputStart = walkable.size();
+		size_t outputFragments = 0;
+		const auto failOpen = [&]()
+		{
+			walkable.resize(outputStart);
+			walkable.push_back(source);
+		};
+
+		const int MAX_HULL_VISITS = 4096;
+		const size_t MAX_HULL_FRAGMENTS = 512;
+		std::vector<DirectClipHullWork> pending;
+		DirectClipHullWork first;
+		first.child = geometry.worldClipHeadNode;
+		first.lastPlane = -1;
+		first.polygon = source;
+		pending.push_back(first);
+		int visits = 0;
+
+		while (!pending.empty())
+		{
+			DirectClipHullWork work;
+			work.child = pending.back().child;
+			work.lastPlane = pending.back().lastPlane;
+			work.polygon.swap(pending.back().polygon);
+			pending.pop_back();
+
+			if (++visits > MAX_HULL_VISITS)
+			{
+				failOpen();
+				return;
+			}
+			if (work.child < 0)
+			{
+				if (work.child == -2 && work.lastPlane >= 0 &&
+					work.lastPlane < geometry.collisionPlaneCount &&
+					fabsf(geometry.collisionPlanes[work.lastPlane].normal[2]) < 0.5f)
+					continue;
+				walkable.push_back(work.polygon);
+				if (++outputFragments > MAX_HULL_FRAGMENTS)
+				{
+					failOpen();
+					return;
+				}
+				continue;
+			}
+			if (work.child >= geometry.worldClipNodeCount)
+			{
+				failOpen();
+				return;
+			}
+
+			const ClipNode &node = geometry.worldClipNodes[work.child];
+			const int planeIndex = static_cast<unsigned short>(node.plane);
+			if (planeIndex >= geometry.collisionPlaneCount)
+			{
+				failOpen();
+				return;
+			}
+			const Plane &plane = geometry.collisionPlanes[planeIndex];
+			float minimumDistance = FLT_MAX, maximumDistance = -FLT_MAX;
+			for (size_t vertex = 0; vertex < work.polygon.size() / 3; vertex++)
+			{
+				const float distance = DirectClipHullDistance(&work.polygon[vertex * 3], plane);
+				minimumDistance = fminf(minimumDistance, distance);
+				maximumDistance = fmaxf(maximumDistance, distance);
+			}
+
+			if (minimumDistance >= -0.0001f)
+			{
+				DirectClipHullWork next;
+				next.child = node.children[0];
+				next.lastPlane = planeIndex;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else if (maximumDistance <= 0.0001f)
+			{
+				DirectClipHullWork next;
+				next.child = node.children[1];
+				next.lastPlane = planeIndex;
+				next.polygon.swap(work.polygon);
+				pending.push_back(next);
+			}
+			else
+			{
+				std::vector<float> front, back;
+				ClipDirectPolygonToClipPlane(work.polygon, plane, true, front);
+				ClipDirectPolygonToClipPlane(work.polygon, plane, false, back);
+				if (!front.empty())
+				{
+					DirectClipHullWork next;
+					next.child = node.children[0];
+					next.lastPlane = planeIndex;
+					next.polygon.swap(front);
+					pending.push_back(next);
+				}
+				if (!back.empty())
+				{
+					DirectClipHullWork next;
+					next.child = node.children[1];
+					next.lastPlane = planeIndex;
+					next.polygon.swap(back);
+					pending.push_back(next);
+				}
+			}
+			if (pending.size() + outputFragments > MAX_HULL_FRAGMENTS)
+			{
+				failOpen();
+				return;
+			}
+		}
+	}
+
 	void ClipDirectPolygonHalfPlane(const std::vector<float> &source,
 		float ax, float ay, float bx, float by, float orientation,
 		float padding, bool keepInside, std::vector<float> &output)
@@ -3382,7 +3584,7 @@ namespace
 			fragments[0].insert(fragments[0].end(), b, b + 3);
 			fragments[0].insert(fragments[0].end(), c, c + 3);
 
-			const float floorHeight = (a[1] + b[1] + c[1]) / 3.0f;
+			const float triangleFloorHeight = (a[1] + b[1] + c[1]) / 3.0f;
 			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
 				geometry.triOwners[tri / 3] : 0;
 			for (size_t obstacleIndex = 0;
@@ -3417,6 +3619,10 @@ namespace
 				}
 				if (liesOnObstacleTop)
 					continue;
+				// Floating worldspawn faces use a single ground-flush reference
+				// for the whole mesh; brush obstacles keep their original heights.
+				const float floorHeight = triangleFloorHeight -
+					(obstacle.ownerId == -1 ? 2.0f : 0.0f);
 				if (floorHeight < obstacle.minZ - 0.5f ||
 					floorHeight > obstacle.maxZ + 0.5f)
 					continue;
@@ -3428,6 +3634,15 @@ namespace
 					SubtractDirectObstacle(fragments[fragment], obstacle,
 						obstaclePadding, trimmed);
 				fragments.swap(trimmed);
+			}
+
+			if (geometry.worldClipNodes && geometry.worldClipNodeCount > 0)
+			{
+				std::vector<std::vector<float> > collisionFiltered;
+				for (size_t fragment = 0; fragment < fragments.size(); fragment++)
+					ClipDirectPolygonAgainstWorldPlayerHull(geometry,
+						fragments[fragment], collisionFiltered);
+				fragments.swap(collisionFiltered);
 			}
 
 			for (size_t fragment = 0; fragment < fragments.size(); fragment++)
@@ -5056,6 +5271,17 @@ namespace swnav
 		}
 
 		Geometry geometry;
+		if (settings.generatorMode == 2)
+		{
+			int modelCount = 0;
+			const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+			geometry.collisionPlanes = LumpData<Plane>(bsp, header, LUMP_PLANES,
+				geometry.collisionPlaneCount);
+			geometry.worldClipNodes = LumpData<ClipNode>(bsp, header, LUMP_CLIPNODES,
+				geometry.worldClipNodeCount);
+			if (modelCount > 0)
+				geometry.worldClipHeadNode = models[0].headNode[1];
+		}
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);

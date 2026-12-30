@@ -28,6 +28,9 @@ struct Map
 	float worldSolidNormalX = 1.0f;
 	float worldSolidNormalY = 0.0f;
 	float worldSolidPlaneDist = 0.0f;
+	bool worldClipWallEnabled = false;
+	float worldClipWallMinX = -20.0f;
+	float worldClipWallMaxX = 20.0f;
 
 	void Face(const float quad[4][3], float nx, float ny, float nz)
 	{
@@ -130,6 +133,13 @@ struct Map
 		WorldSolidOnPlane(1.0f, 0.0f, splitX);
 	}
 
+	void WorldClipWall(float minX, float maxX)
+	{
+		worldClipWallEnabled = true;
+		worldClipWallMinX = minX;
+		worldClipWallMaxX = maxX;
+	}
+
 	void Ceiling(float x0, float y0, float x1, float y1, float z)
 	{
 		const float q[4][3] = { { x0, y0, z }, { x1, y0, z }, { x1, y1, z }, { x0, y1, z } };
@@ -192,7 +202,7 @@ struct Map
 			entities += "\"spawnflags\" \"" + spawnFlags + "\"\n}\n";
 		}
 
-		std::vector<char> nodes, leaves;
+		std::vector<char> nodes, leaves, clipnodes;
 		if (worldSolidOnPositiveX)
 		{
 			const int planeIndex = static_cast<int>(planes.size() / 5);
@@ -208,6 +218,23 @@ struct Map
 			memcpy(&leaves[0], &emptyContents, sizeof(emptyContents));
 			memcpy(&leaves[28], &solidContents, sizeof(solidContents));
 			models[9] = 0; // world model hull-0 headnode.
+		}
+
+		if (worldClipWallEnabled)
+		{
+			const int minPlaneIndex = static_cast<int>(planes.size() / 5);
+			const int maxPlaneIndex = minPlaneIndex + 1;
+			const float minPlane[5] = { 1.0f, 0.0f, 0.0f, worldClipWallMinX, 0.0f };
+			const float maxPlane[5] = { 1.0f, 0.0f, 0.0f, worldClipWallMaxX, 0.0f };
+			planes.insert(planes.end(), minPlane, minPlane + 5);
+			planes.insert(planes.end(), maxPlane, maxPlane + 5);
+			const short clipTree[6] = {
+				static_cast<short>(minPlaneIndex), 1, -1,
+				static_cast<short>(maxPlaneIndex), -1, -2
+			};
+			clipnodes.resize(sizeof(clipTree));
+			memcpy(&clipnodes[0], clipTree, sizeof(clipTree));
+			models[10] = 0; // world model hull-1 headnode.
 		}
 
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
@@ -226,6 +253,7 @@ struct Map
 		lump(0, entities.c_str(), entities.size() + 1);
 		lump(1, planes.data(), planes.size() * 4);
 		if (!nodes.empty()) lump(5, nodes.data(), nodes.size());
+		if (!clipnodes.empty()) lump(9, clipnodes.data(), clipnodes.size());
 		if (!leaves.empty()) lump(10, leaves.data(), leaves.size());
 		lump(3, verts.data(), verts.size() * 4);
 		lump(7, faces.data(), faces.size());
@@ -902,6 +930,40 @@ int main()
 			outsideGround, NeverVisible, info, 0),
 			"direct BSP debug: nearest fallback rejects polygons blocked by line of sight");
 	}
+	{ // collision-only player clip brushes carve solid floor holes
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.WorldClipWall(-20.0f, 20.0f);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const Point left = { -100, 0, 0 };
+		const Point right = { 100, 0, 0 };
+		const int n = Path(m, left, right, p, partial, &settings);
+		Check(n == 0 || partial,
+			"direct BSP: collision-only world clip brush removes the player-blocked crossing");
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point insideClip = { 0, 0, 0 };
+		const Point outsideClip = { 100, 0, 0 };
+		Check(built && !mesh.ProjectPoint(insideClip, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsideClip, projected, 2.0f, 0.5f),
+			"direct BSP: collision-only world clip brush removes floor polygons, not only links");
+	}
+	{ // doors are dynamic movers and do not carve the static navmesh
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		m.brushEntityClass = "func_door";
+		m.BrushBox(-16, -64, 0, 16, 64, 72);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const int n = Path(m, a, b, p, partial, &settings);
+		Check(n == 2 && !partial,
+			"direct BSP: func_door does not obstruct or contribute to static navmesh");
+	}
 	{ // direct BSP geometry links walkable GoldSrc 16-unit steps
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
@@ -1036,6 +1098,29 @@ int main()
 			settings, error, sizeof(error));
 		Check(uncarvedBuilt && uncarved.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f),
 			"direct BSP: zero float distance disables floating-face carving");
+	}
+
+	{ // A raised world face just below the generated floor still clips with a 2-unit flush offset.
+		Map m;
+		m.Floor(-128, -128, 128, 128, -30);
+		m.Floor(-64, -64, 64, 64, -2);
+		m.brushEntityClass = "func_plat";
+		m.EntityFloor(-128, -128, 128, 128, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 31.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point underRaisedFace = { 0, 0, 0 };
+		const Point outsideRaisedFace = { 96, 0, 0 };
+		Check(built && !mesh.ProjectPoint(underRaisedFace, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsideRaisedFace, projected, 2.0f, 0.5f),
+			"direct BSP: float-distance check treats a navmesh surface two units above ground as flush");
 	}
 
 	{ // Direct BSP crouch cells remain separate from optimized Detour polygons.
