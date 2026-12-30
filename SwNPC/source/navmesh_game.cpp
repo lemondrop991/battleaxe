@@ -63,7 +63,6 @@ NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
-NAVMESH_CVAR("npc_navmesh_wall_offset", "1", s_wallOffset);
 NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "8", s_bspMaxPolygonVertices);
@@ -164,7 +163,6 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspVertexTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspVertexToleranceName), 0.005f, 1.0f);
 	settings.bspEdgeTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspEdgeToleranceName), 0.03125f, 1.0f);
 	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
-	settings.wallOffset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_wallOffsetName), 0.0f, 15.0f);
 	settings.bspFloatDistance = CVAR_GET_FLOAT(s_bspFloatDistanceName);
 	if (!(settings.bspFloatDistance >= 0.0f)) settings.bspFloatDistance = 0.0f;
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
@@ -206,8 +204,6 @@ static void PrintNavMeshSettings(void)
 		ALERT(at_console, "[NavMesh] bsp_max_slope %.1f degrees\n", s.maxSlope);
 		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
-		ALERT(at_console, "[NavMesh] wall_offset %.2f units (additional clearance from solid walls)\n",
-			s.wallOffset);
 		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 8=largest)\n",
 			s.bspMergePasses, s.bspMaxPolygonVertices);
 		ALERT(at_console, "[NavMesh] bsp_crouch %d, cell_size %.1f (larger=faster/coarser), hull_radius %.1f, clearance %.1f..%.1f\n",
@@ -338,7 +334,6 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspVertexToleranceName) == null) CVAR_REGISTER(&s_bspVertexToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspEdgeToleranceName) == null) CVAR_REGISTER(&s_bspEdgeToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
-	if (CVAR_GET_POINTER(s_wallOffsetName) == null) CVAR_REGISTER(&s_wallOffsetCvar);
 	if (CVAR_GET_POINTER(s_bspFloatDistanceName) == null) CVAR_REGISTER(&s_bspFloatDistanceCvar);
 	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
 	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
