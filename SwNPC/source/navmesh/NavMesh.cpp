@@ -5198,6 +5198,62 @@ namespace swnav
 		return false;
 	}
 
+
+	bool NavMesh::IsCrouchOverlappingBounds(const Point &mins, const Point &maxs) const
+	{
+		if (m_crouchCellRefs.empty() || m_crouchPolygons.empty() ||
+			mins.x > maxs.x || mins.y > maxs.y || mins.z > maxs.z)
+			return false;
+
+		const int minCellX = static_cast<int>(floorf(mins.x / CROUCH_CELL_SIZE));
+		const int maxCellX = static_cast<int>(floorf(maxs.x / CROUCH_CELL_SIZE));
+		const int minCellZ = static_cast<int>(floorf(-maxs.y / CROUCH_CELL_SIZE));
+		const int maxCellZ = static_cast<int>(floorf(-mins.y / CROUCH_CELL_SIZE));
+		for (int cellX = minCellX; cellX <= maxCellX; cellX++)
+		{
+			for (int cellZ = minCellZ; cellZ <= maxCellZ; cellZ++)
+			{
+				const unsigned long long key = CrouchCellKey(cellX, cellZ);
+				std::vector<CrouchCellRef>::const_iterator it = std::lower_bound(
+					m_crouchCellRefs.begin(), m_crouchCellRefs.end(), key,
+					[](const CrouchCellRef &ref, unsigned long long value)
+					{
+						return ref.key < value;
+					});
+				for (; it != m_crouchCellRefs.end() && it->key == key; ++it)
+				{
+					const int index = it->polygonIndex;
+					if (index < 0 || static_cast<size_t>(index) >= m_crouchPolygons.size())
+						continue;
+					const std::vector<Point> &polygon = m_crouchPolygons[index];
+					if (polygon.size() < 3)
+						continue;
+
+					float minX = FLT_MAX, maxX = -FLT_MAX;
+					float minY = FLT_MAX, maxY = -FLT_MAX;
+					float minFloor = FLT_MAX, maxFloor = -FLT_MAX;
+					for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+					{
+						minX = fminf(minX, polygon[vertex].x);
+						maxX = fmaxf(maxX, polygon[vertex].x);
+						minY = fminf(minY, polygon[vertex].y);
+						maxY = fmaxf(maxY, polygon[vertex].y);
+						minFloor = fminf(minFloor, polygon[vertex].z);
+						maxFloor = fmaxf(maxFloor, polygon[vertex].z);
+					}
+
+					if (maxFloor < mins.z - 8.0f || minFloor > mins.z + 8.0f)
+						continue;
+					if (maxX < mins.x || minX > maxs.x ||
+						maxY < mins.y || minY > maxs.y)
+						continue;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	void NavMesh::VisitCrouchPolygonsNear(const Point &centre, float radius,
 		int maxPolygons, CrouchPolygonVisitor visit) const
 	{

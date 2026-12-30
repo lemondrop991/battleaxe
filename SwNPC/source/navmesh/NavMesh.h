@@ -139,6 +139,7 @@ namespace swnav
 		void VisitPolygonsNear(const Point &centre, float radius, int maxPolygons,
 			int excludedPolygonIndex, int areaFilter, PolygonVisitor visit) const;
 		bool IsCrouchAt(const Point &position) const;
+		bool IsCrouchOverlappingBounds(const Point &mins, const Point &maxs) const;
 		void VisitCrouchPolygonsNear(const Point &centre, float radius,
 			int maxPolygons, CrouchPolygonVisitor visit) const;
 		int CrouchRegionCount(void) const { return static_cast<int>(m_crouchPolygons.size()); }

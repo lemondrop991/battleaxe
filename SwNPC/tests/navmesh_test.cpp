@@ -1026,6 +1026,10 @@ int main()
 		const Point underBridge = { 0, 0, 0 };
 		const Point hullOverhang = { 72, 0, 0 };
 		const Point beyondHull = { 88, 0, 0 };
+		const Point bboxOverlapMins = { 60, -12, 0 };
+		const Point bboxOverlapMaxs = { 92, 12, 72 };
+		Check(built && mesh.IsCrouchOverlappingBounds(bboxOverlapMins, bboxOverlapMaxs),
+			"direct BSP crouch overlay: bbox overlap triggers before centre enters zone");
 		Check(built && mesh.CrouchRegionCount() > 0 && mesh.IsCrouchAt(underBridge),
 			"direct BSP crouch overlay: builds independent cells for 48-unit clearance");
 		const Point acrossFloorSeam = { 8, -8, 0 };

@@ -762,6 +762,15 @@ void NPC::MoveAction(void)
 	}
 
 	Vector crouchSize = m_npcSize[1];
+	const swnav::Point bboxMins = {
+		pev->origin.x + pev->mins.x, pev->origin.y + pev->mins.y, pev->origin.z + pev->mins.z
+	};
+	const swnav::Point bboxMaxs = {
+		pev->origin.x + pev->maxs.x, pev->origin.y + pev->maxs.y, pev->origin.z + pev->maxs.z
+	};
+	if (g_navMesh.IsCrouchOverlappingBounds(bboxMins, bboxMaxs))
+		m_crouchAction = true;
+
 	if (!m_crouchAction && (pev->flags & FL_DUCKING) && m_crouchDelayTime < gpGlobals->time)
 	{
 		pev->flags &= ~FL_DUCKING;
@@ -840,9 +849,9 @@ namespace
 	// one ray may fall through a seam even though the remaining footprint is
 	// still supported. As with target support, use center plus four inner corners.
 	bool FindWalkableSupport(edict_t *self, const Vector &candidate, const Vector &previous,
-		Vector &supported, float maxDrop = 32.0f)
+		Vector &supported, float maxDrop = 32.0f, float maxRise = 17.0f)
 	{
-		const float stepHeight = 17.0f;
+		const float stepHeight = maxRise;
 
 		const float minX = candidate.x + self->v.mins.x + 2.0f;
 		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
@@ -954,26 +963,42 @@ namespace
 		return true;
 	}
 
-	// The generated navmesh is already expanded by the configured collision-
-	// box support overhang. Query the NPC origin directly: sampling the bbox
-	// corners here would apply the overhang twice and let the NPC hang too far
-	// beyond a ledge. Brush tops are handled by FindWalkableSupport/
-	// TryStepUpBrush, not by this synthetic-origin support.
+	// Synthetic navmesh support samples the NPC foot footprint. This is only
+	// used after physical world/BSP support fails.
 	bool FindNavMeshSupport(edict_t *self, const Vector &candidate, Vector &supported,
 		float verticalRange = 12.0f, float maxRise = 17.5f, float maxDrop = 32.0f)
 	{
+		const float minX = candidate.x + self->v.mins.x + 2.0f;
+		const float maxX = candidate.x + self->v.maxs.x - 2.0f;
+		const float minY = candidate.y + self->v.mins.y + 2.0f;
+		const float maxY = candidate.y + self->v.maxs.y - 2.0f;
+		const float sampleX[5] = { candidate.x, minX, maxX, minX, maxX };
+		const float sampleY[5] = { candidate.y, minY, minY, maxY, maxY };
 		const float candidateFootZ = candidate.z + self->v.mins.z;
-		const swnav::Point foot = { candidate.x, candidate.y, candidateFootZ };
-		swnav::Point floor;
-		if (!g_navMesh.ProjectPoint(foot, floor, 2.0f, verticalRange))
+		float floorOrigins[5];
+		int supportCount = 0;
+		for (int sample = 0; sample < 5; sample++)
+		{
+			const swnav::Point foot = { sampleX[sample], sampleY[sample], candidateFootZ };
+			swnav::Point floor;
+			if (!g_navMesh.ProjectPoint(foot, floor, 2.0f, verticalRange))
+				continue;
+			const float rise = floor.z - candidateFootZ;
+			if (rise > maxRise || rise < -maxDrop)
+				continue;
+			int insert = supportCount;
+			while (insert > 0 && floorOrigins[insert - 1] > floor.z)
+			{
+				floorOrigins[insert] = floorOrigins[insert - 1];
+				insert--;
+			}
+			floorOrigins[insert] = floor.z;
+			supportCount++;
+		}
+		if (supportCount == 0)
 			return false;
-
-		const float rise = floor.z - candidateFootZ;
-		if (rise > maxRise || rise < -maxDrop)
-			return false;
-
 		supported = candidate;
-		supported.z = floor.z - self->v.mins.z;
+		supported.z = floorOrigins[(supportCount - 1) / 2] - self->v.mins.z;
 		return true;
 	}
 
@@ -1032,6 +1057,11 @@ namespace
 			return false;
 
 		stepped = Vector(out[0], out[1], out[2]);
+		Vector footprintSupport;
+		if (!FindWalkableSupport(self, stepped, from, footprintSupport,
+			32.0f, swstep::STEP_HEIGHT))
+			return false;
+		stepped = footprintSupport;
 		return !NPCOverlapsSolidEntity(self, stepped);
 	}
 
