@@ -3511,22 +3511,39 @@ namespace
 				return false;
 			const Plane &plane = geometry.clipPlanes[node.plane];
 
-			// Note diagonal wall directions, in Recast (x, z).
-			const float wallLength = sqrtf(plane.normal[0] * plane.normal[0] +
-				plane.normal[1] * plane.normal[1]);
-			if (fabsf(plane.normal[0]) > 0.001f && fabsf(plane.normal[1]) > 0.001f)
-			{
-				const ObstaclePoint direction = {
-					plane.normal[0] / wallLength, -plane.normal[1] / wallLength };
-				diagonals.push_back(direction);
-			}
-
 			// Signed plane distance as a function of Recast (x, z), using
 			// GoldSrc (x, y, z) = Recast (x, -z, y).
 			const float a = plane.normal[0] + plane.normal[2] * heightX;
 			const float b = -plane.normal[1] + plane.normal[2] * heightZ;
 			const float c = plane.normal[2] * originHeight - plane.dist;
 			const float lengthSquared = a * a + b * b;
+
+			// The BSP walk also visits distant planes that merely choose which
+			// child contains this region. Only a diagonal wall crossing the local
+			// origin polygon may constrain its support footprint.
+			if (lengthSquared > 0.00000001f &&
+				fabsf(plane.normal[0]) > 0.001f && fabsf(plane.normal[1]) > 0.001f)
+			{
+				float minimumDistance = FLT_MAX, maximumDistance = -FLT_MAX;
+				for (size_t vertex = 0; vertex < polygon.size(); vertex += 3)
+				{
+					const float distance = a * polygon[vertex] +
+						b * polygon[vertex + 2] + c;
+					minimumDistance = fminf(minimumDistance, distance);
+					maximumDistance = fmaxf(maximumDistance, distance);
+				}
+				if (minimumDistance < -0.0001f && maximumDistance > 0.0001f)
+				{
+					const float wallLength = sqrtf(plane.normal[0] * plane.normal[0] +
+						plane.normal[1] * plane.normal[1]);
+					if (wallLength > 0.001f)
+					{
+						const ObstaclePoint direction = {
+							plane.normal[0] / wallLength, -plane.normal[1] / wallLength };
+						diagonals.push_back(direction);
+					}
+				}
+			}
 			for (int side = 0; side < 2; side++) // 0 is in front of the plane.
 			{
 				Work next;

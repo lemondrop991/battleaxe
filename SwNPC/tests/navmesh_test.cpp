@@ -478,6 +478,31 @@ int main()
 		built = beside.Build(bsp.data(), static_cast<int>(bsp.size()), settings, error, sizeof(error));
 		Check(built && beside.PolyCount() == 1 && Probe::Walkable(beside, -2, 7),
 			"clip brush: floor ending at a solid face is unchanged");
+
+		// Distant diagonal clip planes are traversed in the BSP tree, but must
+		// not shrink the support footprint at an unrelated room corner.
+		Map corner;
+		corner.Floor(0, 0, 256, 256, 0);
+		corner.ClipBrush(-16, -512, 0, 0, 512, 128);
+		corner.ClipBrush(-512, -16, 0, 512, 0, 128);
+		NavMesh cornerBase;
+		bsp = corner.Bsp();
+		built = cornerBase.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point cornerSupport = { 4, 2, 0 };
+		const bool baseCornerWalkable = built &&
+			Probe::Walkable(cornerBase, cornerSupport.x, cornerSupport.y);
+
+		Map cornerWithRemoteDiagonal = corner;
+		cornerWithRemoteDiagonal.ClipBrushTurned(1024, 1024, 16, 96,
+			0, 128, 45.0f, true);
+		NavMesh remoteDiagonal;
+		bsp = cornerWithRemoteDiagonal.Bsp();
+		built = remoteDiagonal.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(baseCornerWalkable && built &&
+			Probe::Walkable(remoteDiagonal, cornerSupport.x, cornerSupport.y),
+			"clip brush: distant diagonal planes do not carve unrelated floor corners");
 	}
 
 	{ // open floor
