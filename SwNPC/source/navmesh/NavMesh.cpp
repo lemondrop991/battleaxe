@@ -4794,6 +4794,7 @@ namespace
 		}
 	}
 
+	bool PointInCrouchPolygon(const std::vector<swnav::Point> &polygon,
 		const swnav::Point &point, float verticalTolerance)
 	{
 		if (polygon.size() < 3)
