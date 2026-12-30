@@ -1050,7 +1050,7 @@ int main()
 		Check(n == 0 || partial, "64 unit ledge: no full path");
 	}
 
-	{ // Raised worldspawn faces carve lower floor only beneath their footprint.
+	{ // Upward-facing worldspawn faces do not cast floating cutters.
 		Map m;
 		m.Floor(-128, -128, 128, 128, 0);
 		m.Floor(-64, -64, 64, 64, 4);
@@ -1063,35 +1063,17 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
-		const int fiveUnitPolygonCount = built ? mesh.PolyCount() : 0;
-		Check(built && fiveUnitPolygonCount <= 8,
-			"direct BSP: a floating quad remains a small set of polygons");
-		NavMesh longFloatMesh;
-		settings.bspFloatDistance = 31.0f;
-		const bool longFloatBuilt = longFloatMesh.Build(bsp.data(),
-			static_cast<int>(bsp.size()), settings, error, sizeof(error));
-		Check(longFloatBuilt && longFloatMesh.PolyCount() == fiveUnitPolygonCount,
-			"direct BSP: increasing float reach does not subdivide a flat floating face");
-		settings.bspFloatDistance = 5.0f;
 		Point projected;
 		const Point belowRaisedFace = { 0, 0, 0 };
-		const Point outsideRaisedFace = { 96, 0, 0 };
-		Check(built && !mesh.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f) &&
-			mesh.ProjectPoint(outsideRaisedFace, projected, 2.0f, 0.5f),
-			"direct BSP: floating face carves the lower floor only under its footprint");
-		NavMesh uncarved;
-		settings.bspFloatDistance = 0.0f;
-		const bool uncarvedBuilt = uncarved.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		Check(uncarvedBuilt && uncarved.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f),
-			"direct BSP: zero float distance disables floating-face carving");
+		Check(built && mesh.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f),
+			"direct BSP: upward-facing platform faces do not cast cutters");
 	}
 
-
-	{ // A floating face cuts only the part of a sloped floor within its local height range.
+	{ // A nearby underside extrudes through all floors beneath its footprint.
 		Map m;
-		m.RampX(-128, -128, 128, 128, 0, 24);
-		m.Floor(-64, -64, 64, 64, 20);
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Floor(-128, -128, 128, 128, -16);
+		m.Ceiling(-64, -64, 64, 64, 4);
 		NavMesh mesh;
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
@@ -1101,16 +1083,38 @@ int main()
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
 			settings, error, sizeof(error));
+		const int fiveUnitPolygonCount = built ? mesh.PolyCount() : 0;
+		NavMesh longFloatMesh;
+		settings.bspFloatDistance = 31.0f;
+		const bool longFloatBuilt = longFloatMesh.Build(bsp.data(),
+			static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(longFloatBuilt && longFloatMesh.PolyCount() == fiveUnitPolygonCount,
+			"direct BSP: float distance controls cutter activation, not extrusion depth");
+
 		Point projected;
-		const Point belowFloatRange = { 0, 12, -32 };
-		const Point insideFloatRange = { 48, 16.5f, -32 };
-		const Point outsideFootprint = { 80, 19.5f, -32 };
+		const Point upperInside = { 0, 0, 0 };
+		const Point lowerInside = { 0, 0, -16 };
+		const Point upperOutside = { 96, 0, 0 };
+		const Point lowerOutside = { 96, 0, -16 };
 		Check(built &&
-			mesh.ProjectPoint(belowFloatRange, projected, 2.0f, 0.5f) &&
-			!mesh.ProjectPoint(insideFloatRange, projected, 2.0f, 0.5f) &&
-			mesh.ProjectPoint(outsideFootprint, projected, 2.0f, 0.5f),
-			"direct BSP: floating-face carving follows local floor height and footprint");
+			!mesh.ProjectPoint(upperInside, projected, 2.0f, 0.5f) &&
+			!mesh.ProjectPoint(lowerInside, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(upperOutside, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(lowerOutside, projected, 2.0f, 0.5f),
+			"direct BSP: underside cutter removes every floor beneath its footprint only");
+
+		NavMesh uncarved;
+		settings.bspFloatDistance = 0.0f;
+		const bool uncarvedBuilt = uncarved.Build(bsp.data(),
+			static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(uncarvedBuilt &&
+			uncarved.ProjectPoint(upperInside, projected, 2.0f, 0.5f) &&
+			uncarved.ProjectPoint(lowerInside, projected, 2.0f, 0.5f),
+			"direct BSP: zero float distance disables underside cutters");
 	}
+
+
+	
 
 	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.
 		Map m;
