@@ -803,6 +803,11 @@ namespace
 			if (!hasBrushModel)
 				continue;
 
+			// func_button is a moving interaction surface, not static ground. Ignore it in
+			// both generators so any worldspawn floor underneath remains walkable.
+			if (className == "func_button")
+				continue;
+
 			if (directGeometry)
 			{
 				// Preserve the existing func_breakable contract.

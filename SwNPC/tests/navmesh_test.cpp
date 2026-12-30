@@ -665,233 +665,67 @@ int main()
 		Check(disconnected == 0 || isolatedPartial,
 			"direct BSP: neighbour index does not jump to the following unrelated polygon");
 	}
-	{ // generic solid brush entities add top faces and clip geometry through their volume
-		Map m;
-		m.Floor(-512, -256, 512, 256, 0);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1"; // GoldSrc: move upward; this is not a model pitch.
-		m.BrushBox(-32, -80, 0, 32, 80, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		settings.bspObstaclePadding = 16.0f;
-		const Point low = { -400, 0, 0 };
-		const Point high = { 400, 0, 0 };
-		const int n = Path(m, low, high, p, partial, &settings);
-		bool wrapsAround = false;
-		for (int i = 1; i + 1 < n; i++)
-			wrapsAround = wrapsAround || fabs(p[i].pos.y) >= 95.0f;
-		Check(n >= 3 && !partial && wrapsAround,
-			"direct BSP: func_button solid volume removes the underlying floor path");
+	{ // func_button surfaces are ignored and the underlying worldspawn floor stays walkable
+		const int generatorModes[] = { 0, 2 };
+		for (size_t mode = 0; mode < sizeof(generatorModes) / sizeof(generatorModes[0]); mode++)
+		{
+			Map m;
+			m.Floor(-512, -256, 512, 256, 0);
+			m.brushEntityClass = "func_button";
+			m.brushEntityAngle = "-1";
+			m.BrushBox(-32, -80, 0, 32, 80, 72);
 
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonTop = { 0, 0, 72 };
-		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
-			"direct BSP: func_button top face is retained as walkable ground");
+			swnav::BuildSettings settings;
+			settings.generatorMode = generatorModes[mode];
+			NavMesh mesh;
+			char error[128] = "";
+			const std::vector<unsigned char> bsp = m.Bsp();
+			const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+				settings, error, sizeof(error));
+			swnav::PolygonDebugInfo info;
+			const Point aboveButton = { 0, 0, 72 };
+			const bool worldspawnBelow = built &&
+				mesh.VisitPolygonAtPoint(aboveButton, info, 0) &&
+				fabsf(info.surfacePosition.z) < 0.1f;
+			const Point from = { -400, 0, 0 }, to = { 400, 0, 0 };
+			bool incomplete = false;
+			const int pathCount = built ?
+				mesh.FindPath(from, to, p, 32, 0.0f, &incomplete) : 0;
+			char label[128];
+			snprintf(label, sizeof(label),
+				"%s: func_button is ignored and underlying worldspawn stays walkable",
+				generatorModes[mode] == 2 ? "direct BSP" : "Recast BSP");
+			Check(built && worldspawnBelow && pathCount >= 2 && !incomplete, label);
+		}
 	}
-	{ // func_button still contributes its model-bounds top when its upper faces were omitted
-		Map m;
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-128, -128, 0, 128, 128, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonTop = { 0, 0, 72 };
-		Check(built && mesh.VisitPolygonAtPoint(buttonTop, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f,
-			"direct BSP: func_button model bounds synthesize a missing top floor face");
-	}
-	{ // button bounds fallback is sculpted by intersecting worldspawn solid geometry
-		Map m;
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		m.WorldSolidOnPositiveX(0.0f);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point clearTop = { -32, 0, 72 };
-		const Point worldWallTop = { 32, 0, 72 };
-		Check(built && mesh.VisitPolygonAtPoint(clearTop, info, 0) &&
-			!mesh.VisitPolygonAtPoint(worldWallTop, info, 0),
-			"direct BSP: synthesized func_button top is sculpted around worldspawn walls");
-	}
-	{ // large func_button floor overlay: many world surfaces cross one large button deck
-		Map m;
-		const int columns = 8, rows = 8;
-		const float x0 = -2048.0f, y0 = -2048.0f, tile = 512.0f;
-		for (int row = 0; row < rows; row++)
-			for (int column = 0; column < columns; column++)
+	{ // func_button faces and synthesized bounds cannot create walkable ground
+		const int generatorModes[] = { 0, 2 };
+		for (size_t mode = 0; mode < sizeof(generatorModes) / sizeof(generatorModes[0]); mode++)
+		{
+			for (int omitTop = 0; omitTop < 2; omitTop++)
 			{
-				const float left = x0 + column * tile;
-				const float front = y0 + row * tile;
-				const int offset = (column * 3 + row * 5) % 6;
-				// Each face crosses the deck at a different X position.
-				m.RampX(left, front, left + tile, front + tile,
-					60.0f + offset, 84.0f - 2.0f * offset);
+				Map m;
+				m.brushEntityClass = "func_button";
+				m.brushEntityAngle = "-1";
+				if (omitTop)
+					m.BrushBoxWithoutTop(-128, -128, 0, 128, 128, 72);
+				else
+					m.BrushBox(-128, -128, 0, 128, 128, 72);
+
+				swnav::BuildSettings settings;
+				settings.generatorMode = generatorModes[mode];
+				NavMesh mesh;
+				char error[128] = "";
+				const std::vector<unsigned char> bsp = m.Bsp();
+				const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+					settings, error, sizeof(error));
+				char label[128];
+				snprintf(label, sizeof(label), "%s: %s func_button surface is ignored without worldspawn",
+					generatorModes[mode] == 2 ? "direct BSP" : "Recast BSP",
+					omitTop ? "synthesized" : "BSP");
+				Check(!built, label);
 			}
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBox(x0, y0, 56.0f, x0 + columns * tile, y0 + rows * tile, 72.0f);
-
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[192] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonDeck = { x0 + 32.0f, y0 + 32.0f, 72.0f };
-		const Point upperWorldRamp = { x0 + tile - 32.0f, y0 + 32.0f, 83.0f };
-		const bool deckKept = built && mesh.VisitPolygonAtPoint(buttonDeck, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
-		const bool upperRampKept = built && mesh.VisitPolygonAtPoint(upperWorldRamp, info, 0) &&
-			info.surfacePosition.z > 80.0f;
-		Check(built && deckKept && upperRampKept,
-			"direct BSP: large func_button floor overlays many crossing world surfaces");
-	}
-	{ // a diagonal world BSP cut stays polygonal instead of becoming a staircase grid
-		Map m;
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		const float diagonal = 0.70710678f;
-		m.WorldSolidOnPlane(diagonal, diagonal, 0.0f);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point clearTop = { -32, -32, 72 };
-		const Point solidTop = { 32, 32, 72 };
-		Check(built && mesh.PolyCount() <= 2 &&
-			mesh.VisitPolygonAtPoint(clearTop, info, 0) &&
-			!mesh.VisitPolygonAtPoint(solidTop, info, 0),
-			"direct BSP: diagonal func_button clipping remains exact and low-density");
-	}
-	{ // a near-coincident button/worldspawn seam links without requiring identical vertices
-		Map m;
-		m.Floor(64.1f, -64.0f, 256.0f, 64.0f, 72.0f);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point low = { 0, 0, 72 };
-		const Point high = { 180, 0, 72 };
-		bool partial = false;
-		int pathCount = 0;
-		pathCount = Path(m, low, high, p, partial, &settings);
-		Check(built && pathCount >= 2 && !partial &&
-			mesh.VisitPolygonAtPoint(low, info, 0) && info.connectedPolygons > 0,
-			"direct BSP: button top connects to a slightly offset worldspawn floor edge");
-	}
-
-	{ // button/ramp upper-envelope boolean also conforms vertices into affected neighbours
-		Map m;
-		// The long lower strip shares a partial edge with two shorter upper
-		// strips. The boolean's new cut vertex lands on that T-junction.
-		m.RampX(-256, -128, 256, 0, 48, 96);
-		m.RampX(-256, 0, 0, 128, 48, 72);
-		m.RampX(0, 0, 256, 128, 72, 96);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBox(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonSide = { -32, 0, 100 };
-		const Point rampSide = { 32, 0, 100 };
-		const Point buriedRamp = { -32, 0, 70 };
-		const bool buttonWins = built && mesh.VisitPolygonAtPoint(buttonSide, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
-		const bool rampWins = built && mesh.VisitPolygonAtPoint(rampSide, info, 0) &&
-			fabsf(info.surfacePosition.z - 75.0f) < 0.1f;
-		const bool buriedRampReplaced = built && mesh.VisitPolygonAtPoint(buriedRamp, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f;
-		Check(buttonWins && rampWins && buriedRampReplaced && mesh.PolyCount() <= 32,
-			"direct BSP: button/ramp overlay keeps the upper surface without fragmenting the deck");
-
-		const Point rampStart = { -160, 0, 57 };
-		const Point rampEnd = { 160, 0, 87 };
-		const int pathCount = Path(m, rampStart, rampEnd, p, partial, &settings);
-		Check(pathCount >= 2 && !partial,
-			"direct BSP: path crosses the boolean intersection without a detached seam");
-	}
-
-	{ // a lower floor below the button base remains a separate storey
-		Map m;
-		m.Floor(-512, -256, 512, 256, -32);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point lowerFloor = { 0, 0, -32 };
-		Check(built && mesh.VisitPolygonAtPoint(lowerFloor, info, 0) &&
-			fabsf(info.surfacePosition.z + 32.0f) < 0.1f,
-			"direct BSP: boolean preserves a floor below the button's brush base");
-	}
-
-
-	{ // an independent upper storey above a button does not participate in its surface union
-		Map m;
-		m.Floor(-128, -128, 128, 128, 96);
-		m.brushEntityClass = "func_button";
-		m.brushEntityAngle = "-1";
-		m.BrushBoxWithoutTop(-64, -64, 0, 64, 64, 72);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
-		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		swnav::PolygonDebugInfo info;
-		const Point buttonDeck = { 0, 0, 80 };
-		const Point upperFloor = { 0, 0, 100 };
-		Check(built && mesh.VisitPolygonAtPoint(buttonDeck, info, 0) &&
-			fabsf(info.surfacePosition.z - 72.0f) < 0.1f &&
-			mesh.VisitPolygonAtPoint(upperFloor, info, 0) &&
-			fabsf(info.surfacePosition.z - 96.0f) < 0.1f,
-			"direct BSP: an upper storey above the button remains independent");
+		}
 	}
 
 	{ // platforms and other func_* brush models can provide ground; triggers cannot
