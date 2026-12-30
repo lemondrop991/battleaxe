@@ -35,13 +35,43 @@ struct Map
 	float worldSolidNormalX = 1.0f;
 	float worldSolidNormalY = 0.0f;
 	float worldSolidPlaneDist = 0.0f;
-	std::vector<float> clipBrushes; // x0 y0 z0 x1 y1 z1 per brush.
+	// Grown hull planes of each clip brush: outward normal x, y, z and distance.
+	std::vector<std::vector<float> > clipBrushes;
 
-	// An invisible clip brush: present only in the collision hull.
+	// An invisible clip brush turned 'degrees' around its centre, present only
+	// in the hull 3 collision tree. Angled faces grow by 16 units in 'legacy'
+	// compiles (and Valve's qcsg), or by the whole box corner otherwise.
+	void ClipBrushTurned(float cx, float cy, float halfX, float halfY, float z0, float z1,
+		float degrees, bool legacy)
+	{
+		const float radians = degrees * 3.14159265f / 180.0f;
+		const float cosine = cosf(radians), sine = sinf(radians);
+		const float normals[4][2] = { { cosine, sine }, { -cosine, -sine },
+			{ -sine, cosine }, { sine, -cosine } };
+		std::vector<float> brush;
+		for (int face = 0; face < 4; face++)
+		{
+			const float x = normals[face][0], y = normals[face][1];
+			const float grow = 16.0f * (legacy ? x * x + y * y : fabsf(x) + fabsf(y));
+			const float distance = x * cx + y * cy + (face < 2 ? halfX : halfY) + grow;
+			const float plane[4] = { x, y, 0.0f, distance };
+			brush.insert(brush.end(), plane, plane + 4);
+		}
+		// Axial planes on the grown bounds; the compiler adds them as bevels.
+		const float reachX = fabsf(cosine) * halfX + fabsf(sine) * halfY + 16.0f;
+		const float reachY = fabsf(sine) * halfX + fabsf(cosine) * halfY + 16.0f;
+		const float axial[6][4] = {
+			{ 1, 0, 0, cx + reachX }, { -1, 0, 0, reachX - cx },
+			{ 0, 1, 0, cy + reachY }, { 0, -1, 0, reachY - cy },
+			{ 0, 0, 1, z1 + 18.0f }, { 0, 0, -1, 18.0f - z0 } };
+		brush.insert(brush.end(), &axial[0][0], &axial[0][0] + 24);
+		clipBrushes.push_back(brush);
+	}
+
 	void ClipBrush(float x0, float y0, float z0, float x1, float y1, float z1)
 	{
-		const float bounds[6] = { x0, y0, z0, x1, y1, z1 };
-		clipBrushes.insert(clipBrushes.end(), bounds, bounds + 6);
+		ClipBrushTurned((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, (x1 - x0) * 0.5f,
+			(y1 - y0) * 0.5f, z0, z1, 0.0f, true);
 	}
 
 	void Polygon(const float (*points)[3], int count, float nx, float ny, float nz)
@@ -224,33 +254,34 @@ struct Map
 		}
 
 		std::vector<char> nodes, leaves;
-		// Hull 3 as the compiler writes it: brushes grown by the crouching
-		// player box, and axial planes always facing positive.
+		// Hull 3 as the compiler writes it: one chain of planes per brush, and
+		// axial planes always facing positive.
 		std::vector<short> clipNodes;
-		const size_t brushCount = clipBrushes.size() / 6;
-		for (size_t brush = 0; brush < brushCount; brush++)
+		for (size_t brush = 0; brush < clipBrushes.size(); brush++)
 		{
-			const float grow[3] = { 16.0f, 16.0f, 18.0f };
-			const short outside = brush + 1 < brushCount ?
-				static_cast<short>((brush + 1) * 6) : -1;
-			for (int side = 0; side < 6; side++)
+			const std::vector<float> &sides = clipBrushes[brush];
+			const int count = static_cast<int>(sides.size() / 4);
+			const short outside = brush + 1 < clipBrushes.size() ?
+				static_cast<short>(clipNodes.size() / 4 + count) : -1;
+			for (int side = 0; side < count; side++)
 			{
-				const int axis = side % 3;
-				const bool minimum = side < 3;
-				float plane[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-				plane[axis] = 1.0f;
-				plane[3] = minimum ? clipBrushes[brush * 6 + axis] - grow[axis] :
-					clipBrushes[brush * 6 + 3 + axis] + grow[axis];
+				float plane[5] = { sides[side * 4], sides[side * 4 + 1],
+					sides[side * 4 + 2], sides[side * 4 + 3], 0.0f };
+				const bool flip = plane[0] + plane[1] + plane[2] < 0.0f &&
+					(fabsf(plane[0]) == 1.0f || fabsf(plane[1]) == 1.0f || fabsf(plane[2]) == 1.0f);
+				if (flip)
+					for (int i = 0; i < 4; i++)
+						plane[i] = -plane[i];
 				const int planeIndex = static_cast<int>(planes.size() / 5);
 				planes.insert(planes.end(), plane, plane + 5);
-				const short inside = side == 5 ? -2 :
-					static_cast<short>(brush * 6 + side + 1);
-				short node[4] = { 0, 0, minimum ? inside : outside, minimum ? outside : inside };
+				const short inside = side == count - 1 ? -2 :
+					static_cast<short>(clipNodes.size() / 4 + 1);
+				short node[4] = { 0, 0, flip ? inside : outside, flip ? outside : inside };
 				memcpy(node, &planeIndex, sizeof(planeIndex));
 				clipNodes.insert(clipNodes.end(), node, node + 4);
 			}
 		}
-		if (brushCount)
+		if (!clipBrushes.empty())
 			models[12] = 0; // world model hull-3 headnode.
 		if (worldSolidOnPositiveX)
 		{
@@ -353,6 +384,40 @@ int main()
 	PathPoint p[32];
 	bool partial = false;
 
+	{ // angled clip fences, as both kinds of compile write them
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		const float angles[] = { 15.0f, 30.0f, 45.0f, 60.0f, 135.0f };
+		for (int legacy = 0; legacy < 2; legacy++)
+			for (size_t i = 0; i < sizeof(angles) / sizeof(angles[0]); i++)
+			{
+				Map m;
+				m.Floor(-256, -256, 256, 256, 0);
+				m.ClipBrushTurned(0, 0, 2, 96, 0, 128, angles[i], legacy != 0);
+				NavMesh mesh;
+				char error[128] = "";
+				const std::vector<unsigned char> bsp = m.Bsp();
+				const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+					settings, error, sizeof(error));
+				const float radians = angles[i] * 3.14159265f / 180.0f;
+				const float nx = cosf(radians), ny = sinf(radians);
+				int open = 0, lost = 0;
+				for (float along = -94.0f; built && along <= 94.0f; along += 1.0f)
+				{
+					swnav::PolygonDebugInfo info;
+					const Point centre = { -ny * along, nx * along, 0 };
+					const Point front = { centre.x + nx * 12, centre.y + ny * 12, 0 };
+					const Point back = { centre.x - nx * 12, centre.y - ny * 12, 0 };
+					open += mesh.VisitPolygonAtPoint(centre, info, 0) ? 1 : 0;
+					lost += mesh.VisitPolygonAtPoint(front, info, 0) ? 0 : 1;
+					lost += mesh.VisitPolygonAtPoint(back, info, 0) ? 0 : 1;
+				}
+				char label[128];
+				snprintf(label, sizeof(label), "clip brush: %.0f degree fence, %s compile (open %d, lost %d)",
+					angles[i], legacy ? "legacy" : "simple", open, lost);
+				Check(built && open == 0 && lost == 0, label);
+			}
+	}
 	{ // clip brushes: holes follow the brush faces, not the grown hull
 		struct Probe
 		{

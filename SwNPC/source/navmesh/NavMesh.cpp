@@ -3447,7 +3447,7 @@ namespace
 	// inside solid, with the origin raised by 'lift' above its resting height.
 	bool FindFreeHullOrigins(const std::vector<float> &area, float heightX, float heightZ,
 		float heightOffset, float lift, const Geometry &geometry,
-		std::vector<std::vector<float> > &freeAreas)
+		std::vector<std::vector<float> > &freeAreas, std::vector<ObstaclePoint> &diagonals)
 	{
 		struct Work { int node; std::vector<float> polygon; };
 		std::vector<Work> pending(1);
@@ -3479,6 +3479,16 @@ namespace
 			if (node.plane < 0 || node.plane >= geometry.clipPlaneCount)
 				return false;
 			const Plane &plane = geometry.clipPlanes[node.plane];
+
+			// Note diagonal wall directions, in Recast (x, z).
+			const float wallLength = sqrtf(plane.normal[0] * plane.normal[0] +
+				plane.normal[1] * plane.normal[1]);
+			if (fabsf(plane.normal[0]) > 0.001f && fabsf(plane.normal[1]) > 0.001f)
+			{
+				const ObstaclePoint direction = {
+					plane.normal[0] / wallLength, -plane.normal[1] / wallLength };
+				diagonals.push_back(direction);
+			}
 
 			// Signed plane distance as a function of Recast (x, z), using
 			// GoldSrc (x, y, z) = Recast (x, -z, y).
@@ -3551,20 +3561,44 @@ namespace
 		for (int pass = 0; pass < 2 && !blocked.empty(); pass++)
 		{
 			std::vector<std::vector<float> > freeAreas;
+			std::vector<ObstaclePoint> diagonals;
 			if (!FindFreeHullOrigins(area, heightX, heightZ, heightOffset, lifts[pass],
-				geometry, freeAreas))
+				geometry, freeAreas, diagonals))
 				return; // Malformed hull: keep the floor.
+
+			// The player's footprint is a square, which reaches 22 units
+			// diagonally, but common compilers grow an angled face by only 16,
+			// so thin angled clips would vanish. Trim the footprint to reach no
+			// more than 16 towards any diagonal wall near this floor.
+			const float square[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+			std::vector<float> footprint;
+			for (int corner = 0; corner < 4; corner++)
+			{
+				const float point[3] = { square[corner][0] * PLAYER_HALF_WIDTH, 0.0f,
+					square[corner][1] * PLAYER_HALF_WIDTH };
+				footprint.insert(footprint.end(), point, point + 3);
+			}
+			for (size_t d = 0; d < diagonals.size(); d++)
+				for (int side = -1; side <= 1; side += 2)
+				{
+					// Keep side * dot(direction, point) >= -PLAYER_HALF_WIDTH.
+					std::vector<float> clipped;
+					ClipDirectPolygonHalfPlane(footprint, 0.0f, 0.0f, diagonals[d].y,
+						-diagonals[d].x, static_cast<float>(side), PLAYER_HALF_WIDTH,
+						true, clipped);
+					footprint.swap(clipped);
+				}
 
 			for (size_t i = 0; i < freeAreas.size() && !blocked.empty(); i++)
 			{
 				// Convex hull of the free area grown by the player's footprint.
 				std::vector<ObstaclePoint> points;
 				for (size_t v = 0; v < freeAreas[i].size(); v += 3)
-					for (int corner = 0; corner < 4; corner++)
+					for (size_t corner = 0; corner < footprint.size(); corner += 3)
 					{
 						const ObstaclePoint point = {
-							freeAreas[i][v] + ((corner & 1) ? PLAYER_HALF_WIDTH : -PLAYER_HALF_WIDTH),
-							freeAreas[i][v + 2] + ((corner & 2) ? PLAYER_HALF_WIDTH : -PLAYER_HALF_WIDTH) };
+							freeAreas[i][v] + footprint[corner],
+							freeAreas[i][v + 2] + footprint[corner + 2] };
 						points.push_back(point);
 					}
 				std::vector<ObstaclePoint> hull;
@@ -5594,7 +5628,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 60;
+		const unsigned int version = 61;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -5637,7 +5671,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 60 &&
+			magic == 0x4D4E5753 && version == 61 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
