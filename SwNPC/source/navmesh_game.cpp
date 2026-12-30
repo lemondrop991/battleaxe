@@ -59,6 +59,7 @@ NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch", "1", s_bspCrouchEnabled);
@@ -152,6 +153,8 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspVertexTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspVertexToleranceName), 0.005f, 1.0f);
 	settings.bspEdgeTolerance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspEdgeToleranceName), 0.03125f, 1.0f);
 	settings.bspObstaclePadding = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspObstaclePaddingName), 0.0f, 48.0f);
+	settings.bspFloatDistance = CVAR_GET_FLOAT(s_bspFloatDistanceName);
+	if (!(settings.bspFloatDistance >= 0.0f)) settings.bspFloatDistance = 0.0f;
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
 	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
 	settings.bspCrouchEnabled = CVAR_GET_FLOAT(s_bspCrouchEnabledName) >= 0.5f ? 1 : 0;
@@ -321,6 +324,7 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspVertexToleranceName) == null) CVAR_REGISTER(&s_bspVertexToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspEdgeToleranceName) == null) CVAR_REGISTER(&s_bspEdgeToleranceCvar);
 	if (CVAR_GET_POINTER(s_bspObstaclePaddingName) == null) CVAR_REGISTER(&s_bspObstaclePaddingCvar);
+	if (CVAR_GET_POINTER(s_bspFloatDistanceName) == null) CVAR_REGISTER(&s_bspFloatDistanceCvar);
 	if (CVAR_GET_POINTER(s_bspMergePassesName) == null) CVAR_REGISTER(&s_bspMergePassesCvar);
 	if (CVAR_GET_POINTER(s_bspMaxPolygonVerticesName) == null) CVAR_REGISTER(&s_bspMaxPolygonVerticesCvar);
 	if (CVAR_GET_POINTER(s_bspCrouchEnabledName) == null) CVAR_REGISTER(&s_bspCrouchEnabledCvar);

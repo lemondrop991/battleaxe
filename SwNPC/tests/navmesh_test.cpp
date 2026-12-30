@@ -1010,6 +1010,34 @@ int main()
 		const int n = Path(m, a, high, p, partial);
 		Check(n == 0 || partial, "64 unit ledge: no full path");
 	}
+
+	{ // Raised worldspawn faces carve lower floor only beneath their footprint.
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Floor(-64, -64, 64, 64, 4);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 5.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point belowRaisedFace = { 0, 0, 0 };
+		const Point outsideRaisedFace = { 96, 0, 0 };
+		Check(built && !mesh.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsideRaisedFace, projected, 2.0f, 0.5f),
+			"direct BSP: floating face carves the lower floor only under its footprint");
+		NavMesh uncarved;
+		settings.bspFloatDistance = 0.0f;
+		const bool uncarvedBuilt = uncarved.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(uncarvedBuilt && uncarved.ProjectPoint(belowRaisedFace, projected, 2.0f, 0.5f),
+			"direct BSP: zero float distance disables floating-face carving");
+	}
+
 	{ // Direct BSP crouch cells remain separate from optimized Detour polygons.
 		Map m;
 		m.Floor(-128, -128, 128, 128, 0);

@@ -74,6 +74,9 @@ namespace
 		std::vector<float> footprint; // Recast XZ pairs; orientation is checked during clipping.
 		float minZ, maxZ;
 		int ownerId;
+		float padding;
+		bool hasTopPlane;
+		float topHeightX, topHeightZ, topHeightOffset;
 	};
 
 	struct Geometry
@@ -679,6 +682,9 @@ namespace
 		obstacle.minZ = minZ;
 		obstacle.maxZ = maxZ;
 		obstacle.ownerId = ownerId;
+		obstacle.padding = -1.0f;
+		obstacle.hasTopPlane = false;
+		obstacle.topHeightX = obstacle.topHeightZ = obstacle.topHeightOffset = 0.0f;
 		for (size_t i = 0; i < hull.size(); i++)
 		{
 			obstacle.footprint.push_back(hull[i].x);
@@ -1385,7 +1391,8 @@ namespace
 			settings.contourMaxError, settings.contourMaxEdgeLength,
 			settings.detailSampleDistance, settings.detailSampleMaxError,
 			settings.gapFillMaxDistance, settings.bspVertexTolerance,
-			settings.bspEdgeTolerance, settings.bspObstaclePadding
+			settings.bspEdgeTolerance, settings.bspObstaclePadding,
+			settings.generatorMode == 2 ? settings.bspFloatDistance : 0.0f
 		};
 		const int integers[] = {
 			settings.generatorMode, settings.filterLedgeEdges, settings.maxGridCells,
@@ -3393,20 +3400,33 @@ namespace
 				maximumTriangleHeight - minimumTriangleHeight > 0.01f;
 				if (isButtonObstacle && slopedWorldspawn)
 					continue; // Let the planar overlay cut sloped worldspawn faces exactly.
-				const bool liesOnObstacleTop =
-					fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
-					fabsf(b[1] - obstacle.maxZ) <= 0.5f &&
-					fabsf(c[1] - obstacle.maxZ) <= 0.5f;
+				bool liesOnObstacleTop = false;
+				if (obstacle.hasTopPlane)
+				{
+					liesOnObstacleTop =
+						fabsf(a[1] - (obstacle.topHeightX * a[0] + obstacle.topHeightZ * a[2] + obstacle.topHeightOffset)) <= 0.5f &&
+						fabsf(b[1] - (obstacle.topHeightX * b[0] + obstacle.topHeightZ * b[2] + obstacle.topHeightOffset)) <= 0.5f &&
+						fabsf(c[1] - (obstacle.topHeightX * c[0] + obstacle.topHeightZ * c[2] + obstacle.topHeightOffset)) <= 0.5f;
+				}
+				else
+				{
+					liesOnObstacleTop =
+						fabsf(a[1] - obstacle.maxZ) <= 0.5f &&
+						fabsf(b[1] - obstacle.maxZ) <= 0.5f &&
+						fabsf(c[1] - obstacle.maxZ) <= 0.5f;
+				}
 				if (liesOnObstacleTop)
 					continue;
 				if (floorHeight < obstacle.minZ - 0.5f ||
 					floorHeight > obstacle.maxZ + 0.5f)
 					continue;
 
+				const float obstaclePadding = obstacle.padding >= 0.0f ?
+					obstacle.padding : settings.bspObstaclePadding;
 				std::vector<std::vector<float> > trimmed;
 				for (size_t fragment = 0; fragment < fragments.size(); fragment++)
 					SubtractDirectObstacle(fragments[fragment], obstacle,
-						settings.bspObstaclePadding, trimmed);
+						obstaclePadding, trimmed);
 				fragments.swap(trimmed);
 			}
 
@@ -4601,7 +4621,179 @@ namespace
 		return true;
 	}
 
-	bool PointInCrouchPolygon(const std::vector<swnav::Point> &polygon,
+
+	struct DirectFloatFloorTriangle
+	{
+		const float *a, *b, *c;
+		float minX, maxX, minZ, maxZ;
+		float heightX, heightZ, heightOffset;
+	};
+
+	bool DirectPointInTriangleXZ(float x, float z, const DirectFloatFloorTriangle &triangle)
+	{
+		const float ca = (triangle.b[0] - triangle.a[0]) * (z - triangle.a[2]) -
+			(triangle.b[2] - triangle.a[2]) * (x - triangle.a[0]);
+		const float cb = (triangle.c[0] - triangle.b[0]) * (z - triangle.b[2]) -
+			(triangle.c[2] - triangle.b[2]) * (x - triangle.b[0]);
+		const float cc = (triangle.a[0] - triangle.c[0]) * (z - triangle.c[2]) -
+			(triangle.a[2] - triangle.c[2]) * (x - triangle.c[0]);
+		const bool negative = ca < -0.01f || cb < -0.01f || cc < -0.01f;
+		const bool positive = ca > 0.01f || cb > 0.01f || cc > 0.01f;
+		return !(negative && positive);
+	}
+
+	// Project raised worldspawn floor faces down and carve only where a lower
+	// walkable BSP face actually overlaps within the configured vertical gap.
+	void AddFloatingWorldObstacles(Geometry &geometry, float maxSlope, float floatDistance)
+	{
+		if (floatDistance <= 0.0f || geometry.tris.empty())
+			return;
+		const float slopeCosine = cosf(maxSlope * 0.01745329251994329577f);
+		std::vector<DirectFloatFloorTriangle> floors;
+		floors.reserve(geometry.tris.size() / 6);
+		CrouchCeilingGrid grid;
+		std::vector<int> broad;
+		size_t references = 0;
+
+		for (size_t tri = 0; tri + 2 < geometry.tris.size(); tri += 3)
+		{
+			if (tri / 3 >= geometry.triOwners.size() || geometry.triOwners[tri / 3] != 0)
+				continue;
+			const int ia = geometry.tris[tri], ib = geometry.tris[tri + 1], ic = geometry.tris[tri + 2];
+			if (ia < 0 || ib < 0 || ic < 0 ||
+				static_cast<size_t>(ia * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(ib * 3 + 2) >= geometry.verts.size() ||
+				static_cast<size_t>(ic * 3 + 2) >= geometry.verts.size())
+				continue;
+			const float *a = &geometry.verts[ia * 3];
+			const float *b = &geometry.verts[ib * 3];
+			const float *c = &geometry.verts[ic * 3];
+			const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+			const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const float n[3] = {
+				ab[1] * ac[2] - ab[2] * ac[1],
+				ab[2] * ac[0] - ab[0] * ac[2],
+				ab[0] * ac[1] - ab[1] * ac[0]
+			};
+			const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+			if (length <= 0.001f || n[1] / length < slopeCosine || fabsf(n[1]) <= 0.001f)
+				continue;
+
+			DirectFloatFloorTriangle floor;
+			floor.a = a; floor.b = b; floor.c = c;
+			floor.minX = fminf(a[0], fminf(b[0], c[0]));
+			floor.maxX = fmaxf(a[0], fmaxf(b[0], c[0]));
+			floor.minZ = fminf(a[2], fminf(b[2], c[2]));
+			floor.maxZ = fmaxf(a[2], fmaxf(b[2], c[2]));
+			const float planeD = n[0] * a[0] + n[1] * a[1] + n[2] * a[2];
+			floor.heightX = -n[0] / n[1];
+			floor.heightZ = -n[2] / n[1];
+			floor.heightOffset = planeD / n[1];
+
+			const int index = static_cast<int>(floors.size());
+			floors.push_back(floor);
+			const int x0 = static_cast<int>(floorf(floor.minX / 512.0f));
+			const int x1 = static_cast<int>(floorf(floor.maxX / 512.0f));
+			const int z0 = static_cast<int>(floorf(floor.minZ / 512.0f));
+			const int z1 = static_cast<int>(floorf(floor.maxZ / 512.0f));
+			const long long cells = static_cast<long long>(x1 - x0 + 1) * (z1 - z0 + 1);
+			if (cells > 256 || references + static_cast<size_t>(cells) > MAX_CROUCH_GRID_REFERENCES)
+			{
+				broad.push_back(index);
+				continue;
+			}
+			for (int x = x0; x <= x1; x++)
+				for (int z = z0; z <= z1; z++)
+				{
+					grid[CrouchCellKey(x, z)].push_back(index);
+					references++;
+				}
+		}
+
+		std::vector<int> marks(floors.size(), -1), candidates;
+		candidates.reserve(broad.size() + 32);
+		int mark = 0;
+		for (size_t upperIndex = 0; upperIndex < floors.size(); upperIndex++)
+		{
+			const DirectFloatFloorTriangle &upper = floors[upperIndex];
+			const float sx[7] = {
+				(upper.a[0] + upper.b[0] + upper.c[0]) / 3.0f,
+				upper.a[0], upper.b[0], upper.c[0],
+				(upper.a[0] + upper.b[0]) * 0.5f,
+				(upper.b[0] + upper.c[0]) * 0.5f,
+				(upper.c[0] + upper.a[0]) * 0.5f
+			};
+			const float sz[7] = {
+				(upper.a[2] + upper.b[2] + upper.c[2]) / 3.0f,
+				upper.a[2], upper.b[2], upper.c[2],
+				(upper.a[2] + upper.b[2]) * 0.5f,
+				(upper.b[2] + upper.c[2]) * 0.5f,
+				(upper.c[2] + upper.a[2]) * 0.5f
+			};
+			bool supportedBelow = false;
+			for (int sample = 0; sample < 7 && !supportedBelow; sample++)
+			{
+				const float x = sx[sample], z = sz[sample];
+				const int currentMark = mark++;
+				candidates.clear();
+				for (size_t i = 0; i < broad.size(); i++)
+				{
+					marks[broad[i]] = currentMark;
+					candidates.push_back(broad[i]);
+				}
+				CrouchCeilingGrid::const_iterator bucket = grid.find(CrouchCellKey(
+					static_cast<int>(floorf(x / 512.0f)),
+					static_cast<int>(floorf(z / 512.0f))));
+				if (bucket != grid.end())
+					for (size_t i = 0; i < bucket->second.size(); i++)
+					{
+						const int index = bucket->second[i];
+						if (marks[index] != currentMark)
+						{
+							marks[index] = currentMark;
+							candidates.push_back(index);
+						}
+					}
+
+				const float upperHeight = upper.heightX * x + upper.heightZ * z + upper.heightOffset;
+				for (size_t i = 0; i < candidates.size(); i++)
+				{
+					const int index = candidates[i];
+					if (index == static_cast<int>(upperIndex))
+						continue;
+					const DirectFloatFloorTriangle &lower = floors[index];
+					if (x < lower.minX - 0.01f || x > lower.maxX + 0.01f ||
+						z < lower.minZ - 0.01f || z > lower.maxZ + 0.01f ||
+						!DirectPointInTriangleXZ(x, z, lower))
+						continue;
+					const float lowerHeight = lower.heightX * x + lower.heightZ * z + lower.heightOffset;
+					const float gap = upperHeight - lowerHeight;
+					if (gap > 0.25f && gap <= floatDistance + 0.5f)
+					{
+						supportedBelow = true;
+						break;
+					}
+				}
+			}
+			if (!supportedBelow)
+				continue;
+
+			DirectObstacle obstacle;
+			obstacle.minZ = fminf(upper.a[1], fminf(upper.b[1], upper.c[1])) - floatDistance;
+			obstacle.maxZ = fmaxf(upper.a[1], fmaxf(upper.b[1], upper.c[1]));
+			obstacle.ownerId = -1;
+			obstacle.padding = 0.0f;
+			obstacle.hasTopPlane = true;
+			obstacle.topHeightX = upper.heightX;
+			obstacle.topHeightZ = upper.heightZ;
+			obstacle.topHeightOffset = upper.heightOffset;
+			obstacle.footprint.push_back(upper.a[0]); obstacle.footprint.push_back(upper.a[2]);
+			obstacle.footprint.push_back(upper.b[0]); obstacle.footprint.push_back(upper.b[2]);
+			obstacle.footprint.push_back(upper.c[0]); obstacle.footprint.push_back(upper.c[2]);
+			geometry.directObstacles.push_back(obstacle);
+		}
+	}
+
 		const swnav::Point &point, float verticalTolerance)
 	{
 		if (polygon.size() < 3)
@@ -4866,6 +5058,8 @@ namespace swnav
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
+		if (settings.generatorMode == 2 && settings.bspFloatDistance > 0.0f)
+			AddFloatingWorldObstacles(geometry, settings.maxSlope, settings.bspFloatDistance);
 
 		if (geometry.tris.empty())
 			return Fail(error, errorSize, "no geometry");
