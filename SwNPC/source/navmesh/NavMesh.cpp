@@ -80,9 +80,11 @@ namespace
 		float topHeightX, topHeightZ, topHeightOffset;
 		bool hasBottomPlane;
 		float bottomHeightX, bottomHeightZ, bottomHeightOffset;
+		bool carvesWorldspawn;
 		DirectObstacle(void) : minZ(0.0f), maxZ(0.0f), ownerId(0), padding(-1.0f),
 			hasTopPlane(false), topHeightX(0.0f), topHeightZ(0.0f), topHeightOffset(0.0f),
-			hasBottomPlane(false), bottomHeightX(0.0f), bottomHeightZ(0.0f), bottomHeightOffset(0.0f) {}
+			hasBottomPlane(false), bottomHeightX(0.0f), bottomHeightZ(0.0f), bottomHeightOffset(0.0f),
+			carvesWorldspawn(false) {}
 	};
 
 	struct Geometry
@@ -595,7 +597,7 @@ namespace
 	// other floors passing through the solid volume. The owner's own faces
 	// remain walkable and are exempt from their own obstacle.
 	void AddBrushObstacle(const unsigned char *bsp, const Header &header, int modelIndex,
-		const float *offset, const float *angles, int ownerId, Geometry &out)
+		const float *offset, const float *angles, int ownerId, bool carveWorldspawn, Geometry &out)
 	{
 		int numModels, numFaces, numVerts, numEdges, numSurfEdges;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, numModels);
@@ -689,6 +691,7 @@ namespace
 		obstacle.maxZ = maxZ;
 		obstacle.ownerId = ownerId;
 		obstacle.padding = -1.0f;
+		obstacle.carvesWorldspawn = carveWorldspawn;
 		obstacle.hasTopPlane = false;
 		obstacle.topHeightX = obstacle.topHeightZ = obstacle.topHeightOffset = 0.0f;
 		for (size_t i = 0; i < hull.size(); i++)
@@ -772,7 +775,7 @@ namespace
 			const bool hasBrushModel = model.size() > 1 && model[0] == '*';
 			const bool isBreakable = className == "func_breakable";
 			const bool triggerOnlyBreakable =
-				isBreakable && (spawnFlags & SF_BREAK_TRIGGER_ONLY) != 0;
+				isBreakable && spawnFlags == SF_BREAK_TRIGGER_ONLY;
 			const int modelIndex = hasBrushModel ? atoi(model.c_str() + 1) : -1;
 			const int ownerId = nextOwnerId++;
 			const float *directBrushAngles =
@@ -787,7 +790,7 @@ namespace
 				if (isBreakable)
 				{
 					if (triggerOnlyBreakable)
-						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+						AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, true, out);
 					continue; // Damageable breakables are ignored entirely.
 				}
 
@@ -819,7 +822,8 @@ namespace
 				AddModel(bsp, header, modelIndex, origin, out, directBrushAngles, ownerId);
 				if (className == "func_button")
 					AddButtonBoundsFloor(bsp, header, modelIndex, origin, ownerId, out);
-				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles, ownerId, out);
+				AddBrushObstacle(bsp, header, modelIndex, origin, directBrushAngles,
+					ownerId, className == "func_wall", out);
 			}
 			else
 			{
@@ -3475,11 +3479,13 @@ namespace
 				obstacleIndex++)
 			{
 				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
-				if (obstacle.ownerId != -1 || triangleOwner != 0 || !obstacle.hasBottomPlane)
+				const bool floatingWorldspawnCutter = obstacle.ownerId == -1 && obstacle.hasBottomPlane;
+				if ((!obstacle.carvesWorldspawn && !floatingWorldspawnCutter) || triangleOwner != 0)
 					continue;
-				if (fabsf(a[1] - (obstacle.bottomHeightX * a[0] + obstacle.bottomHeightZ * a[2] + obstacle.bottomHeightOffset)) > 0.5f ||
-					fabsf(b[1] - (obstacle.bottomHeightX * b[0] + obstacle.bottomHeightZ * b[2] + obstacle.bottomHeightOffset)) > 0.5f ||
-					fabsf(c[1] - (obstacle.bottomHeightX * c[0] + obstacle.bottomHeightZ * c[2] + obstacle.bottomHeightOffset)) > 0.5f)
+				if (floatingWorldspawnCutter &&
+					(fabsf(a[1] - (obstacle.bottomHeightX * a[0] + obstacle.bottomHeightZ * a[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					 fabsf(b[1] - (obstacle.bottomHeightX * b[0] + obstacle.bottomHeightZ * b[2] + obstacle.bottomHeightOffset)) > 0.5f ||
+					 fabsf(c[1] - (obstacle.bottomHeightX * c[0] + obstacle.bottomHeightZ * c[2] + obstacle.bottomHeightOffset)) > 0.5f))
 					continue;
 				const bool isButtonObstacle =
 					geometry.buttonOwners.find(obstacle.ownerId) != geometry.buttonOwners.end();
