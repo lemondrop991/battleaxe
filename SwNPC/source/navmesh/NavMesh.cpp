@@ -1444,7 +1444,7 @@ namespace
 	// Direct BSP floor geometry path. Upward-facing BSP triangles are retained
 	// without refinement, then merged into convex Detour polygons. Partial shared
 	// edges are conformed by inserting matching boundary vertices, with balanced
-	// interior cuts only when a polygon exceeds Detour's six-vertex limit.
+	// interior cuts only when a polygon exceeds Detour's Detour polygon vertex limit.
 	struct DirectVertexKey
 	{
 		int x, y, z;
@@ -1558,7 +1558,7 @@ namespace
 
 	bool IsConvexDirectPolygon(const std::vector<int> &indices, const std::vector<float> &vertices)
 	{
-		return indices.size() <= 6 && IsConvexDirectBoundary(indices, vertices);
+		return indices.size() <= DT_VERTS_PER_POLYGON && IsConvexDirectBoundary(indices, vertices);
 	}
 
 	struct DirectEdgeRef
@@ -2259,8 +2259,8 @@ namespace
 			return;
 		if (maximumVertices < 3)
 			maximumVertices = 3;
-		if (maximumVertices > 6)
-			maximumVertices = 6;
+		if (maximumVertices > DT_VERTS_PER_POLYGON)
+			maximumVertices = DT_VERTS_PER_POLYGON;
 
 		for (int pass = 0; pass < mergePasses; pass++)
 		{
@@ -2493,7 +2493,7 @@ namespace
 			if (current.size() < 3)
 				return false;
 
-			if (current.size() <= 6)
+			if (current.size() <= DT_VERTS_PER_POLYGON)
 			{
 				if (!IsConvexDirectPolygon(current, vertices))
 					return false;
@@ -2582,7 +2582,7 @@ namespace
 	// Conform partially shared BSP boundaries before Detour adjacency is built.
 	// Endpoints from a shorter opposing edge are inserted into the longer edge;
 	// the polygon is cut across an interior diagonal only if the resulting
-	// boundary would exceed Detour's six-vertex polygon limit.
+	// boundary would exceed Detour's Detour polygon vertex limit.
 	bool ConformDirectPolygonEdges(std::vector<DirectPolygon> &polygons,
 		std::vector<float> &vertices, float edgeTolerance)
 	{
@@ -2778,7 +2778,7 @@ namespace
 				}
 			}
 
-			if (boundary.size() <= 6)
+			if (boundary.size() <= DT_VERTS_PER_POLYGON)
 			{
 				DirectPolygon piece = source;
 				piece.verts = boundary;
@@ -3802,7 +3802,7 @@ namespace
 		if (keptPolygons.size() >= 0xffff || keptVertices.size() / 3 >= 0xffff)
 			return Fail(error, errorSize, "direct generator: simplified map exceeds Detour's single-tile 65535 polygon/vertex limit");
 
-		const int nvp = 6;
+		const int nvp = DT_VERTS_PER_POLYGON;
 		const int polyCount = static_cast<int>(keptPolygons.size());
 		const int vertexCount = static_cast<int>(keptVertices.size() / 3);
 		std::vector<unsigned short> polys(polyCount * nvp * 2, 0xffff);
@@ -4935,7 +4935,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 58;
+		const unsigned int version = 59;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 		fopen_s(&file, path, "wb");
@@ -4978,7 +4978,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 58 &&
+			magic == 0x4D4E5753 && version == 59 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 

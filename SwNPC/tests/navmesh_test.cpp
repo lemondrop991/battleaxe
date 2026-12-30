@@ -29,7 +29,7 @@ struct Map
 	float worldSolidNormalY = 0.0f;
 	float worldSolidPlaneDist = 0.0f;
 
-	void Face(const float quad[4][3], float nx, float ny, float nz)
+	void Polygon(const float (*points)[3], int count, float nx, float ny, float nz)
 	{
 		const short plane = static_cast<short>(planes.size() / 5), side = 0;
 		const float p[5] = { nx, ny, nz, 0.0f, 0.0f };
@@ -37,25 +37,30 @@ struct Map
 
 		const int first = static_cast<int>(surfEdges.size());
 		const unsigned short base = static_cast<unsigned short>(verts.size() / 3);
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < count; i++)
 		{
-			verts.insert(verts.end(), quad[i], quad[i] + 3);
+			verts.insert(verts.end(), points[i], points[i] + 3);
 			surfEdges.push_back(static_cast<int>(edges.size() / 2));
 			edges.push_back(static_cast<unsigned short>(base + i));
-			edges.push_back(static_cast<unsigned short>(base + (i + 1) % 4));
+			edges.push_back(static_cast<unsigned short>(base + (i + 1) % count));
 		}
 
 		char face[20] = { 0 };
-		const short count = 4, tex = -1;
+		const short edgeCount = static_cast<short>(count), tex = -1;
 		memcpy(face, &plane, 2);
 		memcpy(face + 2, &side, 2);
 		memcpy(face + 4, &first, 4);
-		memcpy(face + 8, &count, 2);
+		memcpy(face + 8, &edgeCount, 2);
 		memcpy(face + 10, &tex, 2);
 		faces.insert(faces.end(), face, face + 20);
 		numFaces++;
 		if (!entityFace)
 			worldFaceCount++;
+	}
+
+	void Face(const float quad[4][3], float nx, float ny, float nz)
+	{
+		Polygon(quad, 4, nx, ny, nz);
 	}
 
 	void Floor(float x0, float y0, float x1, float y1, float z)
@@ -382,6 +387,40 @@ int main()
 			settings, error, sizeof(error));
 		Check(built && mesh.PolyCount() == 1,
 			"direct BSP: coplanar source triangles merge into one convex polygon");
+	}
+
+	{ // coplanar convex faces merge beyond the former six-vertex limit without changing their outline
+		Map m;
+		const float right[5][3] = {
+			{ -256, -64, 0 }, { -128, -192, 0 }, { 128, -192, 0 },
+			{ 256, -64, 0 }, { 256, 64, 0 }
+		};
+		const float left[5][3] = {
+			{ -256, -64, 0 }, { 256, 64, 0 }, { 128, 192, 0 },
+			{ -128, 192, 0 }, { -256, 64, 0 }
+		};
+		m.Polygon(right, 5, 0, 0, 1);
+		m.Polygon(left, 5, 0, 0, 1);
+
+		swnav::BuildSettings fine, merged;
+		fine.generatorMode = merged.generatorMode = 2;
+		fine.bspCrouchEnabled = merged.bspCrouchEnabled = 0;
+		fine.bspMaxPolygonVertices = 6;
+		merged.bspMaxPolygonVertices = 8;
+		NavMesh fineMesh, mergedMesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool fineBuilt = fineMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			fine, error, sizeof(error));
+		const bool mergedBuilt = mergedMesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			merged, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		const Point centre = { 0, 0, 0 };
+		const bool outlinePreserved = mergedBuilt &&
+			mergedMesh.VisitPolygonAtPoint(centre, info, 0) && info.vertexCount == 8;
+		Check(fineBuilt && mergedBuilt && fineMesh.PolyCount() == 2 &&
+			mergedMesh.PolyCount() == 1 && outlinePreserved,
+			"direct BSP: adjacent coplanar pentagons merge into one exact eight-vertex polygon");
 	}
 
 	{ // dense direct BSP face is simplified into a small set of convex polygons

@@ -61,7 +61,7 @@ NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
-NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "6", s_bspMaxPolygonVertices);
+NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "8", s_bspMaxPolygonVertices);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch", "1", s_bspCrouchEnabled);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch_cell_size", "16", s_bspCrouchCellSize);
 NAVMESH_CVAR("npc_navmesh_bsp_crouch_hull_radius", "20", s_bspCrouchHullRadius);
@@ -156,7 +156,7 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	settings.bspFloatDistance = CVAR_GET_FLOAT(s_bspFloatDistanceName);
 	if (!(settings.bspFloatDistance >= 0.0f)) settings.bspFloatDistance = 0.0f;
 	settings.bspMergePasses = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMergePassesName), 1, 32);
-	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 6);
+	settings.bspMaxPolygonVertices = ClampNavMeshInt(CVAR_GET_FLOAT(s_bspMaxPolygonVerticesName), 3, 8);
 	settings.bspCrouchEnabled = CVAR_GET_FLOAT(s_bspCrouchEnabledName) >= 0.5f ? 1 : 0;
 	settings.bspCrouchCellSize = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchCellSizeName), 4.0f, 64.0f);
 	settings.bspCrouchHullRadius = ClampNavMeshFloat(CVAR_GET_FLOAT(s_bspCrouchHullRadiusName), 0.0f, 48.0f);
@@ -194,7 +194,7 @@ static void PrintNavMeshSettings(void)
 		ALERT(at_console, "[NavMesh] bsp_max_slope %.1f degrees\n", s.maxSlope);
 		ALERT(at_console, "[NavMesh] bsp_vertex_tolerance %.4f, bsp_edge_tolerance %.4f, bsp_obstacle_padding %.1f\n",
 			s.bspVertexTolerance, s.bspEdgeTolerance, s.bspObstaclePadding);
-		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 6=largest)\n",
+		ALERT(at_console, "[NavMesh] bsp_merge_passes %d, bsp_max_polygon_vertices %d (3=finest, 8=largest)\n",
 			s.bspMergePasses, s.bspMaxPolygonVertices);
 		ALERT(at_console, "[NavMesh] bsp_crouch %d, cell_size %.1f (larger=faster/coarser), hull_radius %.1f, clearance %.1f..%.1f\n",
 			s.bspCrouchEnabled, s.bspCrouchCellSize, s.bspCrouchHullRadius,
@@ -288,7 +288,7 @@ static void ApplyBspPrecisePreset(void)
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
 	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
-	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
+	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 8.0f);
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
 }
 
@@ -297,7 +297,7 @@ static void ApplyBspFastPreset(void)
 	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.125f);
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.25f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 4.0f);
-	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 6.0f);
+	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 8.0f);
 	SetNavMeshPresetValue(s_bspCrouchCellSizeName, 32.0f);
 	SetNavMeshPresetValue(s_bspCrouchMaxSamplesName, 100000.0f);
 	SetNavMeshPresetValue(s_bspCrouchMaxChecksName, 1000000.0f);
