@@ -1135,9 +1135,18 @@ namespace
 			if (NPCOverlapsSolidEntity(self, landingOrigin))
 				continue;
 
+			// The upper-height sweep rejects a wall or overhang between the
+			// takeoff edge and landing footprint before accepting the transition.
+			const Vector takeoffOrigin(edge.x - outward.x * 20.0f,
+				edge.y - outward.y * 20.0f, edge.z - self->v.mins.z + 1.0f);
+			const Vector landingSweepEnd(projected.x, projected.y, takeoffOrigin.z);
+			TraceResult clearance;
+			TraceNPCStepHull(self, takeoffOrigin, landingSweepEnd, ignore_monsters, clearance);
+			if (clearance.fStartSolid || clearance.fAllSolid || clearance.flFraction < 1.0f)
+				continue;
+
 			// Validate the NPC's current hull at the landing position without
 			// imposing a standing-height requirement on crouch-capable NPCs.
-			TraceResult clearance;
 			TraceNPCStepHull(self, landingOrigin + Vector(0.0f, 0.0f, 2.0f),
 				landingOrigin + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, clearance);
 			if (clearance.fStartSolid || clearance.fAllSolid)

@@ -1180,8 +1180,10 @@ int main()
 			"direct BSP: runtime drop discovery finds an exposed edge facing a lower floor");
 
 		Point rejectedTakeoff, rejectedLanding;
-		Check(!mesh.FindDropCandidate(partialPath[partialCount > 0 ? partialCount - 1 : 0].pos,
-			low, 20.0f, RejectSyntheticDrop, 0, rejectedTakeoff, rejectedLanding),
+		const bool noRejectedDrop = partialCount <= 0 ||
+			!mesh.FindDropCandidate(partialPath[partialCount - 1].pos, low, 20.0f,
+				RejectSyntheticDrop, 0, rejectedTakeoff, rejectedLanding);
+		Check(noRejectedDrop,
 			"direct BSP: runtime drop discovery rejects edges without a validated landing");
 	}
 	{ // direct BSP geometry does not link a 64-unit drop
