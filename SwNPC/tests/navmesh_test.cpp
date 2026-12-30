@@ -1116,6 +1116,38 @@ int main()
 
 	
 
+	{ // A tiny nearby floor patch cannot activate the rest of a large underside face.
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Floor(-128, -128, -64, -64, 63);
+		m.Ceiling(-128, -128, 128, 128, 64);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 0;
+		settings.bspFloatDistance = 1.0f;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Point projected;
+		const Point insidePatch = { -96, -96, 0 };
+		const Point outsidePatch = { 96, -64, 0 };
+		Check(built &&
+			!mesh.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
+			mesh.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
+			"direct BSP: cutter is restricted to exact nearby floor overlap");
+
+		NavMesh noFloat;
+		settings.bspFloatDistance = 0.0f;
+		const bool noFloatBuilt = noFloat.Build(bsp.data(),
+			static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		Check(noFloatBuilt &&
+			noFloat.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
+			noFloat.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
+			"direct BSP: zero float disables local underside cutters");
+	}
+
 	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.
 		Map m;
 		m.Floor(-128, -128, 128, 128, 0);
