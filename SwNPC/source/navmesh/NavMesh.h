@@ -33,6 +33,8 @@ namespace swnav
 
 	// Legacy Recast generation controls. Kept in the API but not registered
 	// in the game console while NavMesh 2 is the active generator.
+	typedef void (*CarveDebugVisitor)(const Point &centre);
+
 	struct BuildSettings
 	{
 		int generatorMode; // 1=Recast heightfield, 2=direct BSP floor geometry.
@@ -67,6 +69,7 @@ namespace swnav
 		float bspCrouchMaxClearance;
 		int bspCrouchMaxSamples;
 		int bspCrouchMaxCandidateChecks;
+		CarveDebugVisitor carveDebugVisitor; // Optional callback for actual removed floor regions.
 
 		BuildSettings(void) :
 			generatorMode(1), standClearance(0.0f), crouchClearance(0.0f), cellSize(0.0f), cellHeight(4.0f), maxSlope(46.0f), filterLedgeEdges(0), edgeSupportOverhang(16.0f),
@@ -78,7 +81,7 @@ namespace swnav
 			bspMergePasses(12), bspMaxPolygonVertices(8),
 			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
 			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
-			bspCrouchMaxSamples(1000000), bspCrouchMaxCandidateChecks(10000000) {}
+			bspCrouchMaxSamples(1000000), bspCrouchMaxCandidateChecks(10000000), carveDebugVisitor(0) {}
 	};
 
 	struct BuildStats

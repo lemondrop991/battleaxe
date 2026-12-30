@@ -3349,7 +3349,8 @@ namespace
 	// fragment is discarded, leaving a true hole that paths must go around.
 	void SubtractDirectObstacle(const std::vector<float> &source,
 		const DirectObstacle &obstacle, float padding,
-		std::vector<std::vector<float> > &outsideFragments)
+		std::vector<std::vector<float> > &outsideFragments,
+		swnav::CarveDebugVisitor carveDebugVisitor)
 	{
 		std::vector<float> inside = source;
 		double signedArea = 0.0;
@@ -3383,6 +3384,35 @@ namespace
 			if (!outPart.empty())
 				outsideFragments.push_back(outPart);
 			inside.swap(inPart);
+		}
+
+		if (carveDebugVisitor && inside.size() >= 9)
+		{
+			double carvedArea = 0.0;
+			const size_t carvedCount = inside.size() / 3;
+			for (size_t vertex = 0; vertex < carvedCount; vertex++)
+			{
+				const size_t next = (vertex + 1) % carvedCount;
+				carvedArea += static_cast<double>(inside[vertex * 3]) *
+					inside[next * 3 + 2] -
+					static_cast<double>(inside[next * 3]) * inside[vertex * 3 + 2];
+			}
+			if (fabs(carvedArea) > 0.001)
+			{
+				swnav::Point centre = { 0.0f, 0.0f, 0.0f };
+				for (size_t vertex = 0; vertex < carvedCount; vertex++)
+				{
+					const swnav::Point point = ToGold(&inside[vertex * 3]);
+					centre.x += point.x;
+					centre.y += point.y;
+					centre.z += point.z;
+				}
+				const float inverseCount = 1.0f / static_cast<float>(carvedCount);
+				centre.x *= inverseCount;
+				centre.y *= inverseCount;
+				centre.z *= inverseCount;
+				carveDebugVisitor(centre);
+			}
 		}
 	}
 
@@ -3489,7 +3519,7 @@ namespace
 							trimmed.push_back(aboveCutter);
 						if (!belowCutter.empty())
 							SubtractDirectObstacle(belowCutter, obstacle,
-								obstaclePadding, trimmed);
+								obstaclePadding, trimmed, settings.carveDebugVisitor);
 					}
 				}
 				else
@@ -3499,7 +3529,7 @@ namespace
 						continue;
 					for (size_t fragment = 0; fragment < fragments.size(); fragment++)
 						SubtractDirectObstacle(fragments[fragment], obstacle,
-							obstaclePadding, trimmed);
+							obstaclePadding, trimmed, settings.carveDebugVisitor);
 				}
 				fragments.swap(trimmed);
 			}

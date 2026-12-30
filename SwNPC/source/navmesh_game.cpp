@@ -1,6 +1,10 @@
 // Engine side of the navmesh: cvar, map loading, clip brush check, debug view.
 #include "core.h"
 
+#include <algorithm>
+#include <utility>
+#include <vector>
+
 swnav::NavMesh g_navMesh;
 
 static char s_cvarName[] = "npc_navmesh";
@@ -94,6 +98,12 @@ static const float NAVMESH_DEBUG_UPDATE_INTERVAL = 0.1f; // 10 Hz; keeps beam tr
 static const int NAVMESH_DEBUG_BEAM_LIFE = 2; // 0.2 seconds; one update interval of overlap.
 static int s_debugBeamsRemaining = 0;
 static int s_debugBeamsDrawn = 0;
+static std::vector<swnav::Point> s_navMeshCarveDebugPoints;
+
+static void CollectNavMeshCarveDebugPoint(const swnav::Point &point)
+{
+	s_navMeshCarveDebugPoints.push_back(point);
+}
 
 static bool ConsumeNavMeshDebugBeam(void)
 {
@@ -403,7 +413,10 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	CreateDirectoryA(sypbPath, null);
 	CreateDirectoryA(navDirectory, null);
 
-	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
+	s_navMeshCarveDebugPoints.clear();
+	swnav::BuildSettings settings = ReadNavMeshBuildSettings();
+	if (forceBuild && settings.generatorMode == 2 && CVAR_GET_FLOAT(s_debugName) >= 0.5f)
+		settings.carveDebugVisitor = CollectNavMeshCarveDebugPoint;
 
 	if (!forceBuild)
 	{
@@ -439,6 +452,7 @@ static void BuildForCurrentMap(bool forceBuild = false)
 
 	if (!built)
 	{
+		s_navMeshCarveDebugPoints.clear();
 		LogToFile("[NavMesh] Build failed for %s: %s", bspPath, error);
 		ALERT(at_console, "[NavMesh] Build failed: %s\n", error);
 		return;
@@ -560,6 +574,37 @@ static void DrawAimCross(const Vector &point)
 	if (ConsumeNavMeshDebugBeam())
 		DrawLine(g_hostEntity, centre - Vector(0.0f, 0.0f, size),
 			centre + Vector(0.0f, 0.0f, size), color, 9, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+}
+
+static void DrawNearbyNavMeshCarveDebugPoints(const swnav::Point &centre, float radius)
+{
+	if (radius <= 0.0f || s_navMeshCarveDebugPoints.empty() || s_debugBeamsRemaining <= 0)
+		return;
+
+	std::vector<std::pair<float, size_t> > nearby;
+	const float radiusSquared = radius * radius;
+	for (size_t i = 0; i < s_navMeshCarveDebugPoints.size(); i++)
+	{
+		const swnav::Point &point = s_navMeshCarveDebugPoints[i];
+		const float dx = point.x - centre.x;
+		const float dy = point.y - centre.y;
+		const float dz = point.z - centre.z;
+		const float distanceSquared = dx * dx + dy * dy + dz * dz;
+		if (distanceSquared <= radiusSquared)
+			nearby.push_back(std::make_pair(distanceSquared, i));
+	}
+	std::sort(nearby.begin(), nearby.end());
+
+	const Color carveColor(255, 0, 255, 255);
+	for (size_t i = 0; i < nearby.size() && s_debugBeamsRemaining > 0; i++)
+	{
+		const swnav::Point &point = s_navMeshCarveDebugPoints[nearby[i].second];
+		if (!ConsumeNavMeshDebugBeam())
+			break;
+		const Vector start(point.x, point.y, point.z + 3.0f);
+		DrawLine(g_hostEntity, start, start + Vector(0.0f, 0.0f, 36.0f),
+			carveColor, 14, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+	}
 }
 
 
@@ -692,6 +737,7 @@ void NavMeshFrame(void)
 		if (s_activeNavMeshMode != 0)
 		{
 			g_navMesh.Clear();
+			s_navMeshCarveDebugPoints.clear();
 			s_buildTried = false;
 			s_activeNavMeshMode = 0;
 		}
@@ -702,6 +748,7 @@ void NavMeshFrame(void)
 	if (mode != s_activeNavMeshMode)
 	{
 		g_navMesh.Clear();
+		s_navMeshCarveDebugPoints.clear();
 		s_buildTried = false;
 		s_activeNavMeshMode = mode;
 	}
@@ -731,6 +778,7 @@ void NavMeshFrame(void)
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
 		DrawAimCross(aimPoint);
+		DrawNearbyNavMeshCarveDebugPoints(hitPoint, debugRadius);
 
 		swnav::PolygonDebugInfo polygonInfo;
 		const bool showWalkable = debugMode == 1 || debugMode == 3;

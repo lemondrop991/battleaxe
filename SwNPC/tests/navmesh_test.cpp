@@ -12,6 +12,13 @@ using swnav::NavMesh;
 using swnav::PathPoint;
 using swnav::Point;
 
+static int g_carveDebugCount = 0;
+static void CountCarveDebugPoint(const Point &point)
+{
+	(void)point;
+	g_carveDebugCount++;
+}
+
 struct Map
 {
 	std::vector<float> planes, verts;
@@ -1126,6 +1133,8 @@ int main()
 		settings.generatorMode = 2;
 		settings.bspCrouchEnabled = 0;
 		settings.bspFloatDistance = 1.0f;
+		g_carveDebugCount = 0;
+		settings.carveDebugVisitor = CountCarveDebugPoint;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = m.Bsp();
 		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
@@ -1133,19 +1142,20 @@ int main()
 		Point projected;
 		const Point insidePatch = { -96, -96, 0 };
 		const Point outsidePatch = { 96, -64, 0 };
-		Check(built &&
+		Check(built && g_carveDebugCount > 0 &&
 			!mesh.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
 			mesh.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
-			"direct BSP: cutter is restricted to exact nearby floor overlap");
+			"direct BSP: exact nearby floor overlap is carved and reported to debug");
 
+		g_carveDebugCount = 0;
 		NavMesh noFloat;
 		settings.bspFloatDistance = 0.0f;
 		const bool noFloatBuilt = noFloat.Build(bsp.data(),
 			static_cast<int>(bsp.size()), settings, error, sizeof(error));
-		Check(noFloatBuilt &&
+		Check(noFloatBuilt && g_carveDebugCount == 0 &&
 			noFloat.ProjectPoint(insidePatch, projected, 2.0f, 0.5f) &&
 			noFloat.ProjectPoint(outsidePatch, projected, 2.0f, 0.5f),
-			"direct BSP: zero float disables local underside cutters");
+			"direct BSP: zero float disables local underside cutters and debug markers");
 	}
 
 	{ // Downward-facing worldspawn undersides carve nearby floors despite the ground offset.
