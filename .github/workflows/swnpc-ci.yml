@@ -18,6 +18,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
       - name: Build SwNPC DLL
-        run: msbuild .\\SwNPC\\SwNPC.vcxproj /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143
+        run: msbuild SwNPC\\SwNPC.vcxproj /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143
         shell: cmd

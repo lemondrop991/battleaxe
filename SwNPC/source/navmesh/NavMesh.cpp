@@ -774,10 +774,10 @@ namespace
 				else if (key == "model")
 					model = value;
 				else if (key == "origin")
-					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+					sscanf(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
 				else if (key == "angles")
 				{
-					hasAnglesKey = sscanf_s(value.c_str(), "%f %f %f",
+					hasAnglesKey = sscanf(value.c_str(), "%f %f %f",
 						&angles[0], &angles[1], &angles[2]) == 3;
 				}
 				else if (key == "angle")
@@ -1472,7 +1472,7 @@ namespace
 	{
 		if (error != 0 && errorSize > 0)
 		{
-			strncpy_s(error, errorSize, text, _TRUNCATE);
+			snprintf(error, static_cast<size_t>(errorSize), "%s", text);
 		}
 
 		return false;
@@ -5645,7 +5645,7 @@ namespace swnav
 		const unsigned int version = 61;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
-		fopen_s(&file, path, "wb");
+		file = fopen(path, "wb");
 		if (!file)
 			return false;
 
@@ -5674,7 +5674,7 @@ namespace swnav
 			return false;
 
 		FILE *file = 0;
-		fopen_s(&file, path, "rb");
+		file = fopen(path, "rb");
 		if (!file)
 			return false;
 
