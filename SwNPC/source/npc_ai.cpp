@@ -6,10 +6,29 @@ NPC::NPC(const char *className, const char *modelName, float maxHealth, float ma
 {
 	NewNPCSetting();
 
-	m_iEntity = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
-
-	if (FNullEnt(m_iEntity))
+	if (className == null || className[0] == '\0' ||
+		modelName == null || modelName[0] == '\0')
+	{
+		LogToFile("[Error] Cannot create SwNPC: classname or model is empty");
 		return;
+	}
+
+	// The model must be precached before SET_MODEL resolves its model index.
+	// Runtime spawns therefore require the calling AMXX plugin to precache custom
+	// NPC models from plugin_precache().
+	const int modelIndex = PRECACHE_MODEL(modelName);
+	if (modelIndex <= 0)
+	{
+		LogToFile("[Error] Cannot create SwNPC: failed to precache model '%s'", modelName);
+		return;
+	}
+
+	m_iEntity = CREATE_NAMED_ENTITY(MAKE_STRING("info_target"));
+	if (FNullEnt(m_iEntity))
+	{
+		LogToFile("[Error] Cannot create SwNPC entity: no free edict (model '%s')", modelName);
+		return;
+	}
 
 	pev = VARS(m_iEntity);
 	pev->classname = ALLOC_STRING(className);
@@ -27,7 +46,7 @@ NPC::NPC(const char *className, const char *modelName, float maxHealth, float ma
 	m_jumpMaxSpeed = maxSpeed;
 
 	SET_MODEL(m_iEntity, (char *)STRING(pev->model));
-	pev->modelindex = PRECACHE_MODEL((char*)STRING(pev->model));
+	pev->modelindex = modelIndex;
 	pev->framerate = 1.0;
 	pev->frame = 0;
 

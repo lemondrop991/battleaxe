@@ -1,4 +1,5 @@
 
+#include <new>
 #include "core.h"
 
 NPCControl::NPCControl(void)
@@ -110,21 +111,33 @@ int NPCControl::AddNPC(const char *className, const char *modelName, float maxHe
 	if (newNPCId == -1)
 		return -1;
 
-	m_npcs[newNPCId] = new NPC(className, modelName, maxHealth, maxSpeed, team);
-
-	if (FNullEnt(m_npcs[newNPCId]->pev) || m_npcs[newNPCId] == null)
+	NPC *npc = new (std::nothrow) NPC(className, modelName, maxHealth, maxSpeed, team);
+	if (npc == null)
 	{
-		LogToFile("Cannot Add Entity - Unknow");
-		RemoveNPC(m_npcs[newNPCId]);
+		LogToFile("Cannot Add Entity - NPC allocation failed");
 		return -1;
 	}
 
-	MakeHookFunction(m_npcs[newNPCId]);
+	m_npcs[newNPCId] = npc;
+	if (FNullEnt(npc->m_iEntity) || FNullEnt(npc->pev))
+	{
+		LogToFile("Cannot Add Entity - NPC entity creation failed (model '%s')", modelName);
+		// This object has not been hooked or fully registered. Do not route it
+		// through RemoveNPC(), which assumes it owns a valid engine edict.
+		if (!FNullEnt(npc->m_iEntity))
+			REMOVE_ENTITY(npc->m_iEntity);
+		delete npc;
+		m_npcs[newNPCId] = null;
+		UpdateNPCNum();
+		return -1;
+	}
+
+	MakeHookFunction(npc);
 
 	UpdateNPCNum();
-	m_npcs[newNPCId]->Spawn(origin);
+	npc->Spawn(origin);
 
-	return ENTINDEX(m_npcs[newNPCId]->m_iEntity);
+	return ENTINDEX(npc->m_iEntity);
 }
 
 int NPCControl::RegisterClass(const char *name, const char *className, const char *model, float maxHealth, float maxSpeed, int team)
