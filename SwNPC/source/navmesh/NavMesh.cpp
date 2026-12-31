@@ -59,7 +59,7 @@ namespace
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
 	const int MAX_JUMP_LINKS = 16384;
-	const int MAX_JUMP_ROUTE_CANDIDATES = 32;
+	const int MAX_JUMP_ROUTE_CANDIDATES = 16;
 	const float JUMP_MIN_EDGE_LENGTH = 24.0f;
 	const float JUMP_MIN_DISTANCE = 32.0f;
 	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
@@ -7126,9 +7126,14 @@ namespace swnav
 			Candidate candidate = { i, lowerBound };
 			candidates.push_back(candidate);
 		}
-		std::sort(candidates.begin(), candidates.end());
 		if (candidates.size() > MAX_JUMP_ROUTE_CANDIDATES)
+		{
+			std::partial_sort(candidates.begin(),
+				candidates.begin() + MAX_JUMP_ROUTE_CANDIDATES, candidates.end());
 			candidates.resize(MAX_JUMP_ROUTE_CANDIDATES);
+		}
+		else
+			std::sort(candidates.begin(), candidates.end());
 
 		const float initialDistance = PointDistance(start, goal);
 		float bestScore = baselineRouteLength >= 0.0f ?
