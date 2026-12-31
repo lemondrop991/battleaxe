@@ -371,7 +371,7 @@ extern swnav::NavMesh g_navMesh;
 int NavMeshMode(void);
 float NavMeshCornerClearance(void);
 float NavMeshJumpVelocity(void);
-float NavMeshJumpSpeedScale(void);
+float NavMeshJumpMaxSpeedScale(void);
 void NavMeshReset(void);
 void NavMeshFrame(void);
 

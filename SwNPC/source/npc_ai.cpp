@@ -1841,7 +1841,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				bool jumpPartial = false;
 				const int jumpCount = gravity > 1.0f ?
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
-						NavMeshCornerClearance(), m_jumpMaxSpeed * NavMeshJumpSpeedScale(),
+						NavMeshCornerClearance(), m_jumpMaxSpeed * NavMeshJumpMaxSpeedScale(),
 						NavMeshJumpVelocity(),
 						gravity, baselineLength, &jumpPartial, &jump) : 0;
 				if (jump.used && jumpCount >= 2)

@@ -101,7 +101,7 @@ NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_vertical", "6", s_jumpTakeoffP
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_horizontal", "12", s_jumpLandingProbeHorizontal);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_vertical", "8", s_jumpLandingProbeVertical);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_horizontal_speed", "0", s_jumpMinHorizontalSpeed);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_speed_scale", "1", s_jumpSpeedScale);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_max_speed_scale", "1", s_jumpMaxSpeedScale);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_links", "16384", s_jumpMaxLinks);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_candidates", "16", s_jumpMaxCandidates);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_enabled", "1", s_jumpPushEnabled);
@@ -203,7 +203,7 @@ static swnav::JumpSettings ReadJumpSettings(void)
 	s.landingProbeHorizontal = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingProbeHorizontalName), 1.0f, 64.0f);
 	s.landingProbeVertical = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingProbeVerticalName), 1.0f, 48.0f);
 	s.minHorizontalSpeed = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMinHorizontalSpeedName), 0.0f, 1000.0f);
-	s.speedScale = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpSpeedScaleName), 0.1f, 3.0f);
+	s.speedScale = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxSpeedScaleName), 0.1f, 3.0f);
 	s.maxLinks = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxLinksName), 1, 16384);
 	s.maxRouteCandidates = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxCandidatesName), 1, 128);
 	return s;
@@ -253,7 +253,7 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 }
 
 float NavMeshJumpVelocity(void) { return ReadJumpSettings().jumpVelocity; }
-float NavMeshJumpSpeedScale(void) { return ReadJumpSettings().speedScale; }
+float NavMeshJumpMaxSpeedScale(void) { return ReadJumpSettings().speedScale; }
 
 int NavMeshMode(void)
 {
@@ -271,7 +271,7 @@ static void PrintJumpSettings(void)
 	const swnav::JumpSettings s = ReadJumpSettings();
 	ALERT(at_console, "[NavMesh Jump] edge_min %.1f, distance %.1f..%.1f, edge_spacing %.1f, probe %.1f/%.1f\n", s.minEdgeLength, s.minDistance, s.maxDiscoveryDistance, s.edgeSampleSpacing, s.probeStartDistance, s.probeStep);
 	ALERT(at_console, "[NavMesh Jump] inset %.1f/%.1f, edge_clearance %.1f/%.1f, probe_extents %.1f/%.1f and %.1f/%.1f\n", s.takeoffInset, s.landingInset, s.takeoffEdgeClearance, s.landingEdgeClearance, s.takeoffProbeHorizontal, s.takeoffProbeVertical, s.landingProbeHorizontal, s.landingProbeVertical);
-	ALERT(at_console, "[NavMesh Jump] velocity %.1f, speed_scale %.2f, min_speed %.1f, height_delta %.1f, arc_spacing %.1f, hull_offset %.1f\n", s.jumpVelocity, s.speedScale, s.minHorizontalSpeed, s.maxHeightDifference, s.arcSampleSpacing, s.arcHullOffset);
+	ALERT(at_console, "[NavMesh Jump] velocity %.1f, max_speed_scale %.2f, min_speed %.1f, height_delta %.1f, arc_spacing %.1f, hull_offset %.1f\n", s.jumpVelocity, s.speedScale, s.minHorizontalSpeed, s.maxHeightDifference, s.arcSampleSpacing, s.arcHullOffset);
 	ALERT(at_console, "[NavMesh Jump] route_saving %.1f, max_links %d, max_candidates %d\n", s.routeSaving, s.maxLinks, s.maxRouteCandidates);
 	ALERT(at_console, "[NavMesh Jump Push] enabled %d, players %d, npcs %d, clearance %.1f, strength %.1f, player_up %.1f, npc_up %.1f\n",
 		ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushEnabledName), 0, 1), ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushPlayersName), 0, 1), ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushNpcsName), 0, 1), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushClearanceName), 0.0f, 64.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushStrengthName), 0.0f, 1000.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushPlayerUpwardName), 0.0f, 500.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushNpcUpwardName), 0.0f, 500.0f));
@@ -435,39 +435,39 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspCrouchMaxChecksName) == null) CVAR_REGISTER(&s_bspCrouchMaxChecksCvar);
 
 #define REGISTER_JUMP_CVAR(symbol) if (CVAR_GET_POINTER(symbol##Name) == null) CVAR_REGISTER(&symbol##Cvar)
-\tREGISTER_JUMP_CVAR(s_jumpMinEdgeLength);
-\tREGISTER_JUMP_CVAR(s_jumpMinDistance);
-\tREGISTER_JUMP_CVAR(s_jumpMaxDiscoveryDistance);
-\tREGISTER_JUMP_CVAR(s_jumpTakeoffInset);
-\tREGISTER_JUMP_CVAR(s_jumpLandingInset);
-\tREGISTER_JUMP_CVAR(s_jumpEdgeSampleSpacing);
-\tREGISTER_JUMP_CVAR(s_jumpProbeStartDistance);
-\tREGISTER_JUMP_CVAR(s_jumpProbeStep);
-\tREGISTER_JUMP_CVAR(s_jumpRouteSaving);
-\tREGISTER_JUMP_CVAR(s_jumpMaxHeightDifference);
-\tREGISTER_JUMP_CVAR(s_jumpVelocity);
-\tREGISTER_JUMP_CVAR(s_jumpArcSampleSpacing);
-\tREGISTER_JUMP_CVAR(s_jumpArcHullOffset);
-\tREGISTER_JUMP_CVAR(s_jumpTakeoffEdgeClearance);
-\tREGISTER_JUMP_CVAR(s_jumpLandingEdgeClearance);
-\tREGISTER_JUMP_CVAR(s_jumpTakeoffProbeHorizontal);
-\tREGISTER_JUMP_CVAR(s_jumpTakeoffProbeVertical);
-\tREGISTER_JUMP_CVAR(s_jumpLandingProbeHorizontal);
-\tREGISTER_JUMP_CVAR(s_jumpLandingProbeVertical);
-\tREGISTER_JUMP_CVAR(s_jumpMinHorizontalSpeed);
-\tREGISTER_JUMP_CVAR(s_jumpSpeedScale);
-\tREGISTER_JUMP_CVAR(s_jumpMaxLinks);
-\tREGISTER_JUMP_CVAR(s_jumpMaxCandidates);
-\tREGISTER_JUMP_CVAR(s_jumpPushEnabled);
-\tREGISTER_JUMP_CVAR(s_jumpPushPlayers);
-\tREGISTER_JUMP_CVAR(s_jumpPushNpcs);
-\tREGISTER_JUMP_CVAR(s_jumpPushClearance);
-\tREGISTER_JUMP_CVAR(s_jumpPushStrength);
-\tREGISTER_JUMP_CVAR(s_jumpPushPlayerUpward);
-\tREGISTER_JUMP_CVAR(s_jumpPushNpcUpward);
-\tREGISTER_JUMP_CVAR(s_jumpPushSearchRadius);
-\tREGISTER_JUMP_CVAR(s_jumpPushSearchStep);
-\tREGISTER_JUMP_CVAR(s_jumpPushAttempts);
+	REGISTER_JUMP_CVAR(s_jumpMinEdgeLength);
+	REGISTER_JUMP_CVAR(s_jumpMinDistance);
+	REGISTER_JUMP_CVAR(s_jumpMaxDiscoveryDistance);
+	REGISTER_JUMP_CVAR(s_jumpTakeoffInset);
+	REGISTER_JUMP_CVAR(s_jumpLandingInset);
+	REGISTER_JUMP_CVAR(s_jumpEdgeSampleSpacing);
+	REGISTER_JUMP_CVAR(s_jumpProbeStartDistance);
+	REGISTER_JUMP_CVAR(s_jumpProbeStep);
+	REGISTER_JUMP_CVAR(s_jumpRouteSaving);
+	REGISTER_JUMP_CVAR(s_jumpMaxHeightDifference);
+	REGISTER_JUMP_CVAR(s_jumpVelocity);
+	REGISTER_JUMP_CVAR(s_jumpArcSampleSpacing);
+	REGISTER_JUMP_CVAR(s_jumpArcHullOffset);
+	REGISTER_JUMP_CVAR(s_jumpTakeoffEdgeClearance);
+	REGISTER_JUMP_CVAR(s_jumpLandingEdgeClearance);
+	REGISTER_JUMP_CVAR(s_jumpTakeoffProbeHorizontal);
+	REGISTER_JUMP_CVAR(s_jumpTakeoffProbeVertical);
+	REGISTER_JUMP_CVAR(s_jumpLandingProbeHorizontal);
+	REGISTER_JUMP_CVAR(s_jumpLandingProbeVertical);
+	REGISTER_JUMP_CVAR(s_jumpMinHorizontalSpeed);
+	REGISTER_JUMP_CVAR(s_jumpMaxSpeedScale);
+	REGISTER_JUMP_CVAR(s_jumpMaxLinks);
+	REGISTER_JUMP_CVAR(s_jumpMaxCandidates);
+	REGISTER_JUMP_CVAR(s_jumpPushEnabled);
+	REGISTER_JUMP_CVAR(s_jumpPushPlayers);
+	REGISTER_JUMP_CVAR(s_jumpPushNpcs);
+	REGISTER_JUMP_CVAR(s_jumpPushClearance);
+	REGISTER_JUMP_CVAR(s_jumpPushStrength);
+	REGISTER_JUMP_CVAR(s_jumpPushPlayerUpward);
+	REGISTER_JUMP_CVAR(s_jumpPushNpcUpward);
+	REGISTER_JUMP_CVAR(s_jumpPushSearchRadius);
+	REGISTER_JUMP_CVAR(s_jumpPushSearchStep);
+	REGISTER_JUMP_CVAR(s_jumpPushAttempts);
 #undef REGISTER_JUMP_CVAR
 	g_navMesh.SetJumpSettings(ReadJumpSettings());
 
