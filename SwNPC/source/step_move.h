@@ -8,8 +8,8 @@
 
 namespace swstep
 {
-	// Match the navmesh's 17-unit climb allowance while staying below GoldSrc's usual step height.
-	const float STEP_HEIGHT = 17.0f;
+	// Keep the archived step probe's 20-unit allowance for bridge and brush lips.
+	const float STEP_HEIGHT = 20.0f;
 	// How far onto the lip one step goes. Small, so that on stairs with short
 	// treads the probe does not reach the riser after next.
 	const float STEP_FORWARD = 4.0f;
