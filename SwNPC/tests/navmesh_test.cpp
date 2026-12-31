@@ -553,6 +553,9 @@ static void RunJumpTests()
 		NavMesh mesh;
 		const bool built = BuildDirect(m, mesh);
 		const int polygons = built ? mesh.PolyCount() : 0;
+		const int generatedLinks = built ? mesh.JumpLinkCount() : 0;
+		const int safeLinks = built ? mesh.FilterJumpLinks(270.0f, 800.0f,
+			AcceptSyntheticJump, 0) : 0;
 		const Point start = { -180, 0, 0 }, goal = { 180, 0, 0 };
 		PathPoint ordinary[32], route[32];
 		bool walkPartial = false, partial = false;
@@ -561,13 +564,13 @@ static void RunJumpTests()
 		swnav::JumpInfo jump = swnav::JumpInfo();
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 260.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+			&partial, &jump) : 0;
 		int jumpIndex = -1;
 		for (int i = 0; i < count; i++)
 			if (route[i].jump) jumpIndex = i;
 
-		Check(built && mesh.JumpLinkCount() > 0,
-			"jump overlay: same-height open edges produce separate jump metadata");
+		Check(built && generatedLinks >= 2 && safeLinks == generatedLinks,
+			"jump overlay: multiple boundary edges generate separate statically-safe jump links");
 		Check(built && walkCount >= 2 && walkPartial,
 			"jump overlay: base Detour path remains disconnected across the gap");
 		Check(jump.used && count >= 3 && !partial && jumpIndex > 0 &&
@@ -591,12 +594,15 @@ static void RunJumpTests()
 		Check(slowCount == 0 && !tooSlow.used,
 			"jump route: NPC below the required speed cannot use the jump");
 
+		NavMesh rejectedMesh;
+		const bool rejectedBuilt = BuildDirect(m, rejectedMesh);
+		const int rejectedLinks = rejectedBuilt ? rejectedMesh.FilterJumpLinks(270.0f, 800.0f,
+			RejectSyntheticJump, 0) : -1;
 		swnav::JumpInfo rejected = swnav::JumpInfo();
-		const int rejectedCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
-			RejectSyntheticJump, 0, &partial, &rejected) : 0;
-		Check(rejectedCount == 0 && !rejected.used,
-			"jump route: failed physical arc validation rejects the link");
+		const int rejectedCount = rejectedBuilt ? rejectedMesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f, &partial, &rejected) : 0;
+		Check(rejectedBuilt && rejectedLinks == 0 && rejectedCount == 0 && !rejected.used,
+			"jump route: failed one-time static arc validation removes an unsafe link");
 
 		PathPoint after[32];
 		bool afterPartial = false;
@@ -618,6 +624,8 @@ static void RunJumpTests()
 		m.Floor(64, -128, 256, 128, 5);
 		NavMesh mesh;
 		const bool built = BuildDirect(m, mesh);
+		if (built)
+			mesh.FilterJumpLinks(270.0f, 800.0f, AcceptSyntheticJump, 0);
 		const Point start = { -180, 0, 0 }, goal = { 180, 0, 5 };
 		PathPoint route[32];
 		bool partial = false;
@@ -680,6 +688,8 @@ static void RunJumpTests()
 		m.Floor(192, -128, 384, 128, 0);
 		NavMesh mesh;
 		const bool built = BuildDirect(m, mesh);
+		if (built)
+			mesh.FilterJumpLinks(270.0f, 800.0f, AcceptSyntheticJump, 0);
 		const Point start = { -180, 0, 0 }, goal = { 300, 0, 0 };
 		PathPoint firstRoute[32], secondRoute[32];
 		bool firstPartial = false, secondPartial = false;
@@ -687,10 +697,10 @@ static void RunJumpTests()
 		swnav::JumpInfo secondJump = swnav::JumpInfo();
 		const int firstCount = built ? mesh.FindJumpRoute(start, goal, firstRoute, 32,
 			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &firstPartial, &firstJump) : 0;
+			&firstPartial, &firstJump) : 0;
 		const int secondCount = built ? mesh.FindJumpRoute(firstJump.landing, goal,
 			secondRoute, 32, 0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &secondPartial, &secondJump) : 0;
+			&secondPartial, &secondJump) : 0;
 		Check(built && firstJump.used && firstCount >= 3 && firstPartial,
 			"jump route: first gap accepts a partial continuation to the next platform");
 		Check(secondJump.used && secondCount >= 3,
