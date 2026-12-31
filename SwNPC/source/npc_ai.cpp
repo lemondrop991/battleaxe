@@ -1245,7 +1245,10 @@ namespace
 				(arcTrace.flFraction < 0.999f &&
 					(step < steps || arcTrace.vecPlaneNormal.z <= 0.5f)))
 				return false;
-			if (NPCOverlapsSolidEntity(self, current))
+			if (NPCOverlapsSolidEntity(self, current) || IsInHurtTrigger(self, current))
+				return false;
+			const int contents = POINT_CONTENTS(current + Vector(0.0f, 0.0f, self->v.mins.z + 1.0f));
+			if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
 				return false;
 			previous = current;
 		}
@@ -1835,6 +1838,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 					m_jump.goal.y = targetOrigin.y;
 					m_jump.goal.z = targetOrigin.z;
 					m_jump.horizontalSpeed = jump.horizontalSpeed;
+					m_jumpSearchTime = gpGlobals->time + 1.0f;
 					const float approach = GetDistance2D(foot,
 						Vector(jump.takeoff.x, jump.takeoff.y, foot.z));
 					m_jump.deadline = gpGlobals->time + 5.0f +
@@ -1906,6 +1910,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
+	if (m_jump.active && next.jump)
+		m_crouchAction = false;
 
 	const bool arrived = !m_drop.active && !m_jump.active &&
 		m_navPathIndex == m_navPathCount - 1 &&
