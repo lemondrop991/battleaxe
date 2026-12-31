@@ -572,6 +572,13 @@ static void RunJumpTests()
 		Check(jump.used && jump.horizontalSpeed * 1.05f <= 260.0f,
 			"jump route: per-NPC speed is sufficient with a safety margin");
 
+		swnav::JumpInfo noShortcut;
+		const int noShortcutCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 320.0f, 270.0f, 800.0f, 300.0f,
+			AcceptSyntheticJump, 0, &partial, &noShortcut) : 0;
+		Check(noShortcutCount == 0 && !noShortcut.used,
+			"jump route: a shorter safe walking route is never traded for a jump");
+
 		swnav::JumpInfo tooSlow = swnav::JumpInfo();
 		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 250.0f, 270.0f, 800.0f, -1.0f,
