@@ -6621,16 +6621,26 @@ namespace swnav
 			*drop = DropInfo();
 			drop->walkLength = -1.0f;
 		}
+		if (!drop || !IsLoaded() || !out || maxPoints < 3)
+			return walkCount;
+		if (!landingTest)
+		{
+			// FindPath already returned the complete crossing sequence. Measure
+			// it directly so cooldown searches do not run a second Detour query.
+			if (!walkPartial && walkCount > 0)
+			{
+				drop->walkLength = 0.0f;
+				for (int point = 1; point < walkCount; point++)
+					drop->walkLength += PointDistance(out[point - 1].pos, out[point].pos);
+			}
+			return walkCount;
+		}
+
 		Route walk;
-		if (!drop || !IsLoaded() || !out || maxPoints < 3 ||
-			!MeasureRoute(start, goal, walk))
+		if (!MeasureRoute(start, goal, walk) || walk.truncated)
 			return walkCount;
 		if (walk.complete)
 			drop->walkLength = walk.length;
-		// Callers can request the ordinary route metric without enabling drop
-		// discovery. Jump-link selection uses this as its safe-route baseline.
-		if (!landingTest || walk.truncated)
-			return walkCount;
 		if (walk.complete)
 		{
 			// Nothing can beat a route that is already nearly a straight line.
