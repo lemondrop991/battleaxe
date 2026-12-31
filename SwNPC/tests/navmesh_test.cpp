@@ -501,6 +501,11 @@ static void RunDropTests()
 		const int count = built ? mesh.FindRoute(from, goal, path, 32, 0.0f,
 			AcceptSyntheticDrop, (void *)&lowerZ, &partial, &drop) : 0;
 		Check(count >= 2 && !drop.used, "runtime drop: connected floor does not generate a drop");
+		swnav::DropInfo walkOnly;
+		const int walkOnlyCount = built ? mesh.FindRoute(from, goal, path, 32, 0.0f,
+			0, 0, &partial, &walkOnly) : 0;
+		Check(walkOnlyCount >= 2 && !partial && walkOnly.walkLength > 700.0f,
+			"runtime route: walking length is measured when drop checks are disabled");
 	}
 	{ // A committed drop survives until the NPC is on the ground below.
 		swdrop::State state = swdrop::State();
