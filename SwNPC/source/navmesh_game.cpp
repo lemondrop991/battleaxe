@@ -101,7 +101,7 @@ NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_vertical", "6", s_jumpTakeoffP
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_horizontal", "12", s_jumpLandingProbeHorizontal);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_vertical", "8", s_jumpLandingProbeVertical);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_horizontal_speed", "0", s_jumpMinHorizontalSpeed);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_max_speed_scale", "1", s_jumpMaxSpeedScale);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_speed_scale", "1", s_jumpMaxSpeedScale);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_links", "16384", s_jumpMaxLinks);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_candidates", "16", s_jumpMaxCandidates);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_enabled", "1", s_jumpPushEnabled);
