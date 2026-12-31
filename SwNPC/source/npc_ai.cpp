@@ -794,7 +794,7 @@ void NPC::MoveAction(void)
 	}
 
 	const float oldSpeed = pev->speed;
-
+	const Vector oldVelocity = pev->velocity;
 
 	if (m_moveSpeed == 0.0f || !IsAlive(m_iEntity))
 	{
@@ -1619,7 +1619,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			}
 			else if (supportCount > 0)
 			{
-				support = footprintFloors[(supportCount - 1) / 2];
+				const swnav::Point &medianFloor = footprintFloors[(supportCount - 1) / 2];
+				support = Vector(medianFloor.x, medianFloor.y, medianFloor.z);
 				foundSupport = true;
 			}
 		}
