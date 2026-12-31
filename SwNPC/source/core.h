@@ -3,6 +3,7 @@
 #include "main.h"
 #include "navmesh/NavMesh.h"
 #include "drop_move.h"
+#include "jump_move.h"
 
 //#define NON_WORK_ON_NONPLAYER_ENTITY
 
@@ -115,6 +116,8 @@ private:
 	float m_navPathTime;
 	swdrop::State m_drop;
 	float m_dropSearchTime;
+	swjump::State m_jump;
+	float m_jumpSearchTime;
 	float m_debugDrawTime;
 	Vector m_idleTarget;
 	float m_idleNextTime;
