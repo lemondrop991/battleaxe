@@ -120,8 +120,6 @@ private:
 	swnav::JumpSearchDiagnostics m_jumpDiagnostics;
 	int m_jumpDiagnosticState;
 	float m_jumpSearchTime;
-	bool m_ghost;            // Not solid while somebody overlaps after a jump.
-	float m_jumpGhostUntil;
 	float m_jumpMaxSpeed; // Cached from the registered NPC class; not read from engine state during path search.
 	float m_debugDrawTime;
 	Vector m_idleTarget;
@@ -132,7 +130,6 @@ private:
 
 	Vector m_prevOrigin;
 	float m_moveSpeed;
-	float m_worldClipVerticalVelocity;
 
 	bool m_jumpAction;
 	bool m_crouchAction;
@@ -254,7 +251,7 @@ public:
 	void DebugModeMsg(void);
 
 	void Think(void);
-	void MoveIgnoringWorld(void);
+	void StepUp(void);
 	void ApplyLandingPush(float verticalVelocity);
 
 	void NPCAi(void);

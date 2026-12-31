@@ -8,20 +8,15 @@
 
 namespace swstep
 {
-	// Keep the archived mover's small margin above GoldSrc's usual 18-unit
-	// step height; bridge and navmesh surfaces may be 20 units apart.
-	const float STEP_HEIGHT = 20.0f;
+	// Match the navmesh's 17-unit climb allowance while staying below GoldSrc's usual step height.
+	const float STEP_HEIGHT = 17.0f;
 	// How far onto the lip one step goes. Small, so that on stairs with short
 	// treads the probe does not reach the riser after next.
 	const float STEP_FORWARD = 4.0f;
 
 	// Unsupported horizontal movement is legal only after an explicit route
 	// commitment (a validated short-gap crossing or a planned drop).
-	inline bool CanContinueWithoutSupport(bool wasGrounded, bool hasSupport,
-		bool committedGapOrDrop)
-	{
-		return !wasGrounded || hasSupport || committedGapOrDrop;
-	}
+	
 
 	struct Hit
 	{

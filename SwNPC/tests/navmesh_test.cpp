@@ -1130,13 +1130,6 @@ int main(int argc, char **argv)
 	RunGapTests();
 	RunKeepOutTests();
 	RunStrideTests();
-	Check(!swstep::CanContinueWithoutSupport(true, false, false),
-		"grounded movement: unsupported horizontal steps are rejected");
-	Check(swstep::CanContinueWithoutSupport(true, false, true),
-		"grounded movement: a committed jump/drop may leave support");
-	Check(swstep::CanContinueWithoutSupport(true, true, false) &&
-		swstep::CanContinueWithoutSupport(false, false, false),
-		"grounded movement: supported steps and airborne movement remain allowed");
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();
