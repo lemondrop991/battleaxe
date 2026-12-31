@@ -4,12 +4,12 @@
 - cluster-only mode — file stats not available
 
 ## Summary
-- 5800 nodes · 10924 edges · 250 communities (211 shown, 39 thin omitted)
-- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 2257 edges (avg confidence: 0.85)
+- 5800 nodes · 10926 edges · 251 communities (212 shown, 39 thin omitted)
+- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 2259 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1cd99dd9`
+- Built from commit: `afe0136c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -132,7 +132,7 @@
 - Community 115
 - Community 116
 - Community 117
-- Community 119
+- Community 118
 - Community 120
 - Community 121
 - Community 122
@@ -189,7 +189,7 @@
 - Community 173
 - Community 174
 - Community 175
-- Community 176
+- Community 177
 - Community 178
 - Community 179
 - Community 180
@@ -203,7 +203,7 @@
 - Community 188
 - Community 189
 - Community 190
-- Community 191
+- Community 192
 - Community 193
 - Community 194
 - Community 195
@@ -235,11 +235,12 @@
 - Community 221
 - Community 222
 - Community 223
-- Community 226
+- Community 224
+- Community 227
 
 ## God Nodes (most connected - your core abstractions)
 1. `Bot` - 390 edges
-2. `NPC` - 177 edges
+2. `NPC` - 178 edges
 3. `entvars_s` - 126 edges
 4. `dtNavMesh` - 125 edges
 5. `NPCControl` - 105 edges
@@ -256,15 +257,15 @@
   SyPB_API/source/base.cpp → SyPB_BOT/source/interface.cpp
 - `SetController()` --calls--> `int64`  [INFERRED]
   SwNPC/source/base.cpp → SyPB_API/sdk/hlsdk/archtypes.h
-- `EMIT_SOUND()` --calls--> `EMIT_SOUND_DYN()`  [INFERRED]
-  SyPB_API/sdk/hlsdk/util.h → SwNPC/source/base.cpp
-- `STOP_SOUND()` --calls--> `EMIT_SOUND_DYN()`  [INFERRED]
-  SyPB_API/sdk/hlsdk/util.h → SwNPC/source/base.cpp
+- `AMX_NATIVE_CALL amxx_GetEntityWaypointId()` --calls--> `Amxx_GetEntityWaypointId()`  [INFERRED]
+  SyPB_API/source/base.cpp → SyPB_BOT/source/interface.cpp
+- `AMX_NATIVE_CALL amxx_IsZombotBot()` --calls--> `Amxx_IsZombieBot()`  [INFERRED]
+  SyPB_API/source/base.cpp → SyPB_BOT/source/interface.cpp
 
 ## Import Cycles
 - None detected.
 
-## Communities (250 total, 39 thin omitted)
+## Communities (251 total, 39 thin omitted)
 
 ### Community 0 - "Community 0"
 Cohesion: 0.01
@@ -347,16 +348,16 @@ Cohesion: 0.05
 Nodes (47): AddDirectSplitPoint(), BuildConnectionDebugEndpoints(), BuildConvexHull(), BuildCrouchCeiling(), BuildDirectCrouchOverlay(), CrouchCeiling, footprint, heightOffset (+39 more)
 
 ### Community 20 - "Community 20"
-Cohesion: 0.09
-Nodes (47): IGNORE_GLASS, IGNORE_MONSTERS, MESSAGE_BEGIN(), MF_ExecuteForward(), DrawSprite(), FN_TraceLine_Post(), GetBottomOrigin(), GetDistance() (+39 more)
-
-### Community 21 - "Community 21"
 Cohesion: 0.05
 Nodes (31): dtNode, cost, flags, id, pidx, pos, state, total (+23 more)
 
-### Community 22 - "Community 22"
+### Community 21 - "Community 21"
 Cohesion: 0.04
 Nodes (17): CBaseMonster, m_Activity, m_afConditions, m_afMemory, m_bitsDamageType, m_bloodColor, m_flFieldOfView, m_flNextAttack (+9 more)
+
+### Community 22 - "Community 22"
+Cohesion: 0.11
+Nodes (43): FNullEnt(), DrawSprite(), FN_TraceLine_Post(), GetBottomOrigin(), GetDistance(), GetEntityName(), GetEntityOrigin(), GetTeam() (+35 more)
 
 ### Community 23 - "Community 23"
 Cohesion: 0.04
@@ -399,20 +400,20 @@ Cohesion: 0.11
 Nodes (45): AddDirectCutLine(), AddDirectFootprintEdgeLine(), AppendConformingPolygonPieces(), AppendConformingPolygonTriangles(), AppendDirectFootprintPoint(), ApplyButtonSurfaceBoolean(), BuildDirectNavData(), CleanDirectFootprint() (+37 more)
 
 ### Community 33 - "Community 33"
-Cohesion: 0.15
-Nodes (35): FNullEnt(), INDEXENT(), GetDistance2D(), IsAlive(), FindFuncButtonTopSupport(), FindNavMeshSupport(), FindNPCDropLanding(), FindWalkableSupport() (+27 more)
+Cohesion: 0.07
+Nodes (35): GetClassPtr(), CBaseEntity, CBasePlayer, CBasePlayerItem, EMIT_SOUND(), ENT(), ENTINDEX(), FClassnameIs() (+27 more)
 
 ### Community 34 - "Community 34"
-Cohesion: 0.07
-Nodes (36): EOFFSET, EMIT_SOUND_DYN(), ClientFlag, CLIENT_ALIVE, CLIENT_VALID, ClientTeam, CLIENT_COUNTER, CLIENT_TERRORIST (+28 more)
-
-### Community 35 - "Community 35"
 Cohesion: 0.08
 Nodes (38): rcContour, area, nrverts, nverts, reg, rverts, verts, area2() (+30 more)
 
-### Community 36 - "Community 36"
+### Community 35 - "Community 35"
 Cohesion: 0.05
 Nodes (40): AUTHORIZEFUNC, MF_BuildPathname(), MF_BuildPathnameR(), MF_ExecuteForward(), MF_Format(), MF_GetModname(), MF_GetPlayerArmor(), MF_GetPlayerCurweapon() (+32 more)
+
+### Community 36 - "Community 36"
+Cohesion: 0.10
+Nodes (34): DrawLine(), ApplyBalancedNavMeshPreset(), ApplyBspFastPreset(), ApplyBspPrecisePreset(), ApplyFastNavMeshPreset(), ApplyHighNavMeshPreset(), BuildForCurrentMap(), ClampNavMeshFloat() (+26 more)
 
 ### Community 37 - "Community 37"
 Cohesion: 0.05
@@ -435,60 +436,60 @@ Cohesion: 0.09
 Nodes (38): AMX_NATIVE_CALL amxx_AddSyPB(), AMX_NATIVE_CALL amxx_apiVersion(), AMX_NATIVE_CALL amxx_BlockWeaponPick(), AMX_NATIVE_CALL amxx_BlockWeaponReload(), AMX_NATIVE_CALL amxx_CheckEnemy(), AMX_NATIVE_CALL amxx_CheckMoveTarget(), AMX_NATIVE_CALL amxx_GetBotNavNum(), AMX_NATIVE_CALL amxx_GetBotNavPointId() (+30 more)
 
 ### Community 42 - "Community 42"
-Cohesion: 0.10
-Nodes (32): DrawLine(), ApplyBalancedNavMeshPreset(), ApplyBspFastPreset(), ApplyBspPrecisePreset(), ApplyFastNavMeshPreset(), ApplyHighNavMeshPreset(), BuildForCurrentMap(), ClampNavMeshFloat() (+24 more)
-
-### Community 43 - "Community 43"
 Cohesion: 0.05
 Nodes (11): CBaseAnimating, m_flFrameRate, m_flGroundSpeed, m_flLastEventCheck, m_fSequenceFinished, m_fSequenceLoops, m_SaveData, CBaseDelay (+3 more)
 
-### Community 44 - "Community 44"
-Cohesion: 0.08
-Nodes (29): GetClassPtr(), CBaseEntity, CBasePlayer, CBasePlayerItem, EMIT_SOUND(), ENT(), ENTINDEX(), FClassnameIs() (+21 more)
-
-### Community 45 - "Community 45"
+### Community 43 - "Community 43"
 Cohesion: 0.05
 Nodes (12): Engine, m_clients, m_divider, m_gameVars, m_regCount, m_regVars, m_rnd, MAX_BOTVARS (+4 more)
 
-### Community 46 - "Community 46"
+### Community 44 - "Community 44"
 Cohesion: 0.07
 Nodes (30): rcBuildContoursFlags, RC_CONTOUR_TESS_AREA_EDGES, RC_CONTOUR_TESS_WALL_EDGES, rcCompactCell, count, index, rcCompactSpan, con (+22 more)
 
-### Community 47 - "Community 47"
+### Community 45 - "Community 45"
+Cohesion: 0.06
+Nodes (35): ClientFlag, CLIENT_ALIVE, CLIENT_VALID, ClientTeam, CLIENT_COUNTER, CLIENT_TERRORIST, CLIENT_UNASSIGNED, CrossProduct() (+27 more)
+
+### Community 46 - "Community 46"
 Cohesion: 0.06
 Nodes (18): GlobalVector, GLOBALVECTOR_FORWARD, GLOBALVECTOR_RIGHT, GLOBALVECTOR_UP, VarType, VARTYPE_NORMAL, VARTYPE_PASSWORD, VARTYPE_READONLY (+10 more)
 
-### Community 48 - "Community 48"
+### Community 47 - "Community 47"
 Cohesion: 0.08
 Nodes (17): Bot::ChatMessage(), Bot::CheckMessageQueue(), Bot::EquipInBuyzone(), Bot::PerformWeaponPurchase(), Bot::RateGroundWeapon(), Bot::SelectLeaderEachTeam(), Bot::ThinkFrame(), Bot::ParseChat() (+9 more)
 
-### Community 49 - "Community 49"
+### Community 48 - "Community 48"
 Cohesion: 0.07
 Nodes (28): dtIgnoreUnused(), dtOppositeTile(), dtMeshTile, bvTree, data, dataSize, detailMeshes, detailTris (+20 more)
 
-### Community 50 - "Community 50"
+### Community 49 - "Community 49"
 Cohesion: 0.11
 Nodes (26): FIND_ENTITY_BY_CLASSNAME(), Bot::AvoidEntity(), Bot::EnemyIsThreat(), Bot::EntityWaypointVisible(), Bot::FindBreakable(), Bot::IsBehindSmokeClouds(), Bot::IsEnemyViewable(), Bot::IsOnAttackDistance() (+18 more)
 
-### Community 51 - "Community 51"
+### Community 50 - "Community 50"
 Cohesion: 0.06
 Nodes (34): Weapon, WEAPON_AK47, WEAPON_AUG, WEAPON_AWP, WEAPON_C4, WEAPON_DEAGLE, WEAPON_DEFUSER, WEAPON_ELITE (+26 more)
 
-### Community 52 - "Community 52"
+### Community 51 - "Community 51"
 Cohesion: 0.09
 Nodes (19): COND_INIT(), COND_SIGNAL(), COND_T, COND_WAIT(), DLCLOSE(), DLFUNC, DLHANDLE, DLOPEN() (+11 more)
 
-### Community 53 - "Community 53"
+### Community 52 - "Community 52"
 Cohesion: 0.06
 Nodes (20): CBaseToggle, m_bitsDamageInflict, m_cTriggersLeft, m_flActivateFinished, m_flHeight, m_flLip, m_flMoveDistance, m_flTLength (+12 more)
 
-### Community 54 - "Community 54"
+### Community 53 - "Community 53"
 Cohesion: 0.07
 Nodes (12): Waypoint::AddGoalScore(), Waypoint::ChangeZBCampPoint(), Waypoint::FindFarest(), Waypoint::FindInRadius(), Waypoint::FindNearest(), Waypoint::GetPathDistanceFloat(), Waypoint::GetTravelTime(), Waypoint::GetWaypointInfo() (+4 more)
 
-### Community 55 - "Community 55"
+### Community 54 - "Community 54"
 Cohesion: 0.06
 Nodes (15): CBaseButton, BUTTON_CODE, BUTTON_ACTIVATE, BUTTON_NOTHING, BUTTON_RETURN, m_bLockedSentence, m_bLockedSound, m_bUnlockedSentence (+7 more)
+
+### Community 55 - "Community 55"
+Cohesion: 0.19
+Nodes (26): INDEXENT(), GetDistance2D(), TraceLine(), FindFuncButtonTopSupport(), FindNavMeshSupport(), FindNPCDropLanding(), FindWalkableSupport(), IsInHurtTrigger() (+18 more)
 
 ### Community 56 - "Community 56"
 Cohesion: 0.11
@@ -519,28 +520,28 @@ Cohesion: 0.09
 Nodes (27): AddBrushObstacle(), AddModel(), AddSolidEntities(), ClipNode, children, plane, Geometry, buttonOwners (+19 more)
 
 ### Community 63 - "Community 63"
+Cohesion: 0.13
+Nodes (22): EMIT_SOUND_DYN(), EMIT_SOUND(), ENT(), ENTINDEX(), FClassnameIs(), FIND_ENTITY_BY_CLASSNAME(), FIND_ENTITY_BY_TARGET(), FIND_ENTITY_BY_TARGETNAME() (+14 more)
+
+### Community 64 - "Community 64"
 Cohesion: 0.09
 Nodes (28): AddFloatingWorldObstacles(), AppendClipPoint(), CarveClipHull(), CarveDebugVisitor, ClipDirectPolygonHalfPlane(), ClipDirectPolygonHeightPlane(), DirectClipAreaXZ(), DirectObstacle (+20 more)
 
-### Community 64 - "Community 64"
+### Community 65 - "Community 65"
 Cohesion: 0.10
 Nodes (16): AMXX_Attach(), AMXX_Query(), FixedSigned16(), FixedUnsigned16(), Mem_Allocator(), Mem_Deallocator(), Mem_MakeSourceFile(), Mem_Reallocator() (+8 more)
 
-### Community 65 - "Community 65"
+### Community 66 - "Community 66"
 Cohesion: 0.07
 Nodes (27): _AddLog, _AddSyPB, _BlockWeaponPick, _BlockWeaponReload, _checkEnemy, _checkMoveTarget, _GetBotNavNum, _GetBotNavPointId (+19 more)
 
-### Community 66 - "Community 66"
+### Community 67 - "Community 67"
 Cohesion: 0.10
 Nodes (5): Array, m_elements, m_itemCount, m_itemSize, m_resizeStep
 
-### Community 67 - "Community 67"
+### Community 68 - "Community 68"
 Cohesion: 0.10
 Nodes (18): DrawPolygonInfo(), JumpLinkInfo, edgeA, edgeB, horizontalDistance, landing, sourceEdgeIndex, sourcePolygonIndex (+10 more)
-
-### Community 68 - "Community 68"
-Cohesion: 0.15
-Nodes (19): EMIT_SOUND(), ENT(), ENTINDEX(), FClassnameIs(), FIND_ENTITY_BY_CLASSNAME(), FIND_ENTITY_BY_TARGET(), FIND_ENTITY_BY_TARGETNAME(), FNullEnt() (+11 more)
 
 ### Community 69 - "Community 69"
 Cohesion: 0.09
@@ -551,228 +552,228 @@ Cohesion: 0.10
 Nodes (18): PLUG_LOADTIME, Meta_Attach(), Meta_Detach(), Meta_Attach(), Meta_Detach(), GET_ENGINE_FUNCTIONS_FN, GETENTITYAPI2_FN, GETENTITYAPI_FN (+10 more)
 
 ### Community 71 - "Community 71"
+Cohesion: 0.09
+Nodes (23): MF_ExecuteForward(), FindSwNPCHookEntry(), MakeHookFunction(), ReleaseHookFunction(), SwNPCHookEntry, originalTakeDamage, originalTraceAttack, references (+15 more)
+
+### Community 72 - "Community 72"
 Cohesion: 0.14
 Nodes (4): String, a_size, npos, v
 
-### Community 72 - "Community 72"
+### Community 73 - "Community 73"
+Cohesion: 0.11
+Nodes (17): EOFFSET, edict_s, area, freetime, headnode, leafnums, num_leafs, pvPrivateData (+9 more)
+
+### Community 74 - "Community 74"
 Cohesion: 0.11
 Nodes (15): AMXX_Attach(), AMXX_Query(), Mem_Allocator(), Mem_Deallocator(), Mem_MakeSourceFile(), Mem_Reallocator(), Mem_ResetGlobals(), Mem_SetOwner() (+7 more)
 
-### Community 73 - "Community 73"
+### Community 75 - "Community 75"
 Cohesion: 0.08
 Nodes (10): CMultiSource, m_globalstate, m_iTotal, m_rgEntities, m_rgTriggered, m_SaveData, CPointEntity, EHANDLE (+2 more)
 
-### Community 74 - "Community 74"
+### Community 76 - "Community 76"
 Cohesion: 0.10
 Nodes (17): dtNextPow2(), dtAlloc(), dtFree(), dtNavMesh::dtNavMesh(), dtAllocNavMeshQuery(), dtFindNearestPolyQuery, m_center, m_nearestDistanceSqr (+9 more)
 
-### Community 75 - "Community 75"
+### Community 77 - "Community 77"
 Cohesion: 0.13
 Nodes (10): CrossProduct(), DotProduct(), operator*(), Vector, Vector2D, x, y, x (+2 more)
 
-### Community 76 - "Community 76"
+### Community 78 - "Community 78"
 Cohesion: 0.12
 Nodes (10): PL_UNLOAD_REASON, plid_t, plugin_info_t, ENTINDEX(), ENTITY_KEYVALUE(), ENTITY_SET_KEYVALUE(), LOCALINFO(), SERVERINFO() (+2 more)
 
-### Community 77 - "Community 77"
-Cohesion: 0.10
-Nodes (21): FindSwNPCHookEntry(), MakeHookFunction(), ReleaseHookFunction(), SwNPCHookEntry, originalTakeDamage, originalTraceAttack, references, takeDamageHooked (+13 more)
-
-### Community 78 - "Community 78"
+### Community 79 - "Community 79"
 Cohesion: 0.09
 Nodes (22): HitBoxGroup, NPC_ActionStand, ASS_ALL, ASS_DUCK, ASS_UP, NPC_AS_Action, ASC_ATTACK, ASC_DAMAGE (+14 more)
 
-### Community 79 - "Community 79"
+### Community 80 - "Community 80"
 Cohesion: 0.14
 Nodes (5): operator *(), String, m_allocated, m_array, m_used
 
-### Community 80 - "Community 80"
+### Community 81 - "Community 81"
 Cohesion: 0.11
 Nodes (11): BlockedSet(), CCineMonster, CSound, CSquadMonster, CWorld, FunctionCheck(), locksound_t, SelAmmo (+3 more)
 
-### Community 81 - "Community 81"
+### Community 82 - "Community 82"
 Cohesion: 0.10
 Nodes (13): AngleMod(), LogMask, LM_ASSERT, LM_CONSOLE, LM_CRITICAL, LM_DEFAULT, LM_ERROR, LM_NOTICE (+5 more)
 
-### Community 82 - "Community 82"
+### Community 83 - "Community 83"
 Cohesion: 0.10
 Nodes (16): LineType, LINE_ARROW, LINE_SIMPLE, CreateItem, member, name, personality, skill (+8 more)
 
-### Community 83 - "Community 83"
+### Community 84 - "Community 84"
 Cohesion: 0.10
 Nodes (19): cl_enginefunc_t, cl_entity_s, client_data_t, client_sprite_t, client_textmessage_t, clientdata_s, entity_state_s, HSPRITE (+11 more)
 
-### Community 84 - "Community 84"
+### Community 85 - "Community 85"
 Cohesion: 0.09
 Nodes (22): dtMeshHeader, bmax, bmin, bvNodeCount, bvQuantFactor, detailMeshCount, detailTriCount, detailVertCount (+14 more)
 
-### Community 85 - "Community 85"
+### Community 86 - "Community 86"
 Cohesion: 0.09
 Nodes (22): RadioList, Radio_Affirmative, Radio_CoverMe, Radio_EnemyDown, Radio_EnemySpotted, Radio_Fallback, Radio_FollowMe, Radio_GetInPosition (+14 more)
 
-### Community 86 - "Community 86"
+### Community 87 - "Community 87"
 Cohesion: 0.09
 Nodes (11): Client, m_flags, m_safeOrigin, m_team, PrintType, PRINT_CENTER, PRINT_CHAT, PRINT_CONSOLE (+3 more)
 
-### Community 87 - "Community 87"
+### Community 88 - "Community 88"
 Cohesion: 0.10
 Nodes (13): Tracer, m_allSolid, m_end, m_fraction, m_glass, m_hit, m_hitEndPos, m_hullNumber (+5 more)
 
-### Community 88 - "Community 88"
+### Community 89 - "Community 89"
 Cohesion: 0.10
 Nodes (18): saverestore_s, bufferSize, connectionCount, currentIndex, fUseLandmark, levelList, pBaseData, pCurrentData (+10 more)
 
-### Community 89 - "Community 89"
+### Community 90 - "Community 90"
 Cohesion: 0.15
 Nodes (12): rcVectorBase<T, H>::assign(), at(), back(), begin(), end(), erase(), front(), insert() (+4 more)
 
-### Community 90 - "Community 90"
+### Community 91 - "Community 91"
 Cohesion: 0.12
 Nodes (7): Map, HashItem, index, next, m_hashSize, m_mapTable, m_table
 
-### Community 91 - "Community 91"
+### Community 92 - "Community 92"
 Cohesion: 0.15
 Nodes (16): Hit, brush, end, fraction, normalZ, startSolid, StepUp(), Box (+8 more)
 
-### Community 92 - "Community 92"
+### Community 93 - "Community 93"
 Cohesion: 0.10
 Nodes (8): int16, BotExperience, ExpData, damage, danger, value, m_data, m_history
 
-### Community 93 - "Community 93"
+### Community 94 - "Community 94"
 Cohesion: 0.10
 Nodes (21): BotTask, TASK_ACTIONFORENEMY, TASK_BLINDED, TASK_CAMP, TASK_DEFUSEBOMB, TASK_DESTROYBREAKABLE, TASK_DOUBLEJUMP, TASK_ESCAPEFROMBOMB (+13 more)
 
-### Community 94 - "Community 94"
+### Community 95 - "Community 95"
 Cohesion: 0.14
 Nodes (16): CreateInterfaceFn, HINTERFACEMODULE, HInterfaceModule_t, IBaseInterface, IBaseInterface *CreateInterface( const char *pName, int *pReturnCode )(), InstantiateInterfaceFn, InterfaceReg, InterfaceReg::InterfaceReg() (+8 more)
 
-### Community 95 - "Community 95"
+### Community 96 - "Community 96"
 Cohesion: 0.12
 Nodes (19): jobs, navmesh-tests, windows-build, name, runs-on, steps, on, pull_request (+11 more)
 
-### Community 96 - "Community 96"
+### Community 97 - "Community 97"
 Cohesion: 0.10
 Nodes (20): _fieldtypes, FIELD_BOOLEAN, FIELD_CHARACTER, FIELD_CLASSPTR, FIELD_EDICT, FIELD_EHANDLE, FIELD_ENTITY, FIELD_EVARS (+12 more)
 
-### Community 97 - "Community 97"
+### Community 98 - "Community 98"
 Cohesion: 0.10
 Nodes (20): PlayerProp, Player_Aiming, Player_Authorized, Player_CurrentWeapon, Player_Deaths, Player_Flags, Player_Ingame, Player_Ip (+12 more)
 
-### Community 98 - "Community 98"
+### Community 99 - "Community 99"
 Cohesion: 0.10
 Nodes (20): rcConfig, bmax, bmin, borderSize, ch, cs, detailSampleDist, detailSampleMaxError (+12 more)
 
-### Community 99 - "Community 99"
+### Community 100 - "Community 100"
 Cohesion: 0.13
 Nodes (19): amx_ftoc(), cell, MF_AmxExec(), MF_AmxPush(), MF_CopyAmxMemory(), MF_FindScriptByAmx(), MF_FormatAmxString(), MF_GetAmxAddr() (+11 more)
 
-### Community 100 - "Community 100"
+### Community 101 - "Community 101"
 Cohesion: 0.10
 Nodes (20): PlayerProp, Player_Aiming, Player_Authorized, Player_CurrentWeapon, Player_Deaths, Player_Flags, Player_Ingame, Player_Ip (+12 more)
 
-### Community 101 - "Community 101"
+### Community 102 - "Community 102"
 Cohesion: 0.15
 Nodes (4): Vector, x, y, z
 
-### Community 102 - "Community 102"
+### Community 103 - "Community 103"
 Cohesion: 0.12
 Nodes (12): GetEngineFunctions(), GetEngineFunctions_Post(), GetEntityAPI2(), GetEntityAPI2_Post(), GetNewDLLFunctions(), GiveFnptrsToDll(), Meta_Detach(), Meta_Init() (+4 more)
 
-### Community 103 - "Community 103"
+### Community 104 - "Community 104"
 Cohesion: 0.11
 Nodes (18): hud_player_info_s, bottomcolor, model, name, packetloss, ping, spectator, thisplayer (+10 more)
 
-### Community 104 - "Community 104"
+### Community 105 - "Community 105"
 Cohesion: 0.11
 Nodes (4): CGlobalState, m_listCount, m_pList, m_SaveData
 
-### Community 105 - "Community 105"
+### Community 106 - "Community 106"
 Cohesion: 0.11
 Nodes (3): CRestore, m_global, m_precache
 
-### Community 106 - "Community 106"
+### Community 107 - "Community 107"
 Cohesion: 0.13
 Nodes (18): amx_ftoc(), cell, MF_AmxExec(), MF_AmxPush(), MF_CopyAmxMemory(), MF_FindScriptByAmx(), MF_FormatAmxString(), MF_GetAmxAddr() (+10 more)
 
-### Community 107 - "Community 107"
+### Community 108 - "Community 108"
 Cohesion: 0.14
 Nodes (13): GetEngineFunctions(), GetEngineFunctions_Post(), GetEntityAPI2(), GetEntityAPI2_Post(), GetNewDLLFunctions(), GetNewDLLFunctions_Post(), GetEngineFunctions(), GetEngineFunctions_Post() (+5 more)
 
-### Community 108 - "Community 108"
+### Community 109 - "Community 109"
 Cohesion: 0.11
 Nodes (19): uint16, Path, campEndX, campEndY, campStartX, campStartY, connectionFlags, connectionVelocity (+11 more)
 
-### Community 109 - "Community 109"
+### Community 110 - "Community 110"
 Cohesion: 0.11
 Nodes (19): Client_old, ent, flags, getWpOrigin, getWPTime, headHitBoxes, headOrigin, hearingDistance (+11 more)
 
-### Community 110 - "Community 110"
+### Community 111 - "Community 111"
 Cohesion: 0.19
 Nodes (12): AddLogEntry(), GetMapName(), GetWaypointDir(), Waypoint::AddPath(), Waypoint::CheckSubfolderFile(), Waypoint::EraseFromHardDisk(), Waypoint::Load(), Waypoint::LoadPathMatrix() (+4 more)
 
-### Community 111 - "Community 111"
+### Community 112 - "Community 112"
 Cohesion: 0.11
 Nodes (18): client_textmessage_s, a1, a2, b1, b2, effect, fadein, fadeout (+10 more)
 
-### Community 112 - "Community 112"
+### Community 113 - "Community 113"
 Cohesion: 0.12
 Nodes (14): event_args_t, event_func_t, event_player_t, game_event_t, hook_t, logmatch_func_t, MHook, event (+6 more)
 
-### Community 113 - "Community 113"
+### Community 114 - "Community 114"
 Cohesion: 0.11
 Nodes (17): hudtextparms_s, a1, a2, b1, b2, channel, effect, fadeinTime (+9 more)
 
-### Community 114 - "Community 114"
+### Community 115 - "Community 115"
 Cohesion: 0.10
 Nodes (18): DropInfo, dropLength, edge, landing, takeoff, used, walkLength, JumpInfo (+10 more)
 
-### Community 115 - "Community 115"
+### Community 116 - "Community 116"
 Cohesion: 0.18
 Nodes (6): uint32, uint64, Random, div_, state_, Singleton
 
-### Community 117 - "Community 117"
+### Community 118 - "Community 118"
 Cohesion: 0.12
 Nodes (16): jobs, update-graph, name, on, push, permissions, contents, branches (+8 more)
 
-### Community 119 - "Community 119"
+### Community 120 - "Community 120"
 Cohesion: 0.12
 Nodes (16): locksounds, bEOFLocked, bEOFUnlocked, flwaitSentence, flwaitSound, iLockedSentence, iUnlockedSentence, sLockedSentence (+8 more)
 
-### Community 120 - "Community 120"
+### Community 121 - "Community 121"
 Cohesion: 0.13
 Nodes (9): MHookList, endlist, hlist, mx_hlist, size, MUTEX_INIT(), MUTEX_LOCK(), MUTEX_T (+1 more)
 
-### Community 122 - "Community 122"
+### Community 123 - "Community 123"
 Cohesion: 0.14
 Nodes (14): ForwardExecType, ET_CONTINUE, ET_IGNORE, ET_STOP, ET_STOP2, MF_RegisterForward(), AllReLoad(), FN_ClientConnect_Post() (+6 more)
 
-### Community 123 - "Community 123"
+### Community 124 - "Community 124"
 Cohesion: 0.12
 Nodes (17): NetMsg, NETMSG_AMMOPICK, NETMSG_AMMOX, NETMSG_BARTIME, NETMSG_CURWEAPON, NETMSG_DAMAGE, NETMSG_HLTV, NETMSG_MONEY (+9 more)
 
-### Community 124 - "Community 124"
+### Community 125 - "Community 125"
 Cohesion: 0.12
 Nodes (7): NetworkMsg, m_bot, m_message, m_registerdMessages, m_state, NetworkMsg::Execute(), NetworkMsg::HandleMessageIfRequired()
 
-### Community 125 - "Community 125"
+### Community 126 - "Community 126"
 Cohesion: 0.12
 Nodes (17): hudtextparms_s, a1, a2, b1, b2, channel, effect, fadeinTime (+9 more)
 
-### Community 126 - "Community 126"
+### Community 127 - "Community 127"
 Cohesion: 0.18
 Nodes (4): ILoggerEngine, Logger, m_logFile, m_logger
 
-### Community 127 - "Community 127"
+### Community 128 - "Community 128"
 Cohesion: 0.14
 Nodes (12): Result, CANCEL, KEEP, LANDED, Update(), addUnique(), contains(), overlapRange() (+4 more)
 
-### Community 128 - "Community 128"
+### Community 129 - "Community 129"
 Cohesion: 0.12
 Nodes (16): rcHeightfieldLayer, areas, bmax, bmin, ch, cons, cs, height (+8 more)
-
-### Community 129 - "Community 129"
-Cohesion: 0.11
-Nodes (16): cvar_s, flags, name, next, string, value, mstudiobbox_s, bbmax (+8 more)
 
 ### Community 130 - "Community 130"
 Cohesion: 0.17
@@ -836,207 +837,207 @@ Nodes (8): PlaySound(), Waypoint::Add(), Waypoint::CreatePath(), Waypoint::Delet
 
 ### Community 147 - "Community 147"
 Cohesion: 0.18
-Nodes (9): edict_s, area, freetime, headnode, leafnums, num_leafs, pvPrivateData, serialnumber (+1 more)
+Nodes (11): CrouchFloorPolygon, floorOffset, floorX, floorZ, maxX, maxZ, minX, minZ (+3 more)
 
 ### Community 148 - "Community 148"
 Cohesion: 0.18
-Nodes (11): CrouchFloorPolygon, floorOffset, floorX, floorZ, maxX, maxZ, minX, minZ (+3 more)
-
-### Community 149 - "Community 149"
-Cohesion: 0.18
 Nodes (10): DirectLineGroup, dirX, dirZ, edges, DirectLineRef, edge, forward, poly (+2 more)
 
-### Community 150 - "Community 150"
+### Community 149 - "Community 149"
 Cohesion: 0.20
 Nodes (8): AMX_NATIVE_CALL amxx_runSypb(), LogToFile(), SyPBDataLoad(), ErrorWindows(), OnPluginsLoaded(), Amxx_AddLog(), Amxx_APIVersion(), Amxx_RunSypb()
 
-### Community 152 - "Community 152"
+### Community 151 - "Community 151"
 Cohesion: 0.24
 Nodes (9): CBaseEntity, globalentity_s, levelName, name, pNext, state, globalentity_t, GLOBALESTATE (+1 more)
 
-### Community 153 - "Community 153"
+### Community 152 - "Community 152"
 Cohesion: 0.20
 Nodes (3): NPCControl::SetSelectedAttackDamage(), NPCControl::SetSize(), NPCControl::SpawnClass()
 
-### Community 154 - "Community 154"
+### Community 153 - "Community 153"
 Cohesion: 0.20
 Nodes (9): DWORD, float32, float64, HINSTANCE, int64, int8, uint, uint8 (+1 more)
 
-### Community 155 - "Community 155"
+### Community 154 - "Community 154"
 Cohesion: 0.22
 Nodes (5): LanguageItem, original, translated, Localizer, m_langTab
 
-### Community 156 - "Community 156"
+### Community 155 - "Community 155"
 Cohesion: 0.20
 Nodes (10): FireDelay, maxFireBullets, minBurstPauseFactor, primaryBaseDelay, primaryMaxDelay, primaryMinDelay, secondaryBaseDelay, secondaryMaxDelay (+2 more)
 
-### Community 157 - "Community 157"
+### Community 156 - "Community 156"
 Cohesion: 0.20
 Nodes (10): PickupType, PICKTYPE_BUTTON, PICKTYPE_DEFUSEKIT, PICKTYPE_DROPPEDC4, PICKTYPE_GETENTITY, PICKTYPE_HOSTAGE, PICKTYPE_NONE, PICKTYPE_PLANTEDC4 (+2 more)
 
-### Community 158 - "Community 158"
+### Community 157 - "Community 157"
 Cohesion: 0.27
 Nodes (5): DotProduct(), operator*(), Vector2D, x, y
 
-### Community 159 - "Community 159"
+### Community 158 - "Community 158"
 Cohesion: 0.20
 Nodes (10): GameVars, GVAR_BUYTIME, GVAR_C4TIMER, GVAR_DEVELOPER, GVAR_FOOTSTEPS, GVAR_FREEZETIME, GVAR_FRIENDLYFIRE, GVAR_GRAVITY (+2 more)
 
-### Community 160 - "Community 160"
+### Community 159 - "Community 159"
 Cohesion: 0.22
 Nodes (4): MRegCmdList, endlist, mlist, size
 
-### Community 161 - "Community 161"
+### Community 160 - "Community 160"
 Cohesion: 0.22
 Nodes (4): MRegCvarList, endlist, size, vlist
 
-### Community 162 - "Community 162"
+### Community 161 - "Community 161"
 Cohesion: 0.22
 Nodes (9): NPC_ActionSequence, AS_ALL, AS_ATTACK, AS_ATTACK_GUN, AS_DAMAGE, AS_DEAD, AS_IDLE, AS_JUMP (+1 more)
 
-### Community 163 - "Community 163"
+### Community 162 - "Community 162"
 Cohesion: 0.22
 Nodes (9): rcLayerRegion, base, layerId, layers, neis, nlayers, nneis, ymax (+1 more)
 
-### Community 164 - "Community 164"
+### Community 163 - "Community 163"
 Cohesion: 0.25
 Nodes (7): amx_ctof(), AMX_NATIVE_CALL amxx_GetOriginPoint(), AMX_NATIVE_CALL amxx_SetBotLookAt(), AMX_NATIVE_CALL amxx_SetEnemy(), Amxx_GetOriginPoint(), Amxx_SetBotLookAt(), SwNPC_GetWaypointData()
 
-### Community 165 - "Community 165"
+### Community 164 - "Community 164"
 Cohesion: 0.22
 Nodes (9): AimDest, AIM_CAMP, AIM_ENEMY, AIM_ENTITY, AIM_GRENADE, AIM_LASTENEMY, AIM_NAVPOINT, AIM_OVERRIDE (+1 more)
 
-### Community 166 - "Community 166"
+### Community 165 - "Community 165"
 Cohesion: 0.22
 Nodes (9): ChatType, CHAT_DEAD, CHAT_HELLO, CHAT_KILL, CHAT_NOKW, CHAT_NUM, CHAT_PLANTBOMB, CHAT_TEAMATTACK (+1 more)
 
-### Community 167 - "Community 167"
+### Community 166 - "Community 166"
 Cohesion: 0.25
 Nodes (5): MRegCvar, data, index, plugid, status
 
-### Community 168 - "Community 168"
+### Community 167 - "Community 167"
 Cohesion: 0.25
 Nodes (8): amxx_module_info_s, author, libclass, library, logtag, name, reload, version
 
-### Community 169 - "Community 169"
+### Community 168 - "Community 168"
 Cohesion: 0.25
 Nodes (8): DirectStepEdgeCandidate, horizontalOffset, lowerEdge, lowerPoly, maximumHeightGap, overlapLength, upperEdge, upperPoly
 
-### Community 170 - "Community 170"
+### Community 169 - "Community 169"
 Cohesion: 0.25
 Nodes (8): Face, firstEdge, lightOffset, numEdges, plane, side, styles, texInfo
 
-### Community 171 - "Community 171"
+### Community 170 - "Community 170"
 Cohesion: 0.25
 Nodes (8): Model, firstFace, headNode, maxs, mins, numFaces, origin, visLeafs
 
-### Community 172 - "Community 172"
+### Community 171 - "Community 171"
 Cohesion: 0.25
 Nodes (8): amxx_module_info_s, author, libclass, library, logtag, name, reload, version
 
-### Community 173 - "Community 173"
+### Community 172 - "Community 172"
 Cohesion: 0.25
 Nodes (8): CollisionState, COSTATE_DUCK, COSTATE_JUMP, COSTATE_NOMOVE, COSTATE_PROBING, COSTATE_STRAFELEFT, COSTATE_STRAFERIGHT, COSTATE_UNDECIDED
 
-### Community 174 - "Community 174"
+### Community 173 - "Community 173"
 Cohesion: 0.25
 Nodes (8): MapType, MAP_AS, MAP_AWP, MAP_CS, MAP_DE, MAP_ES, MAP_FY, MAP_KA
 
-### Community 175 - "Community 175"
+### Community 174 - "Community 174"
 Cohesion: 0.25
 Nodes (8): StartMsg, CMENU_BUY, CMENU_CLASS, CMENU_IDLE, CMENU_RADIO, CMENU_SAY, CMENU_TEAM, CMENU_TEAMSAY
 
-### Community 176 - "Community 176"
+### Community 175 - "Community 175"
 Cohesion: 0.25
 Nodes (8): WeaponProperty, ammo1, ammo1Max, className, flags, id, position, slotID
 
-### Community 178 - "Community 178"
+### Community 177 - "Community 177"
 Cohesion: 0.29
 Nodes (7): cl_enginefuncs_s, pDemoAPI, pEfxAPI, pEventAPI, pNetAPI, pTriAPI, pVoiceTweak
 
-### Community 179 - "Community 179"
+### Community 178 - "Community 178"
 Cohesion: 0.29
 Nodes (6): client_sprite_s, hspr, iRes, rc, szName, szSprite
 
-### Community 180 - "Community 180"
+### Community 179 - "Community 179"
 Cohesion: 0.29
 Nodes (7): SCREENINFO_s, charWidths, iCharHeight, iFlags, iHeight, iSize, iWidth
 
-### Community 181 - "Community 181"
+### Community 180 - "Community 180"
 Cohesion: 0.29
 Nodes (4): MRegMsgList, endlist, mlist, size
 
-### Community 182 - "Community 182"
+### Community 181 - "Community 181"
 Cohesion: 0.29
 Nodes (7): ForwardParam, FP_ARRAY, FP_CELL, FP_DONE, FP_FLOAT, FP_STRING, FP_STRINGEX
 
-### Community 183 - "Community 183"
+### Community 182 - "Community 182"
 Cohesion: 0.29
 Nodes (5): NPCControl::RemoveAll(), NPCControl::RemoveNPC(), NPCControl::SelectAll(), NPCControl::SelectClass(), NPCControl::SelectTeam()
 
-### Community 184 - "Community 184"
+### Community 183 - "Community 183"
 Cohesion: 0.29
 Nodes (5): Color, alpha, blue, green, red
 
-### Community 185 - "Community 185"
+### Community 184 - "Community 184"
 Cohesion: 0.29
 Nodes (5): DirectLineHash, DirectLineKey, dx, dz, offset
 
-### Community 186 - "Community 186"
+### Community 185 - "Community 185"
 Cohesion: 0.29
 Nodes (5): DirectVertexHash, DirectVertexKey, x, y, z
 
-### Community 187 - "Community 187"
+### Community 186 - "Community 186"
 Cohesion: 0.29
 Nodes (7): ForwardParam, FP_ARRAY, FP_CELL, FP_DONE, FP_FLOAT, FP_STRING, FP_STRINGEX
 
-### Community 188 - "Community 188"
+### Community 187 - "Community 187"
 Cohesion: 0.38
 Nodes (3): BotControl::AddBot(), BotControl::AddBotAPI(), BotControl::MaintainBotQuota()
 
-### Community 189 - "Community 189"
+### Community 188 - "Community 188"
 Cohesion: 0.29
 Nodes (7): SayText, chatDelay, chatProbability, entityIndex, lastUsedSentences, sayText, timeNextChat
 
-### Community 190 - "Community 190"
+### Community 189 - "Community 189"
 Cohesion: 0.29
 Nodes (7): SensingState, STATE_HEARENEMY, STATE_PICKUPITEM, STATE_SEEINGENEMY, STATE_THROWEXPLODE, STATE_THROWFLASH, STATE_THROWSMOKE
 
-### Community 191 - "Community 191"
+### Community 190 - "Community 190"
 Cohesion: 0.29
 Nodes (5): Color, alpha, blue, green, red
 
-### Community 193 - "Community 193"
+### Community 192 - "Community 192"
 Cohesion: 0.33
 Nodes (5): client_data_s, fov, iWeaponBits, origin, viewangles
 
-### Community 194 - "Community 194"
+### Community 193 - "Community 193"
 Cohesion: 0.33
 Nodes (6): AMX_NATIVE_INFO, MF_AddNatives(), MF_AddNewNatives(), MF_AmxReRegister(), MF_OverrideNatives(), OnAmxxAttach()
 
-### Community 195 - "Community 195"
+### Community 194 - "Community 194"
 Cohesion: 0.33
 Nodes (6): DirectEdgeRef, edge, forward, highY, lowY, poly
 
-### Community 196 - "Community 196"
+### Community 195 - "Community 195"
 Cohesion: 0.33
 Nodes (6): NearDirectEdgeCandidate, error, leftEdge, leftPoly, rightEdge, rightPoly
 
-### Community 197 - "Community 197"
+### Community 196 - "Community 196"
 Cohesion: 0.33
 Nodes (6): AMX_NATIVE_INFO, MF_AddNatives(), MF_AddNewNatives(), MF_AmxReRegister(), MF_OverrideNatives(), OnAmxxAttach()
 
-### Community 198 - "Community 198"
+### Community 197 - "Community 197"
 Cohesion: 0.33
 Nodes (6): ForwardExecType, ET_CONTINUE, ET_IGNORE, ET_STOP, ET_STOP2, MF_RegisterForward()
 
-### Community 199 - "Community 199"
+### Community 198 - "Community 198"
 Cohesion: 0.33
 Nodes (6): LogLevel, LOG_DEFAULT, LOG_FATAL, LOG_IGNORE, LOG_MAKEWAYPOINT, LOG_WARNING
 
-### Community 200 - "Community 200"
+### Community 199 - "Community 199"
 Cohesion: 0.33
 Nodes (6): SkillDef, campEndDelay, campStartDelay, maxSurpriseTime, minSurpriseTime, recoilAmount
+
+### Community 200 - "Community 200"
+Cohesion: 0.33
+Nodes (6): cvar_s, flags, name, next, string, value
 
 ### Community 201 - "Community 201"
 Cohesion: 0.40
@@ -1068,45 +1069,49 @@ Nodes (5): LibType, LibType_Class, LibType_Library, MF_AddLibraries(), MF_FindLi
 
 ### Community 210 - "Community 210"
 Cohesion: 0.50
-Nodes (4): DirectObstacleEdgeRef, edge, forward, obstacle
+Nodes (3): memfgets(), TEXTURETYPE_Init(), NPCControl::NPCControl()
 
 ### Community 211 - "Community 211"
 Cohesion: 0.50
-Nodes (4): DirectTriangle, area, ownerId, v
+Nodes (4): DirectObstacleEdgeRef, edge, forward, obstacle
 
 ### Community 212 - "Community 212"
 Cohesion: 0.50
-Nodes (4): TexInfo, flags, mipTex, vecs
+Nodes (4): DirectTriangle, area, ownerId, v
 
 ### Community 213 - "Community 213"
 Cohesion: 0.50
-Nodes (4): dtSegInterval, ref, tmax, tmin
+Nodes (4): TexInfo, flags, mipTex, vecs
 
 ### Community 214 - "Community 214"
 Cohesion: 0.50
-Nodes (4): CollisionProbe, COPROBE_DUCK, COPROBE_JUMP, COPROBE_STRAFE
+Nodes (4): dtSegInterval, ref, tmax, tmin
 
 ### Community 215 - "Community 215"
 Cohesion: 0.50
-Nodes (4): FightStyle, FIGHT_NONE, FIGHT_STAY, FIGHT_STRAFE
+Nodes (4): CollisionProbe, COPROBE_DUCK, COPROBE_JUMP, COPROBE_STRAFE
 
 ### Community 216 - "Community 216"
 Cohesion: 0.50
-Nodes (4): GameVersion, CSVER_CSTRIKE, CSVER_CZERO, CSVER_VERYOLD
+Nodes (4): FightStyle, FIGHT_NONE, FIGHT_STAY, FIGHT_STRAFE
 
 ### Community 217 - "Community 217"
 Cohesion: 0.50
-Nodes (4): PathConnection, PATHCON_BOTHWAYS, PATHCON_INCOMING, PATHCON_OUTGOING
+Nodes (4): GameVersion, CSVER_CSTRIKE, CSVER_CZERO, CSVER_VERYOLD
 
 ### Community 218 - "Community 218"
 Cohesion: 0.50
+Nodes (4): PathConnection, PATHCON_BOTHWAYS, PATHCON_INCOMING, PATHCON_OUTGOING
+
+### Community 219 - "Community 219"
+Cohesion: 0.50
 Nodes (4): Personality, PERSONALITY_CAREFUL, PERSONALITY_NORMAL, PERSONALITY_RUSHER
 
-### Community 220 - "Community 220"
+### Community 221 - "Community 221"
 Cohesion: 0.67
 Nodes (3): EGON_FIRESTATE, FIRE_CHARGE, FIRE_OFF
 
-### Community 221 - "Community 221"
+### Community 222 - "Community 222"
 Cohesion: 0.67
 Nodes (3): CrouchCellRef, key, polygonIndex
 
@@ -1118,16 +1123,16 @@ Nodes (3): CrouchCellRef, key, polygonIndex
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Bot` connect `Community 0` to `Community 7`, `Community 8`, `Community 15`, `Community 17`, `Community 31`, `Community 34`, `Community 48`, `Community 50`, `Community 60`, `Community 61`, `Community 124`, `Community 157`, `Community 173`, `Community 189`, `Community 215`, `Community 218`?**
-  _High betweenness centrality (0.098) - this node is a cross-community bridge._
-- **Are the 6 inferred relationships involving `NPC` (e.g. with `TakeDamage()` and `NPCControl::BaseSequence()`) actually correct?**
-  _`NPC` has 6 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `Bot` connect `Community 0` to `Community 7`, `Community 8`, `Community 15`, `Community 17`, `Community 31`, `Community 47`, `Community 49`, `Community 60`, `Community 61`, `Community 73`, `Community 125`, `Community 156`, `Community 172`, `Community 188`, `Community 216`, `Community 219`?**
+  _High betweenness centrality (0.096) - this node is a cross-community bridge._
+- **Are the 7 inferred relationships involving `NPC` (e.g. with `TakeDamage()` and `NPCControl::AddNPC()`) actually correct?**
+  _`NPC` has 7 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `m_actMessageIndex`, `m_actualReactionTime`, `m_agressionLevel` to the rest of the system?**
   _2012 weakly-connected nodes found - possible missing edges._
 - **Should `Community 0` be split into smaller, more focused modules?**
   _Cohesion score 0.007768839435631406 - nodes in this community are weakly interconnected._
-- **Why does `NPC` connect `Community 1` to `Community 10`, `Community 16`, `Community 20`, `Community 23`, `Community 33`, `Community 44`, `Community 56`, `Community 77`, `Community 78`, `Community 153`, `Community 183`?**
-  _High betweenness centrality (0.070) - this node is a cross-community bridge._
+- **Why does `BOOL` connect `Community 69` to `Community 7`, `Community 8`, `Community 22`, `Community 33`, `Community 42`, `Community 54`, `Community 63`, `Community 73`, `Community 106`, `Community 123`, `Community 133`?**
+  _High betweenness centrality (0.068) - this node is a cross-community bridge._
 - **Are the 34 inferred relationships involving `dtNavMesh` (e.g. with `BuildConnectionDebugEndpoints()` and `.Build()`) actually correct?**
   _`dtNavMesh` has 34 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Community 1` be split into smaller, more focused modules?**
