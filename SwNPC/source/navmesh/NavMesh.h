@@ -178,9 +178,11 @@ namespace swnav
 		// Jump links are a separate overlay: they never add Detour polygons or links.
 		int FindJumpRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 			float cornerClearance, float maxSpeed, float jumpVelocity, float gravity,
-			float baselineRouteLength, JumpArcTest arcTest, void *context,
-			bool *partial, JumpInfo *jump) const;
+			float baselineRouteLength, bool *partial, JumpInfo *jump) const;
 		int JumpLinkCount(void) const { return static_cast<int>(m_jumpLinks.size()); }
+		// Refresh after external polygon validation, then apply one-time static-world arc tests.
+		void RebuildJumpLinks(void);
+		int FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context);
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 
@@ -227,7 +229,6 @@ namespace swnav
 		};
 
 		void RebuildCrouchLookup(void);
-		void RebuildJumpLinks(void);
 
 		dtNavMesh *m_mesh;
 		dtNavMeshQuery *m_query;
