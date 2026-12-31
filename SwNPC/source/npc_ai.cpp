@@ -1684,6 +1684,11 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			grounded, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
 		if (result == swjump::LANDED)
 		{
+			if (!m_jump.landingPushed)
+			{
+				PushJumpLandingBlockers(m_iEntity, pev->origin);
+				m_jump.landingPushed = true;
+			}
 			m_jump.active = false;
 			m_npcAS &= ~ASC_JUMP;
 			m_navPathTime = gpGlobals->time + 0.5f;
