@@ -864,8 +864,7 @@ namespace
 		for (int i = 1; i < gpGlobals->maxEntities; i++)
 		{
 			edict_t *other = INDEXENT(i);
-			// World/BSP geometry is intentionally not a horizontal blocker.
-			// The step probe uses its real hull only to climb low brush lips.
+			// This helper is for dynamic landing blockers; engine PUSHSTEP handles BSP collision.
 			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
 				other->v.solid == SOLID_BSP)
 				continue;
@@ -930,23 +929,7 @@ namespace
 		slot->until = gpGlobals->time + 0.25f;
 	}
 
-	bool OverlapsBody(edict_t *self, const Vector &origin)
-	{
-		const Vector mins = origin + self->v.mins - Vector(1.0f, 1.0f, 1.0f);
-		const Vector maxs = origin + self->v.maxs + Vector(1.0f, 1.0f, 1.0f);
-		for (int i = 1; i < gpGlobals->maxEntities; i++)
-		{
-			edict_t *other = INDEXENT(i);
-			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
-				other->v.solid == SOLID_BSP || !IsAlive(other)) continue;
-			if (!(other->v.flags & FL_CLIENT) && g_npcManager->IsSwNPC(other) == null) continue;
-			if (maxs.x > other->v.absmin.x && mins.x < other->v.absmax.x &&
-				maxs.y > other->v.absmin.y && mins.y < other->v.absmax.y &&
-				maxs.z > other->v.absmin.z && mins.z < other->v.absmax.z)
-				return true;
-		}
-		return false;
-	}
+	
 
 	bool PushDestinationIsClear(edict_t *mover, const Vector &destination, edict_t *jumper,
 		const std::vector<Blocker> &blockers)
@@ -1115,18 +1098,7 @@ namespace
 
 	bool IsWalkableStepSurface(const TraceResult &tr);
 
-	// A downward monster-hull trace follows world and BSP entity surfaces.
-	// Starting one step height above the candidate lets the NPC climb a curb
-	// and remain supported while walking across func_button / func_wall tops.
-	// Sample the actual foot footprint instead of a single center hull.
-	// Bridge planks can have small air seams that are narrower than the NPC;
-	// one ray may fall through a seam even though the remaining footprint is
-	// still supported. As with target support, use center plus four inner corners.
-	
 
-	// Synthetic navmesh support samples the NPC foot footprint. This is only
-	// used after physical world/BSP support fails.
-	
 
 	// Trace the actual NPC hull so world curbs and SOLID_BSP entities can trigger a step.
 	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to, int traceFlags, TraceResult &tr)
@@ -1143,9 +1115,7 @@ namespace
 			(FNullEnt(tr.pHit) || tr.pHit == INDEXENT(0) || tr.pHit->v.solid == SOLID_BSP);
 	}
 
-	// Adapt the archived branch's tested StepUp probe to the noclip mover.
-	// Terrain-only traces deliberately ignore monsters; actor collision remains
-	// a separate explicit check after the step has been resolved.
+	// Actor-aware hull trace: StepUp only accepts BSP hits, while PUSHSTEP resolves actors.
 	struct NPCStepTrace
 	{
 		edict_t *entity;
@@ -1303,8 +1273,6 @@ namespace
 
 
 
-// Custom substep movement keeps noclip vertical physics, but hull-traces
-// horizontal movement against BSP geometry and resolves low steps explicitly.
 // Run before engine physics each frame. PUSHSTEP handles ordinary walls,
 // sliding, gravity and actor collisions; this probe only climbs low BSP lips.
 void NPC::StepUp(void)
@@ -1740,6 +1708,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				if (!m_jump.walk)
 				{
 					StartPlayerPushes(blockers);
+					HoldZone(this, Vector(m_jump.landing.x, m_jump.landing.y, 0.0f),
+						pev->maxs.x + 8.0f, m_jump.landing.z);
 					pev->velocity.z = NavMeshJumpVelocity();
 					pev->flags &= ~FL_ONGROUND;
 					pev->groundentity = null;
