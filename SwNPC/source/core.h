@@ -117,6 +117,8 @@ private:
 	swdrop::State m_drop;
 	float m_dropSearchTime;
 	swjump::State m_jump;
+	swnav::JumpSearchDiagnostics m_jumpDiagnostics;
+	int m_jumpDiagnosticState;
 	float m_jumpSearchTime;
 	bool m_ghost;            // Not solid while somebody overlaps after a jump.
 	float m_jumpGhostUntil;

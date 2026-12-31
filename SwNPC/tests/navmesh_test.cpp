@@ -4,6 +4,7 @@
 #include "../source/drop_move.h"
 #include "../source/push_plan.h"
 #include "../source/jump_move.h"
+#include "../source/step_move.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -663,9 +664,10 @@ static void RunJumpTests()
 		const int walkCount = built ? mesh.FindPath(start, goal, ordinary, 32,
 			0.0f, &walkPartial) : 0;
 		swnav::JumpInfo jump = swnav::JumpInfo();
+		swnav::JumpSearchDiagnostics routeDiagnostics;
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 260.0f, 270.0f, 800.0f, -1.0f,
-			&partial, &jump) : 0;
+			&partial, &jump, &routeDiagnostics) : 0;
 		int jumpIndex = -1;
 		for (int i = 0; i < count; i++)
 			if (route[i].jump) jumpIndex = i;
@@ -680,6 +682,8 @@ static void RunJumpTests()
 			"jump route: valid equal-height gap creates a landing waypoint");
 		Check(jump.used && jump.horizontalSpeed * 1.05f <= 260.0f,
 			"jump route: per-NPC speed is sufficient with a safety margin");
+		Check(routeDiagnostics.totalLinks >= safeLinks && routeDiagnostics.accepted == 1,
+			"jump diagnostics: selected route reports available links and acceptance");
 
 		swnav::JumpInfo noShortcut;
 		const int noShortcutCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
@@ -688,20 +692,44 @@ static void RunJumpTests()
 			"jump route: a shorter safe walking route is never traded for a jump");
 
 		swnav::JumpInfo tooSlow = swnav::JumpInfo();
+		swnav::JumpSearchDiagnostics slowDiagnostics;
 		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, jump.horizontalSpeed, 270.0f, 800.0f, -1.0f, &partial, &tooSlow) : 0;
-		Check(slowCount == 0 && !tooSlow.used,
-			"jump route: NPC below the required speed cannot use the jump");
+			0.0f, jump.horizontalSpeed, 270.0f, 800.0f, -1.0f, &partial, &tooSlow,
+			&slowDiagnostics) : 0;
+		Check(slowCount == 0 && !tooSlow.used && slowDiagnostics.speedRejected > 0,
+			"jump diagnostics: an insufficient NPC speed is reported as rejected");
+
+		// A 96-unit opening remains reachable at 220 speed with the current
+		// vertical impulse, gravity and takeoff/landing insets.
+		Map m220;
+		m220.Floor(-256, -128, -48, 128, 0);
+		m220.Floor(48, -128, 256, 128, 0);
+		NavMesh mesh220;
+		const bool built220 = BuildDirect(m220, mesh220);
+		if (built220)
+			mesh220.FilterJumpLinks(270.0f, 800.0f, AcceptSyntheticJump, 0);
+		const Point start220 = { -180, 0, 0 }, goal220 = { 180, 0, 0 };
+		swnav::JumpInfo jump220 = swnav::JumpInfo();
+		swnav::JumpSearchDiagnostics diagnostics220;
+		const int count220 = built220 ? mesh220.FindJumpRoute(start220, goal220, route, 32,
+			0.0f, 220.0f, 270.0f, 800.0f, -1.0f, &partial, &jump220,
+			&diagnostics220) : 0;
+		Check(count220 >= 3 && jump220.used && !jump220.walk &&
+			jump220.horizontalSpeed * 1.05f <= 220.0f,
+			"jump route: a reachable gap is planned at the zombie's 220 speed");
 
 		NavMesh rejectedMesh;
 		const bool rejectedBuilt = BuildDirect(m, rejectedMesh);
 		const int rejectedLinks = rejectedBuilt ? rejectedMesh.FilterJumpLinks(270.0f, 800.0f,
 			RejectSyntheticJump, 0) : -1;
 		swnav::JumpInfo rejected = swnav::JumpInfo();
+		swnav::JumpSearchDiagnostics noLinkDiagnostics;
 		const int rejectedCount = rejectedBuilt ? rejectedMesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 320.0f, 270.0f, 800.0f, -1.0f, &partial, &rejected) : 0;
-		Check(rejectedBuilt && rejectedLinks == 0 && rejectedCount == 0 && !rejected.used,
-			"jump route: failed one-time static arc validation removes an unsafe link");
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f, &partial, &rejected,
+			&noLinkDiagnostics) : 0;
+		Check(rejectedBuilt && rejectedLinks == 0 && rejectedCount == 0 && !rejected.used &&
+			noLinkDiagnostics.totalLinks == 0,
+			"jump diagnostics: a route with no surviving links reports no links");
 
 		PathPoint after[32];
 		bool afterPartial = false;
@@ -1039,11 +1067,18 @@ static void RunStrideTests()
 {
 	const Point from = { 0, 0, 0 }, to = { 300, 0, 0 };
 	const GapFloor none = { 0, 0 }, narrow = { 24, 0 }, hull = { 34, 0 },
-		wide = { 100, 0 }, huge = { 1000, 0 }, ledge = { 0, -64 }, step = { 8, -16 };
+		configurable = { 44, 0 }, wide = { 100, 0 }, huge = { 1000, 0 },
+		ledge = { 0, -64 }, step = { 8, -16 };
 	Check(swjump::CanStride(from, to, none) && swjump::CanStride(from, to, narrow) &&
 		swjump::CanStride(from, to, step), "stride: floor, slits and steps are walked");
 	Check(!swjump::CanStride(from, to, hull) && !swjump::CanStride(from, to, wide),
-		"stride: a gap a player fits into is not walked");
+		"stride: a gap wider than the default 30-unit limit is not walked");
+	Check(swjump::CanStride(from, to, hull, 40.0f) &&
+		!swjump::CanStride(from, to, configurable, 40.0f),
+		"stride: configured 40-unit limit accepts 34 and rejects 44");
+	swnav::JumpSettings walkSettings;
+	Check(fabsf(walkSettings.maxWalkGap - 30.0f) < 0.01f,
+		"stride: jump settings default to a 30-unit walk-gap limit");
 	Check(!swjump::CanStride(from, to, huge) && !swjump::CanStride(from, to, ledge),
 		"stride: no far floor, or a drop, is not walked");
 	// The same openings crossed at an angle are wider along the way.
@@ -1095,6 +1130,13 @@ int main(int argc, char **argv)
 	RunGapTests();
 	RunKeepOutTests();
 	RunStrideTests();
+	Check(!swstep::CanContinueWithoutSupport(true, false, false),
+		"grounded movement: unsupported horizontal steps are rejected");
+	Check(swstep::CanContinueWithoutSupport(true, false, true),
+		"grounded movement: a committed jump/drop may leave support");
+	Check(swstep::CanContinueWithoutSupport(true, true, false) &&
+		swstep::CanContinueWithoutSupport(false, false, false),
+		"grounded movement: supported steps and airborne movement remain allowed");
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();

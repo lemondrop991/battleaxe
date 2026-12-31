@@ -7467,12 +7467,21 @@ namespace swnav
 
 	int NavMesh::FindJumpRoute(const Point &start, const Point &goal, PathPoint *out,
 		int maxPoints, float cornerClearance, float maxSpeed, float jumpVelocity,
-		float gravity, float baselineRouteLength, bool *partial, JumpInfo *jump) const
+		float gravity, float baselineRouteLength, bool *partial, JumpInfo *jump,
+		JumpSearchDiagnostics *diagnostics) const
 	{
 		if (partial)
 			*partial = false;
 		if (jump)
 			*jump = JumpInfo();
+		if (diagnostics)
+		{
+			*diagnostics = JumpSearchDiagnostics();
+			diagnostics->totalLinks = static_cast<int>(m_jumpLinks.size());
+			for (size_t i = 0; i < m_jumpLinks.size(); i++)
+				if (m_jumpLinks[i].walk)
+					diagnostics->walkableLinks++;
+		}
 		// Navigation currently stores at most 32 waypoints per NPC.
 		if (maxPoints > 32)
 			maxPoints = 32;
@@ -7497,22 +7506,41 @@ namespace swnav
 		{
 			const JumpLinkInfo &link = m_jumpLinks[i];
 			if (fabsf(link.landing.z - link.takeoff.z) > m_jumpSettings.maxHeightDifference)
+			{
+				if (diagnostics) diagnostics->otherRejected++;
 				continue;
+			}
 
 			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
 				jumpVelocity, gravity);
 			if (flightTime <= 0.0f)
+			{
+				if (diagnostics) diagnostics->otherRejected++;
 				continue;
+			}
 			const float requiredSpeed = link.horizontalDistance / flightTime;
-			if (!link.walk && (link.horizontalDistance < m_jumpSettings.minDistance ||
-				requiredSpeed * 1.05f > maxSpeed || requiredSpeed < m_jumpSettings.minHorizontalSpeed))
+			if (diagnostics && requiredSpeed > diagnostics->highestRequiredSpeed)
+				diagnostics->highestRequiredSpeed = requiredSpeed;
+			if (!link.walk && link.horizontalDistance < m_jumpSettings.minDistance)
+			{
+				if (diagnostics) diagnostics->otherRejected++;
 				continue;
+			}
+			if (!link.walk && (requiredSpeed * 1.05f > maxSpeed ||
+				requiredSpeed < m_jumpSettings.minHorizontalSpeed))
+			{
+				if (diagnostics) diagnostics->speedRejected++;
+				continue;
+			}
 
 			const float lowerBound = PointDistance(start, link.takeoff) +
 				link.horizontalDistance + PointDistance(link.landing, goal);
 			if (baselineRouteLength >= 0.0f &&
 				lowerBound >= baselineRouteLength - m_jumpSettings.routeSaving)
+			{
+				if (diagnostics) diagnostics->routeRejected++;
 				continue;
+			}
 
 			int insert = candidateCount;
 			if (insert == candidateLimit)
@@ -7532,6 +7560,9 @@ namespace swnav
 			candidates[insert].index = i;
 			candidates[insert].lowerBound = lowerBound;
 		}
+
+		if (diagnostics)
+			diagnostics->candidateLinks = candidateCount;
 
 		const float initialDistance = PointDistance(start, goal);
 		float bestScore = baselineRouteLength >= 0.0f ?
@@ -7567,13 +7598,19 @@ namespace swnav
 			const int approachCount = FindPath(start, link.takeoff, approach,
 				maxPoints - 1, cornerClearance, &approachPartial);
 			if (approachCount < 1 || approachPartial)
+			{
+				if (diagnostics) diagnostics->approachRejected++;
 				continue;
+			}
 
 			const Point &lastApproach = approach[approachCount - 1].pos;
 			if (fabsf(lastApproach.x - link.takeoff.x) > 8.0f ||
 				fabsf(lastApproach.y - link.takeoff.y) > 8.0f ||
 				fabsf(lastApproach.z - link.takeoff.z) > 8.0f)
+			{
+				if (diagnostics) diagnostics->approachRejected++;
 				continue;
+			}
 
 			bool crouchOnApproach = false;
 			float approachLength = 0.0f;
@@ -7584,12 +7621,18 @@ namespace swnav
 					approachLength += PointDistance(approach[point - 1].pos, approach[point].pos);
 			}
 			if (crouchOnApproach)
+			{
+				if (diagnostics) diagnostics->approachRejected++;
 				continue;
+			}
 
 			const int continuationCount = FindPath(link.landing, goal, continuation,
 				maxPoints, cornerClearance, &continuationPartial);
 			if (continuationCount < 1 || continuation[0].crouch)
+			{
+				if (diagnostics) diagnostics->landingRejected++;
 				continue;
+			}
 
 			float continuationLength = 0.0f;
 			for (int point = 1; point < continuationCount; point++)
@@ -7598,12 +7641,18 @@ namespace swnav
 			const float remaining = continuationPartial ?
 				PointDistance(continuation[continuationCount - 1].pos, goal) : 0.0f;
 			if (continuationPartial && remaining >= bestRemaining)
+			{
+				if (diagnostics) diagnostics->landingRejected++;
 				continue;
+			}
 
 			const float routeScore = approachLength + horizontalDistance +
 				continuationLength + remaining;
 			if (routeScore >= bestScore)
+			{
+				if (diagnostics) diagnostics->routeRejected++;
 				continue;
+			}
 
 			bestCount = 0;
 			for (int point = 0; point < approachCount && bestCount < maxPoints; point++)
@@ -7648,6 +7697,8 @@ namespace swnav
 			chosen.routeLength = routeScore;
 		}
 
+		if (diagnostics)
+			diagnostics->accepted = found ? 1 : 0;
 		if (!found)
 			return 0;
 		for (int i = 0; i < bestCount; i++)

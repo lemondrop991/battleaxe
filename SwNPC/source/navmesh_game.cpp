@@ -104,6 +104,8 @@ NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_horizontal_speed", "0", s_jumpMinHorizon
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_speed_scale", "1", s_jumpMaxSpeedScale);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_links", "16384", s_jumpMaxLinks);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_candidates", "16", s_jumpMaxCandidates);
+// Maximum opening width that can be walked across; wider gaps require a jump.
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_walk_gap", "30", s_jumpMaxWalkGap);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_enabled", "1", s_jumpPushEnabled);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_players", "1", s_jumpPushPlayers);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_npcs", "1", s_jumpPushNpcs);
@@ -206,6 +208,7 @@ static swnav::JumpSettings ReadJumpSettings(void)
 	s.speedScale = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxSpeedScaleName), 0.1f, 3.0f);
 	s.maxLinks = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxLinksName), 1, 16384);
 	s.maxRouteCandidates = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxCandidatesName), 1, 128);
+	s.maxWalkGap = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxWalkGapName), 0.0f, 128.0f);
 	return s;
 }
 
@@ -270,6 +273,7 @@ static void PrintJumpSettings(void)
 {
 	const swnav::JumpSettings s = ReadJumpSettings();
 	ALERT(at_console, "[NavMesh Jump] edge_min %.1f, distance %.1f..%.1f, edge_spacing %.1f, probe %.1f/%.1f\n", s.minEdgeLength, s.minDistance, s.maxDiscoveryDistance, s.edgeSampleSpacing, s.probeStartDistance, s.probeStep);
+	ALERT(at_console, "[NavMesh Jump] max_walk_gap %.1f (wider gaps require a jump)\n", s.maxWalkGap);
 	ALERT(at_console, "[NavMesh Jump] inset %.1f/%.1f, edge_clearance %.1f/%.1f, probe_extents %.1f/%.1f and %.1f/%.1f\n", s.takeoffInset, s.landingInset, s.takeoffEdgeClearance, s.landingEdgeClearance, s.takeoffProbeHorizontal, s.takeoffProbeVertical, s.landingProbeHorizontal, s.landingProbeVertical);
 	ALERT(at_console, "[NavMesh Jump] velocity %.1f, max_speed_scale %.2f, min_speed %.1f, height_delta %.1f, arc_spacing %.1f, hull_offset %.1f\n", s.jumpVelocity, s.speedScale, s.minHorizontalSpeed, s.maxHeightDifference, s.arcSampleSpacing, s.arcHullOffset);
 	ALERT(at_console, "[NavMesh Jump] route_saving %.1f, max_links %d, max_candidates %d\n", s.routeSaving, s.maxLinks, s.maxRouteCandidates);
@@ -458,6 +462,7 @@ void NavMeshReset(void)
 	REGISTER_JUMP_CVAR(s_jumpMaxSpeedScale);
 	REGISTER_JUMP_CVAR(s_jumpMaxLinks);
 	REGISTER_JUMP_CVAR(s_jumpMaxCandidates);
+	REGISTER_JUMP_CVAR(s_jumpMaxWalkGap);
 	REGISTER_JUMP_CVAR(s_jumpPushEnabled);
 	REGISTER_JUMP_CVAR(s_jumpPushPlayers);
 	REGISTER_JUMP_CVAR(s_jumpPushNpcs);
@@ -517,6 +522,7 @@ struct StaticJumpArcContext
 	float maxHeightDifference;
 	float sampleSpacing;
 	float hullOffset;
+	float maxWalkGap;
 };
 
 static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
@@ -590,8 +596,8 @@ struct StrideFloor
 // Gaps too narrow to fall into are walked instead of jumped.
 static bool CanWalkAcross(const swnav::Point &takeoff, const swnav::Point &landing, void *context)
 {
-	(void)context;
-	if (!swjump::CanStride(takeoff, landing, StrideFloor()))
+	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
+	if (!settings || !swjump::CanStride(takeoff, landing, StrideFloor(), settings->maxWalkGap))
 		return false;
 	// Nothing in the way of a standing player at step height.
 	const float high = (takeoff.z > landing.z ? takeoff.z : landing.z) + 54.0f;
@@ -610,6 +616,7 @@ static int FilterStaticJumpLinks(void)
 	context.maxHeightDifference = jump.maxHeightDifference;
 	context.sampleSpacing = jump.arcSampleSpacing;
 	context.hullOffset = jump.arcHullOffset;
+	context.maxWalkGap = jump.maxWalkGap;
 	if (context.gravity <= 1.0f) return 0;
 	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context, CanWalkAcross);
 }

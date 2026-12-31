@@ -4,6 +4,20 @@
 #include <vector>
 #include "step_move.h"
 
+enum NPCJumpDiagnosticState
+{
+	NPC_JUMP_DIAG_IDLE = 0,
+	NPC_JUMP_DIAG_NO_LINKS,
+	NPC_JUMP_DIAG_NO_ROUTE,
+	NPC_JUMP_DIAG_WALK_ROUTE,
+	NPC_JUMP_DIAG_ROUTE_READY,
+	NPC_JUMP_DIAG_COMMIT_BLOCKED,
+	NPC_JUMP_DIAG_LAUNCHED,
+	NPC_JUMP_DIAG_WALKING,
+	NPC_JUMP_DIAG_LANDED,
+	NPC_JUMP_DIAG_CANCELLED
+};
+
 NPC::NPC(const char *className, const char *modelName, float maxHealth, float maxSpeed, int team)
 {
 	NewNPCSetting();
@@ -137,6 +151,8 @@ void NPC::ResetNPC(void)
 	m_drop = swdrop::State();
 	m_dropSearchTime = -1.0f;
 	m_jump = swjump::State();
+	m_jumpDiagnostics = swnav::JumpSearchDiagnostics();
+	m_jumpDiagnosticState = NPC_JUMP_DIAG_IDLE;
 	m_jumpSearchTime = -1.0f;
 	m_ghost = false;
 	m_jumpGhostUntil = -1.0f;
@@ -1446,29 +1462,42 @@ namespace
 	}
 
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
-		bool wasGrounded, bool ignoreDynamicEntities, Vector &result, bool &isGrounded)
+		bool wasGrounded, bool ignoreDynamicEntities, bool allowUnsupported,
+		Vector &result, bool &isGrounded)
 	{
 		const Vector candidate = from + offset;
 		result = candidate;
 		isGrounded = false;
 
+		bool stepped = false;
 		if (wasGrounded)
 		{
-			// First use the same up/forward/down hull step probe as the archived
-			// PUSHSTEP mover. It follows the real brush collision shape instead
-			// of guessing a top from the brush's world-space AABB.
-			Vector stepped;
-			if (TryStepUpBrush(self, from, offset, stepped, ignoreDynamicEntities))
+			// Preserve the custom step-up probe, but do not let failed support
+			// checks turn a normal grounded walk into an unplanned fall.
+			Vector stepResult;
+			if (TryStepUpBrush(self, from, offset, stepResult, ignoreDynamicEntities))
 			{
-				result = stepped;
+				result = stepResult;
 				isGrounded = true;
+				stepped = true;
 			}
-			else
+		}
+
+		if (!stepped)
+		{
+			// MOVETYPE_NOCLIP remains for custom vertical physics, but each
+			// horizontal substep now sweeps the real NPC hull against BSP geometry.
+			// The caller's axis fallback provides wall sliding around corners.
+			TraceResult worldTrace;
+			TraceNPCStepHull(self, from + Vector(0.0f, 0.0f, 1.0f),
+				candidate + Vector(0.0f, 0.0f, 1.0f), ignore_monsters, worldTrace);
+			if (worldTrace.fStartSolid || worldTrace.fAllSolid || worldTrace.flFraction < 0.999f)
+				return false;
+
+			if (wasGrounded)
 			{
-				// Ordinary noclip travel follows physical floor samples and uses
-				// the navmesh only for small synthetic bridge seams.
-				// A descent larger than normal step height must become a real
-				// gravity-driven fall rather than snapping to a lower support.
+				// Ordinary travel follows real floor support, with navmesh support
+				// retained only for narrow synthetic seams.
 				isGrounded = FindWalkableSupport(self, candidate, from, result,
 					17.0f, 17.0f);
 				if (!isGrounded)
@@ -1477,11 +1506,10 @@ namespace
 				if (!isGrounded && FindNavMeshSupport(self, candidate, result,
 					12.0f, 17.5f, 17.0f))
 					isGrounded = true;
+				if (!swstep::CanContinueWithoutSupport(wasGrounded, isGrounded, allowUnsupported))
+					return false;
 			}
 		}
-
-		// This mover is intentionally noclip against world/BSP geometry. Only
-		// dynamic non-BSP solid entities are checked as movement blockers.
 		if (!ignoreDynamicEntities && NPCOverlapsSolidEntity(self, result))
 			return false;
 
@@ -1491,8 +1519,8 @@ namespace
 
 
 
-// Move horizontally in noclip while following world/BSP floor support.
-// Dynamic non-BSP solid entities remain explicit movement blockers.
+// Custom substep movement keeps noclip vertical physics, but hull-traces
+// horizontal movement against BSP geometry and resolves low steps explicitly.
 void NPC::MoveIgnoringWorld(void)
 {
 	if (!m_workNPC || FNullEnt(m_iEntity) || !IsAlive(m_iEntity))
@@ -1512,6 +1540,8 @@ void NPC::MoveIgnoringWorld(void)
 	bool grounded = (pev->flags & FL_ONGROUND) != 0 && m_worldClipVerticalVelocity <= 0.1f;
 	const bool leaping = m_jump.active && m_jump.launched && !m_jump.walk;
 	const bool ignoreDynamicEntities = leaping || m_ghost;
+	const bool allowUnsupported = (m_jump.active && m_jump.launched && m_jump.walk) ||
+		(m_drop.active && m_drop.leaving);
 
 	if (frameTime > 0.0f && m_moveSpeed > 0.0f && m_waitLadderTime <= gpGlobals->time)
 	{
@@ -1535,7 +1565,7 @@ void NPC::MoveIgnoringWorld(void)
 			{
 				Vector candidate;
 				bool candidateGrounded = false;
-				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded, ignoreDynamicEntities, candidate, candidateGrounded);
+				bool moved = ResolveNPCMove(m_iEntity, position, step, grounded, ignoreDynamicEntities, allowUnsupported, candidate, candidateGrounded);
 
 				if (!moved)
 				{
@@ -1544,9 +1574,9 @@ void NPC::MoveIgnoringWorld(void)
 					Vector xCandidate, yCandidate;
 					bool xGrounded = false, yGrounded = false;
 					const bool xClear = fabsf(step.x) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, xStep, grounded, ignoreDynamicEntities, xCandidate, xGrounded);
+						ResolveNPCMove(m_iEntity, position, xStep, grounded, ignoreDynamicEntities, allowUnsupported, xCandidate, xGrounded);
 					const bool yClear = fabsf(step.y) > 0.001f &&
-						ResolveNPCMove(m_iEntity, position, yStep, grounded, ignoreDynamicEntities, yCandidate, yGrounded);
+						ResolveNPCMove(m_iEntity, position, yStep, grounded, ignoreDynamicEntities, allowUnsupported, yCandidate, yGrounded);
 
 					if (xClear && yClear)
 					{
@@ -1894,12 +1924,14 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		{
 			if (!m_jump.walk && !m_jump.landingPushed)
 				PushJumpLandingBlockers(m_iEntity, pev->origin);
+			m_jumpDiagnosticState = NPC_JUMP_DIAG_LANDED;
 			m_npcAS &= ~ASC_JUMP;
 			m_jump.active = false;
 			m_navPathTime = gpGlobals->time + 0.5f;
 		}
 		else if (result == swjump::CANCEL)
 		{
+			m_jumpDiagnosticState = NPC_JUMP_DIAG_CANCELLED;
 			m_jump.active = false;
 			m_npcAS &= ~ASC_JUMP;
 			m_navPathTime = -1.0f;
@@ -1999,12 +2031,19 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
 						NavMeshCornerClearance(), m_jumpMaxSpeed * NavMeshJumpMaxSpeedScale(),
 						NavMeshJumpVelocity(),
-						gravity, baselineLength, &jumpPartial, &jump) : 0;
-				// Don't pick a jump onto people who have nowhere safe to go.
+						gravity, baselineLength, &jumpPartial, &jump, &m_jumpDiagnostics) : 0;
+				if (gravity <= 1.0f)
+					m_jumpDiagnostics = swnav::JumpSearchDiagnostics();
+				// Don't select a jump landing on actors who have nowhere safe to move.
 				std::vector<Blocker> blockers;
-				if (jump.used && jumpCount >= 2 && (jump.walk || PlanLandingPush(m_iEntity,
-					Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers)))
+				const bool jumpRouteFound = jump.used && jumpCount >= 2;
+				bool landingSafe = jumpRouteFound && jump.walk;
+				if (jumpRouteFound && !jump.walk)
+					landingSafe = PlanLandingPush(m_iEntity,
+						Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers);
+				if (jumpRouteFound && landingSafe)
 				{
+					m_jumpDiagnosticState = jump.walk ? NPC_JUMP_DIAG_WALK_ROUTE : NPC_JUMP_DIAG_ROUTE_READY;
 					for (int point = 0; point < jumpCount; point++)
 						m_navPath[point] = jumpPath[point];
 					m_navPathCount = jumpCount;
@@ -2027,7 +2066,11 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 							(pev->maxspeed > 50.0f ? pev->maxspeed : 50.0f);
 				}
 				else
+				{
+					m_jumpDiagnosticState = jumpRouteFound ? NPC_JUMP_DIAG_COMMIT_BLOCKED :
+						(m_jumpDiagnostics.totalLinks == 0 ? NPC_JUMP_DIAG_NO_LINKS : NPC_JUMP_DIAG_NO_ROUTE);
 					m_jumpSearchTime = gpGlobals->time + 1.0f;
+				}
 			}
 		}
 	}
@@ -2072,6 +2115,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			{
 				// No safe room: walk another way, or wait here and look again.
 				m_jump.active = false;
+				m_jumpDiagnosticState = NPC_JUMP_DIAG_COMMIT_BLOCKED;
 				m_jumpSearchTime = gpGlobals->time + 4.0f;
 				m_navPathTime = -1.0f;
 				m_destOrigin = pev->origin;
@@ -2081,6 +2125,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			if (atTakeoff)
 			{
 				m_jump.launched = true;
+				m_jumpDiagnosticState = m_jump.walk ? NPC_JUMP_DIAG_WALKING : NPC_JUMP_DIAG_LAUNCHED;
 				if (!m_jump.walk)
 				{
 					StartPlayerPushes(blockers);
@@ -2149,8 +2194,8 @@ void NPC::CheckStuck(float oldSpeed)
 		m_jumpSearchTime = gpGlobals->time + 5.0f;
 	}
 
-	// World walls are intentionally non-blocking for NPC movement. Do not
-	// turn a wall hit into an automatic jump; entity obstacles trigger repathing.
+	// BSP walls are resolved with step-up and axis sliding. If fully blocked,
+	// stuck recovery invalidates the current route and replans; walls are not gaps.
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
 	m_navMeshMove = false;
@@ -2546,13 +2591,30 @@ void NPC::DebugModeMsg(void)
 		mins.x, mins.y, mins.z, maxs.x, maxs.y, maxs.z,
 		IsOnFloor(m_iEntity) ? "yes" : "no", (pev->flags & FL_DUCKING) ? "yes" : "no",
 		enemyName, !FNullEnt(m_enemy) ? ENTINDEX(m_enemy) : 0, targetDistance);
+	const char *jumpState = "idle";
+	switch (m_jumpDiagnosticState)
+	{
+	case NPC_JUMP_DIAG_NO_LINKS: jumpState = "no links"; break;
+	case NPC_JUMP_DIAG_NO_ROUTE: jumpState = "route rejected"; break;
+	case NPC_JUMP_DIAG_WALK_ROUTE: jumpState = "walk route"; break;
+	case NPC_JUMP_DIAG_ROUTE_READY: jumpState = "jump planned"; break;
+	case NPC_JUMP_DIAG_COMMIT_BLOCKED: jumpState = "commit blocked"; break;
+	case NPC_JUMP_DIAG_LAUNCHED: jumpState = "jump launched"; break;
+	case NPC_JUMP_DIAG_WALKING: jumpState = "walking gap"; break;
+	case NPC_JUMP_DIAG_LANDED: jumpState = "landed"; break;
+	case NPC_JUMP_DIAG_CANCELLED: jumpState = "cancelled"; break;
+	default: break;
+	}
 	_snprintf(panel[3], sizeof(panel[3]) - 1,
-		"Enemy vis: %s | Pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f\nNav: %s mode %d polys %d | Path %d/%d | Next %.0f %.0f %.0f | Dist %.1f",
+		"Enemy vis: %s | Pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f\nNav: %s %d polys | Path %d/%d | Jump %s L%d W%d S%d A%d D%d R%.0f",
 		!FNullEnt(m_enemy) && IsEnemyViewable(m_enemy) ? "yes" : "no",
 		enemyOrigin.x, enemyOrigin.y, enemyOrigin.z,
 		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z,
-		g_navMesh.IsLoaded() ? "ready" : "missing", NavMeshMode(), g_navMesh.PolyCount(),
-		m_navPathIndex, m_navPathCount, nextPoint.x, nextPoint.y, nextPoint.z, waypointDistance);
+		g_navMesh.IsLoaded() ? "ready" : "missing", g_navMesh.PolyCount(),
+		m_navPathIndex, m_navPathCount, jumpState, m_jumpDiagnostics.totalLinks,
+		m_jumpDiagnostics.walkableLinks, m_jumpDiagnostics.speedRejected,
+		m_jumpDiagnostics.approachRejected, m_jumpDiagnostics.landingRejected,
+		m_jumpDiagnostics.highestRequiredSpeed);
 
 	for (int i = 0; i < 4; i++)
 	{

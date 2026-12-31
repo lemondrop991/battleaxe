@@ -15,6 +15,14 @@ namespace swstep
 	// treads the probe does not reach the riser after next.
 	const float STEP_FORWARD = 4.0f;
 
+	// Unsupported horizontal movement is legal only after an explicit route
+	// commitment (a validated short-gap crossing or a planned drop).
+	inline bool CanContinueWithoutSupport(bool wasGrounded, bool hasSupport,
+		bool committedGapOrDrop)
+	{
+		return !wasGrounded || hasSupport || committedGapOrDrop;
+	}
+
 	struct Hit
 	{
 		float fraction;

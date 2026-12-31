@@ -53,9 +53,22 @@ namespace swnav
 		bool walk;
 	};
 
+	struct JumpSearchDiagnostics
+	{
+		int totalLinks, walkableLinks, candidateLinks;
+		int speedRejected, approachRejected, landingRejected;
+		int routeRejected, otherRejected, accepted;
+		float highestRequiredSpeed;
+		JumpSearchDiagnostics(void) :
+			totalLinks(0), walkableLinks(0), candidateLinks(0),
+			speedRejected(0), approachRejected(0), landingRejected(0),
+			routeRejected(0), otherRejected(0), accepted(0),
+			highestRequiredSpeed(0.0f) {}
+	};
+
 	struct JumpSettings
 	{
-		float minEdgeLength, minDistance, maxDiscoveryDistance;
+		float minEdgeLength, minDistance, maxDiscoveryDistance, maxWalkGap;
 		float takeoffInset, landingInset, edgeSampleSpacing;
 		float probeStartDistance, probeStep, routeSaving, maxHeightDifference;
 		float jumpVelocity, arcSampleSpacing, arcHullOffset;
@@ -66,7 +79,7 @@ namespace swnav
 		int maxLinks, maxRouteCandidates;
 		JumpSettings(void) :
 			minEdgeLength(24.0f), minDistance(72.0f), maxDiscoveryDistance(320.0f),
-			takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
+			maxWalkGap(30.0f), takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
 			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f), maxHeightDifference(5.0f),
 			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
 			takeoffEdgeClearance(12.0f), landingEdgeClearance(8.0f),
@@ -205,7 +218,8 @@ namespace swnav
 		// Jump links are a separate overlay: they never add Detour polygons or links.
 		int FindJumpRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 			float cornerClearance, float maxSpeed, float jumpVelocity, float gravity,
-			float baselineRouteLength, bool *partial, JumpInfo *jump) const;
+			float baselineRouteLength, bool *partial, JumpInfo *jump,
+			JumpSearchDiagnostics *diagnostics = 0) const;
 		int JumpLinkCount(void) const { return static_cast<int>(m_jumpLinks.size()); }
 		// Refresh after external polygon validation, then apply one-time static-world arc tests.
 		void RebuildJumpLinks(void);

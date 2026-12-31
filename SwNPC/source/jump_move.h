@@ -27,7 +27,8 @@ namespace swjump
 	// floor(x, y, z, found) looks for ground within a step of height z under
 	// one point, returning false for a miss and setting 'found' to its height.
 	template <class Floor>
-	bool CanStride(const swnav::Point &from, const swnav::Point &to, Floor floor)
+	bool CanStride(const swnav::Point &from, const swnav::Point &to, Floor floor,
+		float maximumGap = MAX_STRIDE_GAP)
 	{
 		const float dx = to.x - from.x, dy = to.y - from.y;
 		const float distance = sqrtf(dx * dx + dy * dy);
@@ -40,7 +41,7 @@ namespace swjump
 			float found = height;
 			if (!floor(from.x + dx * i / steps, from.y + dy * i / steps, height, found))
 				continue;
-			if (distance * i / steps - lastGround > MAX_STRIDE_GAP)
+			if (distance * i / steps - lastGround > maximumGap)
 				return false;
 			lastGround = distance * i / steps;
 			height = found;
