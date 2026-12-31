@@ -825,10 +825,14 @@ namespace
 	{
 		const Vector mins = origin + self->v.mins;
 		const Vector maxs = origin + self->v.maxs;
+		const Vector centre = origin + (self->v.mins + self->v.maxs) * 0.5f;
+		const float searchOrigin[3] = { centre.x, centre.y, centre.z };
 
-		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		// The engine's sphere query narrows this to nearby entities instead of
+		// scanning every edict for each four-unit movement substep.
+		edict_t *other = null;
+		while ((other = g_engfuncs.pfnFindEntityInSphere(other, searchOrigin, 256.0f)) != null)
 		{
-			edict_t *other = INDEXENT(i);
 			// World/BSP geometry is intentionally not a horizontal blocker.
 			// The step probe uses its real hull only to climb low brush lips.
 			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
@@ -854,9 +858,11 @@ namespace
 
 		const Vector mins = origin + self->v.mins;
 		const Vector maxs = origin + self->v.maxs;
-		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		const Vector centre = origin + (self->v.mins + self->v.maxs) * 0.5f;
+		const float searchOrigin[3] = { centre.x, centre.y, centre.z };
+		edict_t *other = null;
+		while ((other = g_engfuncs.pfnFindEntityInSphere(other, searchOrigin, 128.0f)) != null)
 		{
-			edict_t *other = INDEXENT(i);
 			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
 				other->v.solid == SOLID_BSP)
 				continue;
@@ -885,7 +891,7 @@ namespace
 			{
 				float direction = otherCentreX >= selfCentreX ? 1.0f : -1.0f;
 				if (fabsf(otherCentreX - selfCentreX) < 0.01f)
-					direction = (i & 1) ? 1.0f : -1.0f;
+					direction = (ENTINDEX(other) & 1) ? 1.0f : -1.0f;
 				pushed.x += direction * (overlapX + 8.0f);
 				other->v.velocity.x += direction * 280.0f;
 			}
