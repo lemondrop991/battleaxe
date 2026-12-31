@@ -28,6 +28,8 @@ namespace swnav
 		Point &landing, void *context);
 	typedef bool (*JumpArcTest)(const Point &takeoff, const Point &landing,
 		float horizontalSpeed, void *context);
+	// True if a standing player can simply walk from one point to the other.
+	typedef bool (*JumpWalkTest)(const Point &takeoff, const Point &landing, void *context);
 
 	struct JumpLinkInfo
 	{
@@ -36,6 +38,7 @@ namespace swnav
 		Point edgeA, edgeB;
 		Point takeoff, landing;
 		float horizontalDistance;
+		bool walk; // Crossed on foot.
 	};
 
 	struct JumpInfo
@@ -47,6 +50,7 @@ namespace swnav
 		float horizontalSpeed;
 		float flightTime;
 		float routeLength;
+		bool walk;
 	};
 
 	struct JumpSettings
@@ -61,11 +65,11 @@ namespace swnav
 		float minHorizontalSpeed, speedScale;
 		int maxLinks, maxRouteCandidates;
 		JumpSettings(void) :
-			minEdgeLength(24.0f), minDistance(32.0f), maxDiscoveryDistance(320.0f),
-			takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(24.0f),
+			minEdgeLength(24.0f), minDistance(72.0f), maxDiscoveryDistance(320.0f),
+			takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
 			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f), maxHeightDifference(5.0f),
 			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
-			takeoffEdgeClearance(12.0f), landingEdgeClearance(16.0f),
+			takeoffEdgeClearance(12.0f), landingEdgeClearance(8.0f),
 			takeoffProbeHorizontal(8.0f), takeoffProbeVertical(6.0f),
 			landingProbeHorizontal(12.0f), landingProbeVertical(8.0f),
 			minHorizontalSpeed(0.0f), speedScale(1.0f), maxLinks(16384), maxRouteCandidates(16) {}
@@ -205,7 +209,8 @@ namespace swnav
 		int JumpLinkCount(void) const { return static_cast<int>(m_jumpLinks.size()); }
 		// Refresh after external polygon validation, then apply one-time static-world arc tests.
 		void RebuildJumpLinks(void);
-		int FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context);
+		int FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context,
+			JumpWalkTest walkTest = 0);
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 

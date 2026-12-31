@@ -118,6 +118,8 @@ private:
 	float m_dropSearchTime;
 	swjump::State m_jump;
 	float m_jumpSearchTime;
+	bool m_ghost;            // Not solid while somebody overlaps after a jump.
+	float m_jumpGhostUntil;
 	float m_jumpMaxSpeed; // Cached from the registered NPC class; not read from engine state during path search.
 	float m_debugDrawTime;
 	Vector m_idleTarget;

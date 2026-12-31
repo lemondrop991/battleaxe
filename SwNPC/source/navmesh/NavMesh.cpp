@@ -7387,11 +7387,14 @@ namespace swnav
 							const float dx = landing.x - takeoff.x;
 							const float dy = landing.y - takeoff.y;
 							const float horizontalDistance = sqrtf(dx * dx + dy * dy);
-							if (horizontalDistance < m_jumpSettings.minDistance ||
+							// Hops under minDistance are kept here: they may be
+							// gaps to walk over, which FilterJumpLinks decides.
+							if (horizontalDistance < 1.0f ||
 								horizontalDistance > m_jumpSettings.maxDiscoveryDistance)
 								continue;
 
 							JumpLinkInfo link;
+							link.walk = false;
 							link.sourcePolygonIndex = globalPolygonOffset + polygonIndex;
 							link.sourceEdgeIndex = edgeIndex;
 							link.edgeA = a;
@@ -7399,16 +7402,22 @@ namespace swnav
 							link.takeoff = takeoff;
 							link.landing = landing;
 							link.horizontalDistance = horizontalDistance;
-							if (!m_jumpLinks.empty() &&
-								m_jumpLinks.back().sourcePolygonIndex == link.sourcePolygonIndex &&
-								m_jumpLinks.back().sourceEdgeIndex == link.sourceEdgeIndex)
+							// Keep the best landing per boundary edge, separately for
+							// short hops and jumps so neither hides the other.
+							const bool shortHop = horizontalDistance < m_jumpSettings.minDistance;
+							bool merged = false;
+							for (size_t back = m_jumpLinks.size(); !merged && back > 0 &&
+								m_jumpLinks[back - 1].sourcePolygonIndex == link.sourcePolygonIndex &&
+								m_jumpLinks[back - 1].sourceEdgeIndex == link.sourceEdgeIndex; back--)
 							{
-								// Keep one best landing per polygon boundary edge so
-								// debug mode recolors the edge and draws one landing beam.
-								if (link.horizontalDistance < m_jumpLinks.back().horizontalDistance)
-									m_jumpLinks.back() = link;
+								JumpLinkInfo &other = m_jumpLinks[back - 1];
+								if ((other.horizontalDistance < m_jumpSettings.minDistance) != shortHop)
+									continue;
+								if (link.horizontalDistance < other.horizontalDistance)
+									other = link;
+								merged = true;
 							}
-							else
+							if (!merged)
 								m_jumpLinks.push_back(link);
 							break;
 						}
@@ -7420,7 +7429,8 @@ namespace swnav
 	}
 
 
-	int NavMesh::FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context)
+	int NavMesh::FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context,
+		JumpWalkTest walkTest)
 	{
 		if (!arcTest || jumpVelocity <= 0.0f || gravity <= 0.0f)
 		{
@@ -7431,16 +7441,20 @@ namespace swnav
 		size_t writeIndex = 0;
 		for (size_t i = 0; i < m_jumpLinks.size(); i++)
 		{
-			const JumpLinkInfo &link = m_jumpLinks[i];
-			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
-				jumpVelocity, gravity);
-			if (flightTime <= 0.0f)
-				continue;
-
-			const float horizontalSpeed = link.horizontalDistance / flightTime;
-			if (horizontalSpeed <= 0.0f ||
-				!arcTest(link.takeoff, link.landing, horizontalSpeed, context))
-				continue;
+			JumpLinkInfo &link = m_jumpLinks[i];
+			link.walk = walkTest && walkTest(link.takeoff, link.landing, context);
+			if (!link.walk)
+			{
+				if (link.horizontalDistance < m_jumpSettings.minDistance)
+					continue;
+				const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
+					jumpVelocity, gravity);
+				if (flightTime <= 0.0f)
+					continue;
+				if (!arcTest(link.takeoff, link.landing,
+					link.horizontalDistance / flightTime, context))
+					continue;
+			}
 
 			if (writeIndex != i)
 				m_jumpLinks[writeIndex] = link;
@@ -7490,7 +7504,8 @@ namespace swnav
 			if (flightTime <= 0.0f)
 				continue;
 			const float requiredSpeed = link.horizontalDistance / flightTime;
-			if (requiredSpeed * 1.05f > maxSpeed || requiredSpeed < m_jumpSettings.minHorizontalSpeed)
+			if (!link.walk && (link.horizontalDistance < m_jumpSettings.minDistance ||
+				requiredSpeed * 1.05f > maxSpeed || requiredSpeed < m_jumpSettings.minHorizontalSpeed))
 				continue;
 
 			const float lowerBound = PointDistance(start, link.takeoff) +
@@ -7544,7 +7559,8 @@ namespace swnav
 			const float dy = link.landing.y - link.takeoff.y;
 			const float horizontalDistance = sqrtf(dx * dx + dy * dy);
 			const float horizontalSpeed = horizontalDistance / flightTime;
-			if (horizontalSpeed * 1.05f > maxSpeed || horizontalSpeed < m_jumpSettings.minHorizontalSpeed)
+			if (!link.walk && (horizontalSpeed * 1.05f > maxSpeed ||
+				horizontalSpeed < m_jumpSettings.minHorizontalSpeed))
 				continue;
 
 			bool approachPartial = false, continuationPartial = false;
@@ -7620,6 +7636,7 @@ namespace swnav
 			found = true;
 
 			chosen.used = true;
+			chosen.walk = link.walk;
 			chosen.sourcePolygonIndex = link.sourcePolygonIndex;
 			chosen.sourceEdgeIndex = link.sourceEdgeIndex;
 			chosen.edgeA = link.edgeA;

@@ -107,6 +107,38 @@ namespace swpush
 		return detail::Place(bodies, options, chosen, 0, budget);
 	}
 
+	// Stops someone outside the area from walking into it, keeping any motion
+	// along its side. True if the velocity was changed.
+	inline bool Block(const Box &area, const Box &body, float &vx, float &vy)
+	{
+		if (Overlaps(area, body, 0.0f))
+			return false; // Already in: steer out instead.
+		const Box next = { body.x + vx * 0.1f, body.y + vy * 0.1f, body.halfX, body.halfY };
+		if (!Overlaps(area, next, 0.0f))
+			return false;
+		bool changed = false;
+		if (fabsf(body.x - area.x) >= body.halfX + area.halfX && (area.x - body.x) * vx > 0.0f)
+		{
+			vx = 0.0f;
+			changed = true;
+		}
+		if (fabsf(body.y - area.y) >= body.halfY + area.halfY && (area.y - body.y) * vy > 0.0f)
+		{
+			vy = 0.0f;
+			changed = true;
+		}
+		return changed;
+	}
+
+	// A spot chosen earlier is stale once the area covers it, or the player has
+	// moved so that going there would mean crossing the area.
+	inline bool SpotStillGood(const Box &area, const Box &body, const Spot &spot)
+	{
+		const Box there = { spot.x, spot.y, body.halfX, body.halfY };
+		return !Overlaps(area, there, 0.0f) &&
+			(spot.x - body.x) * (body.x - area.x) + (spot.y - body.y) * (body.y - area.y) >= 0.0f;
+	}
+
 	// Horizontal velocity for one player command; true once the spot is reached.
 	inline bool Steer(const Spot &at, const Spot &to, float strength, float &vx, float &vy)
 	{

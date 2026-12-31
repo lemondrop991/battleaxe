@@ -138,6 +138,8 @@ void NPC::ResetNPC(void)
 	m_dropSearchTime = -1.0f;
 	m_jump = swjump::State();
 	m_jumpSearchTime = -1.0f;
+	m_ghost = false;
+	m_jumpGhostUntil = -1.0f;
 	m_debugDrawTime = -1.0f;
 	m_idleTarget = nullvec;
 	m_idleNextTime = -1.0f;
@@ -873,6 +875,56 @@ namespace
 	};
 	PlayerPush s_playerPush[33];
 
+	// Ground that players are kept off while an NPC is coming down on it.
+	struct Zone
+	{
+		swpush::Box box;
+		const void *owner;
+		float footZ, until;
+	};
+	Zone s_zones[16];
+
+	bool ZoneLive(const Zone &zone)
+	{
+		// The upper bound drops zones left over from an earlier map.
+		return zone.owner && zone.until > gpGlobals->time && zone.until - gpGlobals->time < 1.0f;
+	}
+
+	void HoldZone(const void *owner, const Vector &centre, float halfWidth, float footZ)
+	{
+		Zone *slot = null;
+		for (int i = 0; i < 16; i++)
+		{
+			if (s_zones[i].owner == owner) { slot = &s_zones[i]; break; }
+			if (!slot && !ZoneLive(s_zones[i])) slot = &s_zones[i];
+		}
+		if (!slot) return;
+		slot->owner = owner;
+		slot->box.x = centre.x;
+		slot->box.y = centre.y;
+		slot->box.halfX = slot->box.halfY = halfWidth;
+		slot->footZ = footZ;
+		slot->until = gpGlobals->time + 0.15f;
+	}
+
+	bool OverlapsBody(edict_t *self, const Vector &origin)
+	{
+		const Vector mins = origin + self->v.mins - Vector(1.0f, 1.0f, 1.0f);
+		const Vector maxs = origin + self->v.maxs + Vector(1.0f, 1.0f, 1.0f);
+		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		{
+			edict_t *other = INDEXENT(i);
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
+				other->v.solid == SOLID_BSP || !IsAlive(other)) continue;
+			if (!(other->v.flags & FL_CLIENT) && g_npcManager->IsSwNPC(other) == null) continue;
+			if (maxs.x > other->v.absmin.x && mins.x < other->v.absmax.x &&
+				maxs.y > other->v.absmin.y && mins.y < other->v.absmax.y &&
+				maxs.z > other->v.absmin.z && mins.z < other->v.absmax.z)
+				return true;
+		}
+		return false;
+	}
+
 	bool PushDestinationIsClear(edict_t *mover, const Vector &destination, edict_t *jumper,
 		const std::vector<Blocker> &blockers)
 	{
@@ -904,9 +956,9 @@ namespace
 	struct PushFloor
 	{
 		edict_t *mover;
+		float foot; // Own floor, or the landing's for someone in the air.
 		bool operator()(float x, float y) const
 		{
-			const float foot = mover->v.origin.z + mover->v.mins.z;
 			TraceResult trace;
 			TraceLine(Vector(x, y, foot + 8.0f), Vector(x, y, foot - 19.0f),
 				ignore_monsters, ignore_glass, mover, &trace);
@@ -917,6 +969,38 @@ namespace
 		}
 	};
 
+	swpush::Box BodyBox(edict_t *entity)
+	{
+		const swpush::Box box = { entity->v.origin.x, entity->v.origin.y,
+			(entity->v.maxs.x - entity->v.mins.x) * 0.5f, (entity->v.maxs.y - entity->v.mins.y) * 0.5f };
+		return box;
+	}
+
+	// Collision-free, floor-supported places that take 'other' off 'area'.
+	void SafeSpots(edict_t *other, const swpush::Box &area, float areaFootZ, edict_t *jumper,
+		const std::vector<Blocker> &blockers, std::vector<swpush::Spot> &out)
+	{
+		const float clearance = fmaxf(0.0f, fminf(64.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_clearance")));
+		const float radius = fmaxf(0.0f, fminf(256.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_radius")));
+		const float step = fmaxf(1.0f, fminf(32.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_step")));
+		int attempts = static_cast<int>(CVAR_GET_FLOAT("npc_navmesh_jump_push_attempts") + 0.5f);
+		if (attempts < 1) attempts = 1;
+		if (attempts > 32) attempts = 32;
+
+		const swpush::Box body = BodyBox(other);
+		std::vector<swpush::Spot> spots;
+		swpush::Candidates(body, area, clearance + 1.0f, step, radius, attempts, spots);
+		const swpush::Spot from = { body.x, body.y };
+		const PushFloor floor = { other, (other->v.flags & FL_ONGROUND) ?
+			other->v.origin.z + other->v.mins.z : areaFootZ };
+		out.clear();
+		for (size_t j = 0; j < spots.size(); j++)
+			if (PushDestinationIsClear(other, Vector(spots[j].x, spots[j].y, other->v.origin.z),
+					jumper, blockers) &&
+				swpush::SupportedPath(from, spots[j], body.halfX, body.halfY, floor))
+				out.push_back(spots[j]);
+	}
+
 	// Finds a separate safe spot for everyone on the landing. False means the
 	// jump must not be made: somebody cannot be moved off it safely.
 	bool PlanLandingPush(edict_t *self, const Vector &origin, std::vector<Blocker> &blockers)
@@ -926,12 +1010,6 @@ namespace
 		if (CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") < 0.5f) return true;
 		const bool pushPlayers = CVAR_GET_FLOAT("npc_navmesh_jump_push_players") >= 0.5f;
 		const bool pushNPCs = CVAR_GET_FLOAT("npc_navmesh_jump_push_npcs") >= 0.5f;
-		const float clearance = fmaxf(0.0f, fminf(64.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_clearance")));
-		const float radius = fmaxf(0.0f, fminf(256.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_radius")));
-		const float step = fmaxf(1.0f, fminf(32.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_step")));
-		int attempts = static_cast<int>(CVAR_GET_FLOAT("npc_navmesh_jump_push_attempts") + 0.5f);
-		if (attempts < 1) attempts = 1;
-		if (attempts > 32) attempts = 32;
 
 		const Vector mins = origin + self->v.mins;
 		const Vector maxs = origin + self->v.maxs;
@@ -960,18 +1038,8 @@ namespace
 		for (size_t i = 0; i < blockers.size(); i++)
 		{
 			edict_t *other = blockers[i].entity;
-			const swpush::Box body = { other->v.origin.x, other->v.origin.y,
-				(other->v.maxs.x - other->v.mins.x) * 0.5f, (other->v.maxs.y - other->v.mins.y) * 0.5f };
-			bodies.push_back(body);
-			std::vector<swpush::Spot> spots;
-			swpush::Candidates(body, landing, clearance + 1.0f, step, radius, attempts, spots);
-			const swpush::Spot from = { body.x, body.y };
-			const PushFloor floor = { other };
-			for (size_t j = 0; j < spots.size(); j++)
-				if (PushDestinationIsClear(other, Vector(spots[j].x, spots[j].y, other->v.origin.z),
-						self, blockers) &&
-					swpush::SupportedPath(from, spots[j], body.halfX, body.halfY, floor))
-					options[i].push_back(spots[j]);
+			bodies.push_back(BodyBox(other));
+			SafeSpots(other, landing, mins.z, self, blockers, options[i]);
 			if (options[i].empty()) return false;
 		}
 		std::vector<swpush::Spot> chosen;
@@ -1006,27 +1074,20 @@ namespace
 		}
 	}
 
-	// On touchdown, anyone still underneath is placed on a validated spot: the
-	// engine will not walk a player out of another solid entity.
-	bool PushJumpLandingBlockers(edict_t *self, const Vector &origin)
+	// On touchdown NPC blockers are placed on their spots. Players are steered
+	// by their own movement; the jumper stays non-solid until they are clear.
+	void PushJumpLandingBlockers(edict_t *self, const Vector &origin)
 	{
 		std::vector<Blocker> blockers;
-		if (!PlanLandingPush(self, origin, blockers)) return false;
+		if (!PlanLandingPush(self, origin, blockers)) return;
 		const float npcUpward = fmaxf(0.0f, fminf(500.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_npc_upward")));
 		for (size_t i = 0; i < blockers.size(); i++)
 		{
-			edict_t *other = blockers[i].entity;
-			SET_ORIGIN(other, blockers[i].destination);
-			if (blockers[i].npc != null)
-			{
-				if (npcUpward > 0.0f) blockers[i].npc->ApplyLandingPush(npcUpward);
-				continue;
-			}
-			const int index = ENTINDEX(other);
-			if (index >= 1 && index <= 32) s_playerPush[index].active = false;
-			other->v.velocity.x = other->v.velocity.y = 0.0f;
+			if (blockers[i].npc == null) continue;
+			SET_ORIGIN(blockers[i].entity, blockers[i].destination);
+			if (npcUpward > 0.0f) blockers[i].npc->ApplyLandingPush(npcUpward);
 		}
-		return true;
+		StartPlayerPushes(blockers);
 	}
 
 	bool IsWalkableStepSurface(const TraceResult &tr);
@@ -1449,7 +1510,8 @@ void NPC::MoveIgnoringWorld(void)
 
 	Vector position = pev->origin;
 	bool grounded = (pev->flags & FL_ONGROUND) != 0 && m_worldClipVerticalVelocity <= 0.1f;
-	const bool ignoreDynamicEntities = m_jump.active && m_jump.launched;
+	const bool leaping = m_jump.active && m_jump.launched && !m_jump.walk;
+	const bool ignoreDynamicEntities = leaping || m_ghost;
 
 	if (frameTime > 0.0f && m_moveSpeed > 0.0f && m_waitLadderTime <= gpGlobals->time)
 	{
@@ -1591,6 +1653,23 @@ void NPC::MoveIgnoringWorld(void)
 	else if (grounded)
 		m_worldClipVerticalVelocity = 0.0f;
 
+	// Somebody under or in a jumping NPC would leave both stuck, so it is not
+	// solid until they are apart. SET_ORIGIN relinks it either way.
+	if (leaping)
+		m_jumpGhostUntil = gpGlobals->time + 0.5f;
+	const bool recent = gpGlobals->time < m_jumpGhostUntil;
+	const bool ghost = (recent || m_ghost) && OverlapsBody(m_iEntity, position);
+	if (ghost != m_ghost)
+	{
+		m_ghost = ghost;
+		pev->solid = ghost ? SOLID_NOT : SOLID_SLIDEBOX;
+	}
+	if (leaping)
+		HoldZone(this, Vector(m_jump.landing.x, m_jump.landing.y, 0.0f),
+			pev->maxs.x + 8.0f, m_jump.landing.z);
+	else if ((recent || m_ghost) && CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") >= 0.5f)
+		HoldZone(this, position, pev->maxs.x + 8.0f, position.z + pev->mins.z);
+
 	SET_ORIGIN(m_iEntity, position);
 	pev->velocity.z = 0.0f;
 	if (grounded)
@@ -1612,7 +1691,8 @@ void NPC::MoveIgnoringWorld(void)
 		if (landingDx * landingDx + landingDy * landingDy < 32.0f * 32.0f &&
 			fabsf(landingFootZ - m_jump.landing.z) <= 12.0f)
 		{
-			m_jump.landingPushed = PushJumpLandingBlockers(m_iEntity, position);
+			PushJumpLandingBlockers(m_iEntity, position);
+			m_jump.landingPushed = true;
 		}
 	}
 }
@@ -1812,16 +1892,11 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			grounded, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
 		if (result == swjump::LANDED)
 		{
-			if (!m_jump.landingPushed)
-				m_jump.landingPushed = PushJumpLandingBlockers(m_iEntity, pev->origin);
+			if (!m_jump.walk && !m_jump.landingPushed)
+				PushJumpLandingBlockers(m_iEntity, pev->origin);
 			m_npcAS &= ~ASC_JUMP;
-			if (m_jump.landingPushed)
-			{
-				m_jump.active = false;
-				m_navPathTime = gpGlobals->time + 0.5f;
-			}
-			else
-				m_navPathTime = gpGlobals->time + 0.1f;
+			m_jump.active = false;
+			m_navPathTime = gpGlobals->time + 0.5f;
 		}
 		else if (result == swjump::CANCEL)
 		{
@@ -1927,8 +2002,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 						gravity, baselineLength, &jumpPartial, &jump) : 0;
 				// Don't pick a jump onto people who have nowhere safe to go.
 				std::vector<Blocker> blockers;
-				if (jump.used && jumpCount >= 2 && PlanLandingPush(m_iEntity,
-					Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers))
+				if (jump.used && jumpCount >= 2 && (jump.walk || PlanLandingPush(m_iEntity,
+					Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers)))
 				{
 					for (int point = 0; point < jumpCount; point++)
 						m_navPath[point] = jumpPath[point];
@@ -1936,7 +2011,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 					m_drop.active = false;
 					m_jump.active = true;
 					m_jump.launched = false;
-					m_jump.landingPushed = false;
+					m_jump.landingPushed = jump.walk;
+					m_jump.walk = jump.walk;
 					m_jump.takeoff = jump.takeoff;
 					m_jump.landing = jump.landing;
 					m_jump.goal.x = targetOrigin.x;
@@ -1991,7 +2067,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
 				GetDistance2D(foot, Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z)) < 12.0f;
 			std::vector<Blocker> blockers;
-			if (atTakeoff && !PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
+			if (atTakeoff && !m_jump.walk && !PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
 				m_jump.landing.z - pev->mins.z), blockers))
 			{
 				// No safe room: walk another way, or wait here and look again.
@@ -2004,18 +2080,24 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			}
 			if (atTakeoff)
 			{
-				StartPlayerPushes(blockers);
 				m_jump.launched = true;
-				m_worldClipVerticalVelocity = NavMeshJumpVelocity();
-				pev->flags &= ~FL_ONGROUND;
-				pev->groundentity = null;
+				if (!m_jump.walk)
+				{
+					StartPlayerPushes(blockers);
+					m_worldClipVerticalVelocity = NavMeshJumpVelocity();
+					pev->flags &= ~FL_ONGROUND;
+					pev->groundentity = null;
+				}
 			}
 		}
 		if (m_jump.launched)
 		{
 			destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
-			navigationSpeed = m_jump.horizontalSpeed;
-			m_npcAS |= ASC_JUMP;
+			if (!m_jump.walk)
+			{
+				navigationSpeed = m_jump.horizontalSpeed;
+				m_npcAS |= ASC_JUMP;
+			}
 		}
 	}
 
@@ -2526,14 +2608,57 @@ void NPC::DebugDrawPath(void)
 void PlayerPushThink(edict_t *player)
 {
 	const int index = ENTINDEX(player);
-	if (index < 1 || index > 32 || !s_playerPush[index].active) return;
+	if (index < 1 || index > 32) return;
 	PlayerPush &push = s_playerPush[index];
-	const swpush::Spot at = { player->v.origin.x, player->v.origin.y };
-	float vx = 0.0f, vy = 0.0f;
 	// The second test drops pushes left over from an earlier map.
-	const bool expired = gpGlobals->time > push.until || push.until - gpGlobals->time > 1.0f;
-	if (expired || !IsAlive(player) || swpush::Steer(at, push.spot, push.strength, vx, vy))
+	if (push.active && (!IsAlive(player) || push.until - gpGlobals->time > 1.0f))
 		push.active = false;
-	player->v.velocity.x = vx;
-	player->v.velocity.y = vy;
+	if (!IsAlive(player)) return;
+
+	const bool enabled = CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") >= 0.5f &&
+		CVAR_GET_FLOAT("npc_navmesh_jump_push_players") >= 0.5f;
+	const float strength = fmaxf(0.0f, fminf(1000.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_strength")));
+	const swpush::Box body = BodyBox(player);
+	const float foot = player->v.origin.z + player->v.mins.z;
+	float vx = player->v.velocity.x, vy = player->v.velocity.y;
+	bool changed = false;
+
+	for (int i = 0; enabled && strength >= 1.0f && i < 16; i++)
+	{
+		const Zone &zone = s_zones[i];
+		if (!ZoneLive(zone) || fabsf(foot - zone.footZ) >= 72.0f) continue;
+		if (!swpush::Overlaps(zone.box, body, 0.0f))
+		{
+			changed = swpush::Block(zone.box, body, vx, vy) || changed;
+			continue;
+		}
+		// Inside: aim again from where the player is now.
+		if (!push.active || !swpush::SpotStillGood(zone.box, body, push.spot))
+		{
+			std::vector<swpush::Spot> spots;
+			SafeSpots(player, zone.box, zone.footZ, null, std::vector<Blocker>(), spots);
+			push.active = !spots.empty();
+			if (!push.active) continue;
+			push.spot = spots[0];
+			push.strength = strength;
+		}
+		push.until = gpGlobals->time + 0.8f;
+	}
+
+	if (push.active)
+	{
+		const swpush::Spot at = { body.x, body.y };
+		if (gpGlobals->time > push.until || swpush::Steer(at, push.spot, push.strength, vx, vy))
+		{
+			push.active = false;
+			vx = vy = 0.0f;
+		}
+		changed = true;
+	}
+
+	if (changed)
+	{
+		player->v.velocity.x = vx;
+		player->v.velocity.y = vy;
+	}
 }

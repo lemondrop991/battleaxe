@@ -689,7 +689,7 @@ static void RunJumpTests()
 
 		swnav::JumpInfo tooSlow = swnav::JumpInfo();
 		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 250.0f, 270.0f, 800.0f, -1.0f, &partial, &tooSlow) : 0;
+			0.0f, jump.horizontalSpeed, 270.0f, 800.0f, -1.0f, &partial, &tooSlow) : 0;
 		Check(slowCount == 0 && !tooSlow.used,
 			"jump route: NPC below the required speed cannot use the jump");
 
@@ -977,10 +977,83 @@ static void RunPushTests()
 		"push: a pushed player moves to the spot and stops there");
 }
 
+static bool AcceptArc(const Point &, const Point &, float, void *) { return true; }
+static bool WalkNarrow(const Point &a, const Point &b, void *) { return fabsf(b.x - a.x) < 90.0f; }
+static bool WalkNothing(const Point &, const Point &, void *) { return false; }
+
+static void RunGapTests()
+{
+	{ // Two floors 24 units apart: walked over, never leapt.
+		Map m;
+		m.Floor(-512, -256, -12, 256, 0);
+		m.Floor(12, -256, 512, 256, 0);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const Point from = { -400, 0, 0 }, goal = { 400, 0, 0 };
+		PathPoint path[32];
+		bool partial = false;
+		swnav::JumpInfo jump;
+		int walkable = built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0, WalkNarrow) : 0;
+		int count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 100.0f,
+			270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
+		Check(walkable > 0 && count >= 2 && jump.used && jump.walk && !partial,
+			"gap: a narrow gap is crossed on foot");
+
+		mesh.RebuildJumpLinks();
+		built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0, WalkNothing) : 0;
+		count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 1000.0f,
+			270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
+		Check(built && (!jump.used || hypotf(jump.landing.x - jump.takeoff.x,
+			jump.landing.y - jump.takeoff.y) >= 72.0f),
+			"gap: no jump is shorter than the minimum distance");
+	}
+	{ // A walked crossing is not abandoned for being on the ground.
+		swjump::State state = swjump::State();
+		state.active = state.launched = state.walk = true;
+		state.landing = Point{ 60, 0, 0 };
+		state.deadline = 5.0f;
+		const Point middle = { 20, 0, 0 }, end = { 58, 0, 0 };
+		Check(swjump::Update(state, middle, true, 0.0f, end, 1.0f) == swjump::KEEP &&
+			swjump::Update(state, end, true, 0.0f, end, 1.0f) == swjump::LANDED,
+			"gap: a walked crossing finishes on arrival");
+	}
+}
+
+static void RunKeepOutTests()
+{
+	using namespace swpush;
+	const Box area = { 0, 0, 24, 24 };
+	// A player holding forward into the area, then pushed out of it.
+	float x = -90.0f;
+	const float y = 0.0f;
+	bool entered = false;
+	for (int tick = 0; tick < 100; tick++)
+	{
+		const Box body = { x, y, 16, 16 };
+		float vx = 250.0f, vy = 0.0f;
+		Block(area, body, vx, vy);
+		x += (vx + 12.0f) * 0.01f; // Their own input adds a little back.
+		entered = entered || x > -24.0f;
+	}
+	Check(!entered, "keep out: running at a landing does not get onto it");
+
+	float vx = 200.0f, vy = 200.0f;
+	const Box beside = { -44, -10, 16, 16 };
+	Check(Block(area, beside, vx, vy) && vx == 0.0f && vy == 200.0f,
+		"keep out: movement along the side is kept");
+
+	const Spot west = { -70, 0 };
+	const Box stillWest = { -20, 0, 16, 16 }, crossed = { 20, 0, 16, 16 };
+	Check(SpotStillGood(area, stillWest, west) && !SpotStillGood(area, crossed, west),
+		"keep out: a player who crossed over gets a new spot");
+}
+
 int main(int argc, char **argv)
 {
 	RunWaterTests();
 	RunPushTests();
+	RunGapTests();
+	RunKeepOutTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();

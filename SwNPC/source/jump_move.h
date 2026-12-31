@@ -12,6 +12,7 @@ namespace swjump
 		bool active;
 		bool launched;
 		bool landingPushed;
+		bool walk; // A gap narrow enough to walk over: no leap.
 		swnav::Point takeoff, landing, goal;
 		float horizontalSpeed;
 		float deadline;
@@ -26,6 +27,15 @@ namespace swjump
 			return CANCEL;
 
 		// Never tear down a jump after launch. The NPC must reach a floor first.
+		if (state.launched && state.walk)
+		{
+			const float dx = foot.x - state.landing.x;
+			const float dy = foot.y - state.landing.y;
+			if (grounded && fabsf(foot.z - state.landing.z) <= 18.0f &&
+				dx * dx + dy * dy < 16.0f * 16.0f)
+				return LANDED;
+			return time > state.deadline ? CANCEL : KEEP;
+		}
 		if (state.launched)
 		{
 			if (!grounded || verticalVelocity > 0.1f)

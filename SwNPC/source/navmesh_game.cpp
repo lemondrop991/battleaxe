@@ -82,11 +82,11 @@ NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_checks", "10000000", s_bspCrouchMaxChec
 	static cvar_t symbol##Cvar = { symbol##Name, symbol##Value, FCVAR_ARCHIVE }
 
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_edge_length", "24", s_jumpMinEdgeLength);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_distance", "32", s_jumpMinDistance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_distance", "72", s_jumpMinDistance);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_discovery_distance", "320", s_jumpMaxDiscoveryDistance);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_inset", "18", s_jumpTakeoffInset);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_inset", "20", s_jumpLandingInset);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_edge_sample_spacing", "24", s_jumpEdgeSampleSpacing);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_edge_sample_spacing", "8", s_jumpEdgeSampleSpacing);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_probe_start_distance", "40", s_jumpProbeStartDistance);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_probe_step", "8", s_jumpProbeStep);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_route_saving", "8", s_jumpRouteSaving);
@@ -95,7 +95,7 @@ NAVMESH_JUMP_CVAR("npc_navmesh_jump_velocity", "270", s_jumpVelocity);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_arc_sample_spacing", "20", s_jumpArcSampleSpacing);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_arc_hull_offset", "38", s_jumpArcHullOffset);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_edge_clearance", "12", s_jumpTakeoffEdgeClearance);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_edge_clearance", "16", s_jumpLandingEdgeClearance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_edge_clearance", "8", s_jumpLandingEdgeClearance);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_horizontal", "8", s_jumpTakeoffProbeHorizontal);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_vertical", "6", s_jumpTakeoffProbeVertical);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_horizontal", "12", s_jumpLandingProbeHorizontal);
@@ -107,7 +107,7 @@ NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_candidates", "16", s_jumpMaxCandidates);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_enabled", "1", s_jumpPushEnabled);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_players", "1", s_jumpPushPlayers);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_npcs", "1", s_jumpPushNpcs);
-NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_clearance", "8", s_jumpPushClearance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_clearance", "16", s_jumpPushClearance);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_strength", "280", s_jumpPushStrength);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_player_upward", "96", s_jumpPushPlayerUpward);
 NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_npc_upward", "96", s_jumpPushNpcUpward);
@@ -572,6 +572,33 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 	return true;
 }
 
+// Gaps narrower than the player hull cannot be fallen into, so they are walked.
+static bool CanWalkAcross(const swnav::Point &takeoff, const swnav::Point &landing, void *context)
+{
+	(void)context;
+	const float dx = landing.x - takeoff.x, dy = landing.y - takeoff.y;
+	const int steps = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 4.0f));
+	Vector previous(takeoff.x, takeoff.y, takeoff.z + 36.0f);
+	TraceResult trace;
+	for (int step = 1; step <= steps; step++)
+	{
+		const float x = takeoff.x + dx * step / steps, y = takeoff.y + dy * step / steps;
+		TraceHull(Vector(x, y, previous.z + 18.0f), Vector(x, y, previous.z - 19.0f),
+			ignore_monsters, human_hull, null, &trace);
+		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction >= 1.0f ||
+			trace.vecPlaneNormal.z < 0.7f)
+			return false;
+		const Vector current = trace.vecEndPos;
+		const float high = (current.z > previous.z ? current.z : previous.z) + 18.0f;
+		TraceHull(Vector(previous.x, previous.y, high), Vector(x, y, high),
+			ignore_monsters, human_hull, null, &trace);
+		if (trace.fStartSolid || trace.flFraction < 0.999f)
+			return false;
+		previous = current;
+	}
+	return fabsf(previous.z - 36.0f - landing.z) <= 18.0f;
+}
+
 static int FilterStaticJumpLinks(void)
 {
 	const swnav::JumpSettings jump = ReadJumpSettings();
@@ -582,7 +609,7 @@ static int FilterStaticJumpLinks(void)
 	context.sampleSpacing = jump.arcSampleSpacing;
 	context.hullOffset = jump.arcHullOffset;
 	if (context.gravity <= 1.0f) return 0;
-	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context);
+	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context, CanWalkAcross);
 }
 
 static void BuildForCurrentMap(bool forceBuild = false)
