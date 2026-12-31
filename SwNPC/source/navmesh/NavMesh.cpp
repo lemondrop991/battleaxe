@@ -63,7 +63,7 @@ namespace
 	const float JUMP_MIN_DISTANCE = 48.0f;
 	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
 	const float JUMP_TAKEOFF_INSET = 18.0f;
-	const float JUMP_LANDING_INSET = 18.0f;
+	const float JUMP_LANDING_INSET = 20.0f;
 	const float JUMP_EDGE_SAMPLE_SPACING = 32.0f;
 	const float JUMP_ROUTE_SAVING = 32.0f;
 
@@ -6967,7 +6967,7 @@ namespace swnav
 								recastLanding, projectedLanding, 0)))
 								continue;
 							const Point landing = ToGold(projectedLanding);
-							if (fabsf(landing.z - edge.z) > 5.0f)
+							if (fabsf(landing.z - takeoff.z) > 5.0f)
 								continue;
 
 							float minInset = FLT_MAX;
@@ -6981,7 +6981,7 @@ namespace swnav
 								if (distance < minInset)
 									minInset = distance;
 							}
-							if (minInset < 12.0f)
+							if (minInset < 16.0f)
 								continue;
 
 							const float dx = landing.x - takeoff.x;
@@ -7092,7 +7092,12 @@ namespace swnav
 			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
 				maxPoints, cornerClearance, &continuationPartial);
 			if (approachCount < 1 || approachPartial || continuationCount < 1 ||
-				continuationPartial)
+				continuationPartial || continuation[0].crouch)
+				continue;
+			bool crouchOnApproach = false;
+			for (int point = 0; point < approachCount; point++)
+				crouchOnApproach = crouchOnApproach || approach[point].crouch;
+			if (crouchOnApproach)
 				continue;
 			const Point &lastApproach = approach[approachCount - 1].pos;
 			if (fabsf(lastApproach.x - link.takeoff.x) > 8.0f ||
