@@ -88,7 +88,7 @@ struct NPCDefinition
 
 class NPC
 {
-	friend class NPCCpntrol;
+	friend class NPCControl;
 
 private:
 	int m_task;
