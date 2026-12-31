@@ -11,6 +11,7 @@ namespace swjump
 	{
 		bool active;
 		bool launched;
+		bool landingPushed;
 		swnav::Point takeoff, landing, goal;
 		float horizontalSpeed;
 		float deadline;
