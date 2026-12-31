@@ -382,6 +382,73 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 	return false;
 }
 
+struct StaticJumpArcContext
+{
+	float gravity;
+};
+
+static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
+	const swnav::Point &landing, float horizontalSpeed, void *context)
+{
+	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
+	if (!settings || settings->gravity <= 1.0f || horizontalSpeed <= 0.0f ||
+		fabsf(landing.z - takeoff.z) > 5.0f)
+		return false;
+
+	const float jumpVelocity = 270.0f;
+	const float gravity = settings->gravity;
+	const float height = landing.z - takeoff.z;
+	const float discriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
+	if (discriminant < 0.0f)
+		return false;
+	const float flightTime = (jumpVelocity + sqrtf(discriminant)) / gravity;
+	if (flightTime <= 0.0f)
+		return false;
+
+	const float dx = landing.x - takeoff.x;
+	const float dy = landing.y - takeoff.y;
+	const float distance = sqrtf(dx * dx + dy * dy);
+	if (distance <= 0.01f || fabsf(horizontalSpeed * flightTime - distance) > 2.0f)
+		return false;
+
+	// Use the standing player hull against static world/BSP geometry. The
+	// ignore-monsters trace flag deliberately excludes players and NPCs: an
+	// occupied landing is a runtime shove, not a reason to erase a jump link.
+	const float directionX = dx / distance;
+	const float directionY = dy / distance;
+	const int steps = static_cast<int>(ceilf(distance / 20.0f));
+	Vector previous(takeoff.x, takeoff.y, takeoff.z + 38.0f);
+	TraceResult trace;
+	TraceHull(previous, previous, ignore_monsters, human_hull, null, &trace);
+	if (trace.fStartSolid || trace.fAllSolid)
+		return false;
+
+	for (int step = 1; step <= steps; step++)
+	{
+		const float time = flightTime * static_cast<float>(step) / steps;
+		const Vector current(
+			takeoff.x + directionX * horizontalSpeed * time,
+			takeoff.y + directionY * horizontalSpeed * time,
+			takeoff.z + jumpVelocity * time - 0.5f * gravity * time * time + 38.0f);
+		TraceHull(previous, current, ignore_monsters, human_hull, null, &trace);
+		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f)
+			return false;
+		previous = current;
+	}
+
+	return true;
+}
+
+static int FilterStaticJumpLinks(void)
+{
+	StaticJumpArcContext context;
+	context.gravity = CVAR_GET_FLOAT("sv_gravity");
+	if (context.gravity <= 1.0f)
+		return 0;
+	return g_navMesh.FilterJumpLinks(270.0f, context.gravity,
+		ValidateStaticJumpArc, &context);
+}
+
 static void BuildForCurrentMap(bool forceBuild = false)
 {
 	// File I/O uses the process working directory, which may be the game root
@@ -422,9 +489,10 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	{
 		if (g_navMesh.Load(navPath, settings))
 		{
-			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, crouch regions %d)",
+			const int jumpLinks = FilterStaticJumpLinks();
+			LogToFile("[NavMesh] Loaded %s: %d polygons (%s, crouch regions %d, safe jump links %d)",
 				navPath, g_navMesh.PolyCount(), settings.generatorMode == 2 ? "direct BSP" : "Recast",
-				g_navMesh.CrouchRegionCount());
+				g_navMesh.CrouchRegionCount(), jumpLinks);
 		}
 		else
 		{
@@ -495,19 +563,22 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	{
 		// Direct BSP polygons are enabled during mesh creation. Do not run a
 		// second collision-hull pass that discards narrow gaps or crevasses.
+		const int jumpLinks = FilterStaticJumpLinks();
 		if (g_navMesh.Save(navPath, settings))
-			LogToFile("[NavMesh] Built and saved %s: %d polygons (direct BSP, hull validation disabled)",
-				navPath, g_navMesh.PolyCount());
+			LogToFile("[NavMesh] Built and saved %s: %d polygons (direct BSP, %d safe jump links)",
+				navPath, g_navMesh.PolyCount(), jumpLinks);
 		else
-			LogToFile("[NavMesh] Built direct BSP mesh (%d polygons) but could not save %s",
-				g_navMesh.PolyCount(), navPath);
+			LogToFile("[NavMesh] Built direct BSP mesh (%d polygons, %d safe jump links) but could not save %s",
+				g_navMesh.PolyCount(), jumpLinks, navPath);
 		return;
 	}
 
 	const int removed = g_navMesh.Validate(HullFits);
+	g_navMesh.RebuildJumpLinks();
+	const int jumpLinks = FilterStaticJumpLinks();
 	if (g_navMesh.Save(navPath, settings))
-		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked (Recast, slope %.1f)",
-			navPath, g_navMesh.PolyCount(), removed, settings.maxSlope);
+		LogToFile("[NavMesh] Built and saved %s: %d polygons, %d blocked, %d safe jump links (Recast, slope %.1f)",
+			navPath, g_navMesh.PolyCount(), removed, jumpLinks, settings.maxSlope);
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
