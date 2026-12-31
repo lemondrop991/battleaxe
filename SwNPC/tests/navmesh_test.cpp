@@ -582,15 +582,13 @@ static void RunJumpTests()
 
 		swnav::JumpInfo noShortcut;
 		const int noShortcutCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 320.0f, 270.0f, 800.0f, 300.0f,
-			AcceptSyntheticJump, 0, &partial, &noShortcut) : 0;
+			0.0f, 320.0f, 270.0f, 800.0f, 300.0f, &partial, &noShortcut) : 0;
 		Check(noShortcutCount == 0 && !noShortcut.used,
 			"jump route: a shorter safe walking route is never traded for a jump");
 
 		swnav::JumpInfo tooSlow = swnav::JumpInfo();
 		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 250.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &partial, &tooSlow) : 0;
+			0.0f, 250.0f, 270.0f, 800.0f, -1.0f, &partial, &tooSlow) : 0;
 		Check(slowCount == 0 && !tooSlow.used,
 			"jump route: NPC below the required speed cannot use the jump");
 
@@ -631,8 +629,7 @@ static void RunJumpTests()
 		bool partial = false;
 		swnav::JumpInfo jump;
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 280.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+			0.0f, 280.0f, 270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
 		Check(built && jump.used && count >= 3 &&
 			fabsf(jump.takeoff.z - jump.landing.z) <= 5.0f,
 			"jump overlay: a landing five units higher is accepted");
@@ -649,8 +646,7 @@ static void RunJumpTests()
 		bool partial = false;
 		swnav::JumpInfo jump;
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
-			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
-			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
 		Check(built && mesh.JumpLinkCount() == 0 && count == 0 && !jump.used,
 			"jump overlay: a six-unit height difference is rejected");
 	}
