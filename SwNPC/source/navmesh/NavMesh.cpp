@@ -7082,6 +7082,7 @@ namespace swnav
 		return static_cast<int>(m_jumpLinks.size());
 	}
 
+
 	int NavMesh::FindJumpRoute(const Point &start, const Point &goal, PathPoint *out,
 		int maxPoints, float cornerClearance, float maxSpeed, float jumpVelocity,
 		float gravity, float baselineRouteLength, bool *partial, JumpInfo *jump) const
@@ -7090,6 +7091,9 @@ namespace swnav
 			*partial = false;
 		if (jump)
 			*jump = JumpInfo();
+		// Navigation currently stores at most 32 waypoints per NPC.
+		if (maxPoints > 32)
+			maxPoints = 32;
 		if (!IsLoaded() || !out || maxPoints < 3 || !jump ||
 			maxSpeed <= 0.0f || jumpVelocity <= 0.0f || gravity <= 0.0f ||
 			m_jumpLinks.empty())
@@ -7099,10 +7103,12 @@ namespace swnav
 		{
 			size_t index;
 			float lowerBound;
-			bool operator<(const Candidate &other) const { return lowerBound < other.lowerBound; }
 		};
-		std::vector<Candidate> candidates;
-		candidates.reserve(m_jumpLinks.size());
+		Candidate candidates[MAX_JUMP_ROUTE_CANDIDATES];
+		int candidateCount = 0;
+
+		// Keep only the best bounded candidate set without allocating or
+		// sorting a temporary vector for every NPC route query.
 		for (size_t i = 0; i < m_jumpLinks.size(); i++)
 		{
 			const JumpLinkInfo &link = m_jumpLinks[i];
@@ -7123,29 +7129,37 @@ namespace swnav
 				lowerBound >= baselineRouteLength - JUMP_ROUTE_SAVING)
 				continue;
 
-			Candidate candidate = { i, lowerBound };
-			candidates.push_back(candidate);
+			int insert = candidateCount;
+			if (insert == MAX_JUMP_ROUTE_CANDIDATES)
+			{
+				if (lowerBound >= candidates[insert - 1].lowerBound)
+					continue;
+				insert--;
+			}
+			else
+				candidateCount++;
+
+			while (insert > 0 && lowerBound < candidates[insert - 1].lowerBound)
+			{
+				candidates[insert] = candidates[insert - 1];
+				insert--;
+			}
+			candidates[insert].index = i;
+			candidates[insert].lowerBound = lowerBound;
 		}
-		if (candidates.size() > MAX_JUMP_ROUTE_CANDIDATES)
-		{
-			std::partial_sort(candidates.begin(),
-				candidates.begin() + MAX_JUMP_ROUTE_CANDIDATES, candidates.end());
-			candidates.resize(MAX_JUMP_ROUTE_CANDIDATES);
-		}
-		else
-			std::sort(candidates.begin(), candidates.end());
 
 		const float initialDistance = PointDistance(start, goal);
 		float bestScore = baselineRouteLength >= 0.0f ?
 			baselineRouteLength - JUMP_ROUTE_SAVING : FLT_MAX;
 		float bestRemaining = initialDistance - JUMP_ROUTE_SAVING;
 		bool found = false, bestPartial = true;
-		std::vector<PathPoint> best, approach(maxPoints), continuation(maxPoints);
+		PathPoint best[32], approach[32], continuation[32];
+		int bestCount = 0;
 		JumpInfo chosen = JumpInfo();
 
 		// Static geometry was validated once while the navmesh was loaded/built.
 		// Runtime work is limited to two bounded Detour path queries per candidate.
-		for (size_t i = 0; i < candidates.size(); i++)
+		for (int i = 0; i < candidateCount; i++)
 		{
 			if (candidates[i].lowerBound >= bestScore)
 				break;
@@ -7164,7 +7178,7 @@ namespace swnav
 				continue;
 
 			bool approachPartial = false, continuationPartial = false;
-			const int approachCount = FindPath(start, link.takeoff, &approach[0],
+			const int approachCount = FindPath(start, link.takeoff, approach,
 				maxPoints - 1, cornerClearance, &approachPartial);
 			if (approachCount < 1 || approachPartial)
 				continue;
@@ -7186,7 +7200,7 @@ namespace swnav
 			if (crouchOnApproach)
 				continue;
 
-			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
+			const int continuationCount = FindPath(link.landing, goal, continuation,
 				maxPoints, cornerClearance, &continuationPartial);
 			if (continuationCount < 1 || continuation[0].crouch)
 				continue;
@@ -7205,24 +7219,27 @@ namespace swnav
 			if (routeScore >= bestScore)
 				continue;
 
-			best.assign(approach.begin(), approach.begin() + approachCount);
-			if (approachCount == 1)
-				best.push_back(best[0]);
-			best.back().pos = link.takeoff;
-			best.back().drop = false;
-			best.back().jump = false;
+			bestCount = 0;
+			for (int point = 0; point < approachCount && bestCount < maxPoints; point++)
+				best[bestCount++] = approach[point];
+			if (approachCount == 1 && bestCount < maxPoints)
+				best[bestCount++] = best[0];
+
+			best[bestCount - 1].pos = link.takeoff;
+			best[bestCount - 1].drop = false;
+			best[bestCount - 1].jump = false;
 
 			PathPoint landed = continuation[0];
 			landed.pos = link.landing;
 			landed.drop = false;
 			landed.jump = true;
-			best.push_back(landed);
+			if (bestCount < maxPoints)
+				best[bestCount++] = landed;
 
 			int copiedContinuation = 0;
-			for (int point = 1; point < continuationCount &&
-				static_cast<int>(best.size()) < maxPoints; point++)
+			for (int point = 1; point < continuationCount && bestCount < maxPoints; point++)
 			{
-				best.push_back(continuation[point]);
+				best[bestCount++] = continuation[point];
 				copiedContinuation++;
 			}
 
@@ -7246,12 +7263,12 @@ namespace swnav
 
 		if (!found)
 			return 0;
-		for (size_t i = 0; i < best.size(); i++)
+		for (int i = 0; i < bestCount; i++)
 			out[i] = best[i];
 		*jump = chosen;
 		if (partial)
 			*partial = bestPartial;
-		return static_cast<int>(best.size());
+		return bestCount;
 	}
 
 	// Populate the information and perimeter for a selected active ground polygon.
