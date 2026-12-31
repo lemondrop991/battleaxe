@@ -560,6 +560,25 @@ static void DrawNavMeshConnection(const swnav::Point &from, const swnav::Point &
 		Vector(to.x, to.y, to.z + 3.0f), color, 8, 0, 0,
 		NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
+
+static void DrawNavMeshJumpLink(const swnav::Point &edgeA, const swnav::Point &edgeB,
+	const swnav::Point &landing)
+{
+	const Color jumpColor(66, 245, 158, 255);
+	if (!ConsumeNavMeshDebugBeam())
+		return;
+	DrawLine(g_hostEntity, Vector(edgeA.x, edgeA.y, edgeA.z + 4.0f),
+		Vector(edgeB.x, edgeB.y, edgeB.z + 4.0f), jumpColor, 14, 0, 0,
+		NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+
+	if (!ConsumeNavMeshDebugBeam())
+		return;
+	const Vector midpoint((edgeA.x + edgeB.x) * 0.5f,
+		(edgeA.y + edgeB.y) * 0.5f, (edgeA.z + edgeB.z) * 0.5f + 4.0f);
+	DrawLine(g_hostEntity, midpoint,
+		Vector(landing.x, landing.y, landing.z + 4.0f), jumpColor, 9, 0, 0,
+		NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+}
 static void DrawAimCross(const Vector &point)
 {
 	const Color color(255, 255, 255, 245);
@@ -812,7 +831,8 @@ void NavMeshFrame(void)
 			onNavMesh = g_navMesh.VisitPolygonAtPointDetailed(
 				hitPoint, polygonInfo,
 				showWalkable ? DrawSelectedNavMeshPolygon : 0,
-				showWalkable ? DrawNavMeshConnection : 0);
+				showWalkable ? DrawNavMeshConnection : 0,
+				showWalkable ? DrawNavMeshJumpLink : 0);
 			if (!onNavMesh)
 			{
 				Vector groundPosition;
@@ -824,7 +844,8 @@ void NavMeshFrame(void)
 					onNavMesh = g_navMesh.VisitNearestPolygonDetailed(groundPoint,
 						NavMeshDebugLineOfSight, polygonInfo,
 						showWalkable ? DrawSelectedNavMeshPolygon : 0,
-						showWalkable ? DrawNavMeshConnection : 0);
+						showWalkable ? DrawNavMeshConnection : 0,
+						showWalkable ? DrawNavMeshJumpLink : 0);
 				}
 			}
 		}
