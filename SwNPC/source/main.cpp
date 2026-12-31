@@ -33,6 +33,7 @@ int g_bloodIndex[12];
 
 int g_modelIndexLaser = 0;
 int g_modelIndexArrow = 0;
+int g_modelIndexDropMarker = 0;
 
 int apiBuffer;
 
@@ -42,6 +43,7 @@ void OnPluginsLoaded()
 
 	g_modelIndexLaser = PRECACHE_MODEL("sprites/laserbeam.spr");
 	g_modelIndexArrow = PRECACHE_MODEL("sprites/arrow1.spr");
+	g_modelIndexDropMarker = PRECACHE_MODEL("sprites/glow01.spr");
 
 	g_sModelIndexBloodSpray = PRECACHE_MODEL("sprites/bloodspray.spr");
 	g_sModelIndexBloodDrop = PRECACHE_MODEL("sprites/blood.spr");

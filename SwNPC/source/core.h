@@ -2,6 +2,7 @@
 
 #include "main.h"
 #include "navmesh/NavMesh.h"
+#include "drop_move.h"
 
 //#define NON_WORK_ON_NONPLAYER_ENTITY
 
@@ -112,6 +113,9 @@ private:
 	int m_navPathCount;
 	int m_navPathIndex;
 	float m_navPathTime;
+	swdrop::State m_drop;
+	float m_dropSearchTime;
+	float m_debugDrawTime;
 	Vector m_idleTarget;
 	float m_idleNextTime;
 	float m_waitLadderTime;
@@ -163,6 +167,7 @@ private:
 	bool IsDirectPathClear(Vector destination);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
+	void DebugDrawPath(void);
 
 
 public:
@@ -395,6 +400,7 @@ extern int g_bloodIndex[12];
 
 extern int g_modelIndexLaser;
 extern int g_modelIndexArrow;
+extern int g_modelIndexDropMarker;
 
 // For char buffer....
 extern int apiBuffer;
@@ -485,6 +491,7 @@ inline void MakeVectors(const Vector &in)
 	in.BuildVectors(&gpGlobals->v_forward, &gpGlobals->v_right, &gpGlobals->v_up);
 }
 
+extern void DrawSprite(edict_t *client, Vector origin, int modelIndex, int scale, int brightness);
 extern void DrawLine(edict_t *client, Vector start, Vector end, Color color, int width, int noise, int speed, int life, int lineType);
 
 typedef enum

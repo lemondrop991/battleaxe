@@ -123,6 +123,9 @@ void NPC::ResetNPC(void)
 	m_navPathCount = 0;
 	m_navPathIndex = 0;
 	m_navPathTime = -1.0f;
+	m_drop = swdrop::State();
+	m_dropSearchTime = -1.0f;
+	m_debugDrawTime = -1.0f;
 	m_idleTarget = nullvec;
 	m_idleNextTime = -1.0f;
 	m_waitLadderTime = -1.0f;
@@ -442,7 +445,8 @@ void NPC::TaskBase(void)
 		return;
 	}
 
-	if (m_idleNextTime <= gpGlobals->time || m_idleTarget == nullvec)
+	// A new idle target must not replace a drop in progress.
+	if (!m_drop.active && (m_idleNextTime <= gpGlobals->time || m_idleTarget == nullvec))
 	{
 		const Vector foot = GetBottomOrigin(m_iEntity);
 		const swnav::Point centre = { foot.x, foot.y, foot.z };
@@ -1066,6 +1070,24 @@ namespace
 	}
 
 
+	bool IsInHurtTrigger(edict_t *self, const Vector &origin)
+	{
+		const Vector mins = origin + self->v.mins;
+		const Vector maxs = origin + self->v.maxs;
+		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		{
+			edict_t *other = INDEXENT(i);
+			if (FNullEnt(other) || other->v.solid != SOLID_TRIGGER || other->v.dmg <= 0.0f ||
+				strcmp(STRING(other->v.classname), "trigger_hurt") != 0)
+				continue;
+			if (mins.x < other->v.absmax.x && maxs.x > other->v.absmin.x &&
+				mins.y < other->v.absmax.y && maxs.y > other->v.absmin.y &&
+				mins.z < other->v.absmax.z && maxs.z > other->v.absmin.z)
+				return true;
+		}
+		return false;
+	}
+
 	bool FindNPCDropLanding(const swnav::Point &edge, const swnav::Point &outward,
 		swnav::Point &landing, void *context)
 	{
@@ -1084,9 +1106,15 @@ namespace
 				ignore_monsters, ignore_glass, self, &floorTrace);
 			if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
 				floorTrace.flFraction >= 1.0f || !IsWalkableStepSurface(floorTrace) ||
-				floorTrace.vecPlaneNormal.z <= 0.5f ||
-				edge.z - floorTrace.vecEndPos.z < 18.0f)
+				floorTrace.vecPlaneNormal.z <= 0.5f)
 				continue;
+			if (edge.z - floorTrace.vecEndPos.z < 18.0f)
+			{
+				// Floor carries on right past the edge: this is not a ledge.
+				if (offsetIndex == 0)
+					break;
+				continue;
+			}
 
 			const int contents = POINT_CONTENTS(floorTrace.vecEndPos + Vector(0.0f, 0.0f, 1.0f));
 			if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
@@ -1150,6 +1178,16 @@ namespace
 			TraceNPCStepHull(self, landingOrigin + Vector(0.0f, 0.0f, 2.0f),
 				landingOrigin + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, clearance);
 			if (clearance.fStartSolid || clearance.fAllSolid)
+				continue;
+
+			// Sweep the fall itself for anything that would catch the NPC.
+			TraceNPCStepHull(self, landingSweepEnd, landingOrigin + Vector(0.0f, 0.0f, 2.0f),
+				ignore_monsters, clearance);
+			if (clearance.fStartSolid || clearance.fAllSolid ||
+				(clearance.flFraction < 1.0f && clearance.vecEndPos.z > landingOrigin.z + 8.0f))
+				continue;
+
+			if (IsInHurtTrigger(self, landingOrigin))
 				continue;
 
 			landing = projected;
@@ -1480,6 +1518,14 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		}
 	}
 
+	// Walking straight at the target would abandon a drop in progress.
+	if (m_drop.active && m_navPathCount > 0)
+	{
+		m_directMove = false;
+		if (NavigateByMesh(targetOrigin))
+			return true;
+	}
+
 	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
 	if (gpGlobals->time >= m_directCheckTime)
 	{
@@ -1490,6 +1536,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
 	{
 		m_navPathCount = 0;
+		m_drop.active = false;
 		m_navMeshMove = false;
 		m_directMove = true;
 		m_lookAt = targetOrigin;
@@ -1525,19 +1572,32 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	const Vector foot = GetBottomOrigin(m_iEntity);
 
-	if (m_navPathCount > 0 && m_navPathIndex >= 0 && m_navPathIndex < m_navPathCount &&
-		m_navPath[m_navPathIndex].drop)
+	if (m_drop.active && m_navPathCount == 0)
+		m_drop.active = false;
+	if (m_drop.active)
 	{
-		const swnav::Point &drop = m_navPath[m_navPathIndex].pos;
-		const bool landedAtDrop = (pev->flags & FL_ONGROUND) &&
-			m_worldClipVerticalVelocity >= -0.1f &&
-			fabsf(foot.z - drop.z) <= 12.0f &&
-			GetDistance2D(foot, Vector(drop.x, drop.y, foot.z)) < 16.0f;
-		if (!landedAtDrop)
-			m_navPathTime = gpGlobals->time + 0.5f;
+		const swnav::Point feet = { foot.x, foot.y, foot.z };
+		const swnav::Point wanted = { targetOrigin.x, targetOrigin.y, targetOrigin.z };
+		const swdrop::Result result = swdrop::Update(m_drop, feet,
+			(pev->flags & FL_ONGROUND) != 0, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
+		if (result == swdrop::LANDED)
+		{
+			// Carry on along the same route unless the NPC came down elsewhere.
+			m_drop.active = false;
+			const bool onTarget = fabsf(foot.z - m_drop.landing.z) <= 12.0f &&
+				GetDistance2D(foot, Vector(m_drop.landing.x, m_drop.landing.y, foot.z)) < 32.0f;
+			m_navPathTime = onTarget ? gpGlobals->time + 0.5f : -1.0f;
+		}
+		else if (result == swdrop::CANCEL)
+		{
+			if (gpGlobals->time > m_drop.deadline)
+				m_dropSearchTime = gpGlobals->time + 5.0f;
+			m_drop.active = false;
+			m_navPathTime = -1.0f;
+		}
 	}
 
-	if (m_navPathTime <= gpGlobals->time)
+	if (!m_drop.active && m_navPathTime <= gpGlobals->time)
 	{
 		// Stagger NPCs so they do not all search on the same frame.
 		m_navPathTime = gpGlobals->time + RANDOM_FLOAT(0.3f, 0.5f);
@@ -1589,52 +1649,35 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 		if (foundSupport)
 		{
-			bool partial = false;
-			swnav::PathPoint partialPath[32];
-			const int count = g_navMesh.FindPath(start, goal, partialPath, 32,
-				NavMeshCornerClearance(), &partial);
+			const bool searchDrop = m_dropSearchTime <= gpGlobals->time &&
+				(pev->flags & FL_ONGROUND) != 0;
+			swnav::DropInfo drop;
+			const int count = g_navMesh.FindRoute(start, goal, m_navPath, 32,
+				NavMeshCornerClearance(), searchDrop ? FindNPCDropLanding : 0, m_iEntity, 0, &drop);
 			// A partial corridor remains a useful fallback when no physical drop
 			// can be validated.
 			if (count >= 2)
-			{
-				for (int point = 0; point < count; point++)
-					m_navPath[point] = partialPath[point];
 				m_navPathCount = count;
-			}
 
-			if (count >= 2 && partial)
+			if (drop.used && count >= 2)
 			{
-				swnav::Point takeoff, landing;
-				if (g_navMesh.FindDropCandidate(partialPath[count - 1].pos, goal, 20.0f,
-					FindNPCDropLanding, m_iEntity, takeoff, landing))
-				{
-					swnav::PathPoint approach[32], continuation[32];
-					bool approachPartial = false, continuationPartial = false;
-					const int approachCount = g_navMesh.FindPath(start, takeoff, approach, 32,
-						NavMeshCornerClearance(), &approachPartial);
-					const int continuationCount = g_navMesh.FindPath(landing, goal, continuation, 32,
-						NavMeshCornerClearance(), &continuationPartial);
-
-					if (approachCount >= 2 && !approachPartial && continuationCount >= 1 &&
-						approachCount + continuationCount <= 32)
-					{
-						for (int point = 0; point < approachCount; point++)
-							m_navPath[point] = approach[point];
-
-						// The landing waypoint is deliberately tagged. Path following
-						// holds here throughout the fall and advances only after landing.
-						swnav::PathPoint landingPoint = continuation[0];
-						landingPoint.pos = landing;
-						landingPoint.drop = true;
-						m_navPath[approachCount] = landingPoint;
-
-						for (int point = 1; point < continuationCount; point++)
-							m_navPath[approachCount + point] = continuation[point];
-
-						m_navPathCount = approachCount + continuationCount;
-					}
-				}
+				const float approach = GetDistance2D(foot,
+					Vector(drop.takeoff.x, drop.takeoff.y, foot.z));
+				const float speed = pev->maxspeed > 50.0f ? pev->maxspeed : 50.0f;
+				m_drop.active = true;
+				m_drop.leaving = false;
+				m_drop.takeoff = drop.takeoff;
+				m_drop.edge = drop.edge;
+				m_drop.landing = drop.landing;
+				m_drop.goal.x = targetOrigin.x;
+				m_drop.goal.y = targetOrigin.y;
+				m_drop.goal.z = targetOrigin.z;
+				// The approach can wind, so allow well over the straight time.
+				m_drop.deadline = gpGlobals->time + 5.0f +
+					2.0f * (drop.dropLength > approach ? drop.dropLength : approach) / speed;
 			}
+			else if (searchDrop)
+				m_dropSearchTime = gpGlobals->time + 1.0f;
 		}
 	}
 
@@ -1644,15 +1687,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	while (m_navPathIndex < m_navPathCount - 1)
 	{
 		const swnav::PathPoint &current = m_navPath[m_navPathIndex];
-		if (current.drop)
-		{
-			const bool landedAtDrop = (pev->flags & FL_ONGROUND) &&
-				m_worldClipVerticalVelocity >= -0.1f &&
-				fabsf(foot.z - current.pos.z) <= 12.0f &&
-				GetDistance2D(foot, Vector(current.pos.x, current.pos.y, foot.z)) < 16.0f;
-			if (!landedAtDrop)
-				break;
-		}
+		if (current.drop && m_drop.active)
+			break; // Held until swdrop reports the landing.
 
 		if (GetDistance2D(foot,
 			Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
@@ -1661,6 +1697,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	}
 
 	const swnav::PathPoint &next = m_navPath[m_navPathIndex];
+	if (m_drop.active && next.drop)
+		m_drop.leaving = true;
 	const Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
 
 	if (!m_navMeshMove)
@@ -1673,7 +1711,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
 
-	const bool arrived = m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 12.0f;
+	const bool arrived = !m_drop.active && m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 12.0f;
 	m_destOrigin = arrived ? pev->origin : destination;
 	m_lookAt = arrived ? targetOrigin : destination;
 	m_moveSpeed = arrived ? 0.0f : pev->maxspeed;
@@ -1691,6 +1729,14 @@ void NPC::CheckStuck(float oldSpeed)
 	m_prevOrigin = pev->origin;
 	if (oldSpeed < 10.0f || pev->speed < 10.0f || moveDistance > 2.0f)
 		return;
+
+	if (m_drop.active)
+	{
+		if (!(pev->flags & FL_ONGROUND))
+			return; // Never discard the route mid-fall.
+		m_drop.active = false;
+		m_dropSearchTime = gpGlobals->time + 5.0f;
+	}
 
 	// World walls are intentionally non-blocking for NPC movement. Do not
 	// turn a wall hit into an automatic jump; entity obstacles trigger repathing.
@@ -2107,6 +2153,35 @@ void NPC::DebugModeMsg(void)
 		DrawLine(g_hostEntity, pev->origin, enemyOrigin, Color(255, 0, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
 	if (!FNullEnt(m_moveTargetEntity))
 		DrawLine(g_hostEntity, pev->origin, GetEntityOrigin(m_moveTargetEntity), Color(0, 255, 0, 200), 10, 0, 5, 1, LINE_SIMPLE);
-	if (m_navPathCount > 0 && m_navPathIndex < m_navPathCount)
-		DrawLine(g_hostEntity, GetBottomOrigin(m_iEntity), nextPoint, Color(0, 180, 255, 220), 8, 0, 0, 1, LINE_SIMPLE);
+	DebugDrawPath();
+}
+
+// The remaining route: walking in blue, the drop in orange, with a sprite on
+// the ledge the NPC will walk off.
+void NPC::DebugDrawPath(void)
+{
+	// Temp entities are unreliable messages; don't flood the client each think.
+	if (m_debugDrawTime > gpGlobals->time || m_navPathCount <= 0 ||
+		m_navPathIndex >= m_navPathCount)
+		return;
+	m_debugDrawTime = gpGlobals->time + 0.1f;
+
+	const Color walk(0, 180, 255, 220), fall(255, 140, 0, 255);
+	const Vector lift(0.0f, 0.0f, 4.0f);
+	Vector from = GetBottomOrigin(m_iEntity) + lift;
+	for (int i = m_navPathIndex; i < m_navPathCount; i++)
+	{
+		const Vector to = Vector(m_navPath[i].pos.x, m_navPath[i].pos.y, m_navPath[i].pos.z) + lift;
+		if (m_navPath[i].drop && m_drop.active)
+		{
+			const Vector edge = Vector(m_drop.edge.x, m_drop.edge.y, m_drop.edge.z) + lift;
+			if (!(m_drop.leaving && i == m_navPathIndex))
+				DrawLine(g_hostEntity, from, edge, walk, 8, 0, 0, 2, LINE_SIMPLE);
+			DrawLine(g_hostEntity, edge, to, fall, 12, 0, 0, 2, LINE_SIMPLE);
+			DrawSprite(g_hostEntity, edge + lift, g_modelIndexDropMarker, 5, 255);
+		}
+		else
+			DrawLine(g_hostEntity, from, to, walk, 8, 0, 0, 2, LINE_SIMPLE);
+		from = to;
+	}
 }  

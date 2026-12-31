@@ -59,6 +59,11 @@ namespace
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
 
+	const float MIN_DROP_HEIGHT = 18.0f;   // Anything lower is a step.
+	const float MIN_DROP_SAVING = 32.0f;   // Don't leave a walking route for less.
+	const float DROP_TAKEOFF_INSET = 20.0f;
+	const int MAX_DROP_LANDING_TESTS = 48; // Game traces per search.
+
 	// ---- BSP version 30 ------------------------------------------------------
 	enum { LUMP_ENTITIES = 0, LUMP_PLANES = 1, LUMP_TEXTURES = 2, LUMP_VERTEXES = 3, LUMP_NODES = 5,
 		LUMP_TEXINFO = 6, LUMP_FACES = 7, LUMP_CLIPNODES = 9, LUMP_LEAFS = 10, LUMP_EDGES = 12,
@@ -6517,173 +6522,268 @@ namespace swnav
 	}
 
 
-	bool NavMesh::FindDropCandidate(const Point &from, const Point &goal, float takeoffInset,
-		DropLandingTest landingTest, void *context, Point &takeoff, Point &landing) const
+	static float PointDistance(const Point &a, const Point &b)
 	{
-		if (!IsLoaded() || !landingTest || takeoffInset < 0.0f)
-			return false;
+		const float x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
+		return sqrtf(x * x + y * y + z * z);
+	}
 
-		const float goldFrom[3] = { from.x, from.y, from.z };
+	// True walking length of a route, following height changes between corners.
+	bool NavMesh::MeasureRoute(const Point &start, const Point &goal, Route &route) const
+	{
+		const float goldStart[3] = { start.x, start.y, start.z };
 		const float goldGoal[3] = { goal.x, goal.y, goal.z };
-		float recastFrom[3], recastGoal[3], nearestFrom[3], nearestGoal[3];
-		ToRecast(goldFrom, recastFrom);
-		ToRecast(goldGoal, recastGoal);
+		float from[3], to[3], nearFrom[3], nearTo[3];
+		ToRecast(goldStart, from);
+		ToRecast(goldGoal, to);
 
-		const float fromExtents[3] = { 24.0f, 16.0f, 24.0f };
+		const float startExtents[3] = { 32.0f, 20.0f, 32.0f };
 		const float goalExtents[3] = { 64.0f, 40.0f, 64.0f };
 		const dtQueryFilter filter;
-		dtPolyRef sourceRef = 0, goalRef = 0;
-		if (dtStatusFailed(m_query->findNearestPoly(recastFrom, fromExtents,
-			&filter, &sourceRef, nearestFrom)) || !sourceRef ||
-			dtStatusFailed(m_query->findNearestPoly(recastGoal, goalExtents,
-			&filter, &goalRef, nearestGoal)) || !goalRef)
+		dtPolyRef startRef = 0, goalRef = 0;
+		m_query->findNearestPoly(from, startExtents, &filter, &startRef, nearFrom);
+		m_query->findNearestPoly(to, goalExtents, &filter, &goalRef, nearTo);
+		if (!startRef || !goalRef)
 			return false;
 
-		const dtMeshTile *tile = 0;
-		const dtPoly *poly = 0;
-		if (dtStatusFailed(m_mesh->getTileAndPolyByRef(sourceRef, &tile, &poly)) ||
-			!tile || !poly || poly->getType() != DT_POLYTYPE_GROUND || poly->vertCount < 3)
+		dtPolyRef polys[MAX_PATH_POLYS];
+		int numPolys = 0;
+		const dtStatus status = m_query->findPath(startRef, goalRef, nearFrom, nearTo,
+			&filter, polys, &numPolys, MAX_PATH_POLYS);
+		if (numPolys <= 0)
 			return false;
 
-		// A partial straight path can also mean its fixed output buffer filled.
-		// Confirm that this boundary polygon really cannot reach the goal before
-		// searching for a physical drop.
-		dtPolyRef connectivity[MAX_PATH_POLYS];
-		int connectivityCount = 0;
-		if (dtStatusSucceed(m_query->findPath(sourceRef, goalRef, nearestFrom, nearestGoal,
-			&filter, connectivity, &connectivityCount, MAX_PATH_POLYS)) &&
-			connectivityCount > 0 && connectivity[connectivityCount - 1] == goalRef)
-			return false;
+		route.start = ToGold(nearFrom);
+		route.goal = ToGold(nearTo);
+		route.complete = polys[numPolys - 1] == goalRef;
+		route.truncated = !route.complete &&
+			(status & (DT_BUFFER_TOO_SMALL | DT_OUT_OF_NODES)) != 0;
+		if (!route.complete)
+			m_query->closestPointOnPoly(polys[numPolys - 1], nearTo, nearTo, 0);
 
-		float centreRecast[3] = { 0.0f, 0.0f, 0.0f };
-		for (int i = 0; i < poly->vertCount; i++)
+		const int maxCorners = 1024;
+		std::vector<float> corners(maxCorners * 3);
+		int count = 0;
+		const dtStatus straight = m_query->findStraightPath(nearFrom, nearTo, polys, numPolys,
+			&corners[0], 0, 0, &count, maxCorners, DT_STRAIGHTPATH_ALL_CROSSINGS);
+		if (dtStatusFailed(straight) || count <= 0)
+			return false;
+		if (straight & DT_BUFFER_TOO_SMALL)
+			route.truncated = true;
+
+		route.length = 0.0f;
+		for (int i = 1; i < count; i++)
+			route.length += PointDistance(ToGold(&corners[(i - 1) * 3]), ToGold(&corners[i * 3]));
+		route.end = ToGold(nearTo);
+		return true;
+	}
+
+	// Cheap mesh-only filter ahead of the game's traces: walls have no lower floor.
+	bool NavMesh::HasFloorBelow(const Point &edge, const Point &outward) const
+	{
+		const float depth = 1024.0f;
+		const float gold[3] = { edge.x + outward.x * 40.0f, edge.y + outward.y * 40.0f,
+			edge.z - MIN_DROP_HEIGHT - depth * 0.5f };
+		float centre[3];
+		ToRecast(gold, centre);
+		const float extents[3] = { 16.0f, depth * 0.5f, 16.0f };
+		const dtQueryFilter filter;
+		dtPolyRef refs[16];
+		int count = 0;
+		m_query->queryPolygons(centre, extents, &filter, refs, &count, 16);
+		return count > 0;
+	}
+
+	int NavMesh::FindRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
+		float cornerClearance, DropLandingTest landingTest, void *context,
+		bool *partial, DropInfo *drop) const
+	{
+		bool walkPartial = false;
+		const int walkCount = FindPath(start, goal, out, maxPoints, cornerClearance, &walkPartial);
+		if (partial)
+			*partial = walkPartial;
+		if (drop)
 		{
-			const float *vertex = &tile->verts[poly->verts[i] * 3];
-			centreRecast[0] += vertex[0];
-			centreRecast[1] += vertex[1];
-			centreRecast[2] += vertex[2];
+			*drop = DropInfo();
+			drop->walkLength = -1.0f;
 		}
-		const float inverseCount = 1.0f / static_cast<float>(poly->vertCount);
-		centreRecast[0] *= inverseCount;
-		centreRecast[1] *= inverseCount;
-		centreRecast[2] *= inverseCount;
-		const Point centre = ToGold(centreRecast);
-
-		const float goalDx = goal.x - centre.x;
-		const float goalDy = goal.y - centre.y;
-		const float goalLength = sqrtf(goalDx * goalDx + goalDy * goalDy);
-		bool found = false;
-		float bestScore = FLT_MAX;
-		Point bestTakeoff = { 0.0f, 0.0f, 0.0f };
-		Point bestLanding = { 0.0f, 0.0f, 0.0f };
-		const float edgeSamples[3] = { 0.3f, 0.5f, 0.7f };
-
-		for (int edgeIndex = 0; edgeIndex < poly->vertCount; edgeIndex++)
+		Route walk;
+		if (!drop || !landingTest || !IsLoaded() || !out || maxPoints < 3 ||
+			!MeasureRoute(start, goal, walk) || walk.truncated)
+			return walkCount;
+		if (walk.complete)
 		{
-			// An existing Detour link means this edge is already reachable by
-			// ordinary walking or a normal step connection.
-			bool connected = false;
-			for (unsigned int linkIndex = poly->firstLink; linkIndex != DT_NULL_LINK;
-				linkIndex = tile->links[linkIndex].next)
+			drop->walkLength = walk.length;
+			// Nothing can beat a route that is already nearly a straight line.
+			if (walk.length - PointDistance(walk.start, walk.goal) < MIN_DROP_SAVING)
+				return walkCount;
+		}
+		const float walkLimit = walk.complete ? walk.length - MIN_DROP_SAVING : FLT_MAX;
+
+		struct Candidate
+		{
+			float bound; // No route through this takeoff can be shorter.
+			Point takeoff, edge, outward;
+			bool operator<(const Candidate &other) const { return bound < other.bound; }
+		};
+		std::vector<Candidate> candidates;
+		const dtNavMesh *mesh = m_mesh;
+		const dtMeshTile *tile = mesh->getTile(0);
+		for (int p = 0; tile && tile->header && p < tile->header->polyCount; p++)
+		{
+			const dtPoly &poly = tile->polys[p];
+			if (poly.getType() != DT_POLYTYPE_GROUND)
+				continue;
+			float middle[3] = { 0.0f, 0.0f, 0.0f };
+			for (int i = 0; i < poly.vertCount; i++)
+				for (int axis = 0; axis < 3; axis++)
+					middle[axis] += tile->verts[poly.verts[i] * 3 + axis] / poly.vertCount;
+			const Point centre = ToGold(middle);
+
+			for (int e = 0; e < poly.vertCount; e++)
 			{
-				if (tile->links[linkIndex].edge == edgeIndex && tile->links[linkIndex].ref)
+				if (poly.neis[e] != 0)
+					continue; // Walkable into a neighbouring polygon.
+				const Point a = ToGold(&tile->verts[poly.verts[e] * 3]);
+				const Point b = ToGold(&tile->verts[poly.verts[(e + 1) % poly.vertCount] * 3]);
+				const float dx = b.x - a.x, dy = b.y - a.y;
+				const float length = sqrtf(dx * dx + dy * dy);
+				if (length < 32.0f)
+					continue;
+				Point outward = { dy / length, -dx / length, 0.0f };
+				if (outward.x * (centre.x - (a.x + b.x) * 0.5f) +
+					outward.y * (centre.y - (a.y + b.y) * 0.5f) > 0.0f)
 				{
-					connected = true;
-					break;
+					outward.x = -outward.x;
+					outward.y = -outward.y;
+				}
+
+				// Evenly spaced samples, plus where the straight line to the
+				// goal crosses this edge.
+				std::vector<float> samples;
+				const int spaced = static_cast<int>(length / 64.0f) + 1;
+				for (int i = 0; i < spaced; i++)
+					samples.push_back((i + 0.5f) / spaced);
+				const float gx = walk.goal.x - walk.start.x, gy = walk.goal.y - walk.start.y;
+				const float cross = dx * gy - dy * gx;
+				if (fabsf(cross) > 0.001f)
+				{
+					const float t = ((walk.start.x - a.x) * gy - (walk.start.y - a.y) * gx) / cross;
+					if (t * length >= 16.0f && (1.0f - t) * length >= 16.0f)
+						samples.push_back(t);
+				}
+
+				for (size_t i = 0; i < samples.size(); i++)
+				{
+					Candidate candidate;
+					candidate.edge.x = a.x + dx * samples[i];
+					candidate.edge.y = a.y + dy * samples[i];
+					candidate.edge.z = a.z + (b.z - a.z) * samples[i];
+					candidate.outward = outward;
+					candidate.takeoff = candidate.edge;
+					candidate.takeoff.x -= outward.x * DROP_TAKEOFF_INSET;
+					candidate.takeoff.y -= outward.y * DROP_TAKEOFF_INSET;
+					candidate.bound = PointDistance(walk.start, candidate.takeoff) +
+						PointDistance(candidate.takeoff, walk.goal);
+					if (candidate.bound < walkLimit)
+						candidates.push_back(candidate);
 				}
 			}
-			if (connected)
-				continue;
-
-			const float *aRecast = &tile->verts[poly->verts[edgeIndex] * 3];
-			const float *bRecast = &tile->verts[poly->verts[(edgeIndex + 1) % poly->vertCount] * 3];
-			const Point a = ToGold(aRecast);
-			const Point b = ToGold(bRecast);
-			const float edgeDx = b.x - a.x;
-			const float edgeDy = b.y - a.y;
-			const float edgeLength = sqrtf(edgeDx * edgeDx + edgeDy * edgeDy);
-			// Leave enough edge length to test away from both polygon corners.
-			if (edgeLength < 64.0f)
-				continue;
-
-			// Start with one perpendicular and orient it away from the polygon
-			// interior. This works for either vertex winding and avoids the
-			// tangential bias of aiming from the polygon centre at the midpoint.
-			float outwardX = edgeDy / edgeLength;
-			float outwardY = -edgeDx / edgeLength;
-			const float middleX = (a.x + b.x) * 0.5f;
-			const float middleY = (a.y + b.y) * 0.5f;
-			if (outwardX * (centre.x - middleX) + outwardY * (centre.y - middleY) > 0.0f)
-			{
-				outwardX = -outwardX;
-				outwardY = -outwardY;
-			}
-
-			for (int sampleIndex = 0; sampleIndex < 3; sampleIndex++)
-			{
-				const float t = edgeSamples[sampleIndex];
-				const Point edge = {
-					a.x + edgeDx * t,
-					a.y + edgeDy * t,
-					a.z + (b.z - a.z) * t
-				};
-
-				float alignment = 0.0f;
-				if (goalLength > 0.01f)
-				{
-					const float toGoalX = goal.x - edge.x;
-					const float toGoalY = goal.y - edge.y;
-					const float toGoalLength = sqrtf(toGoalX * toGoalX + toGoalY * toGoalY);
-					if (toGoalLength > 0.01f)
-					{
-						alignment = (outwardX * toGoalX + outwardY * toGoalY) / toGoalLength;
-						if (alignment < -0.1f)
-							continue;
-					}
-				}
-
-				const Point requestedTakeoff = {
-					edge.x - outwardX * takeoffInset,
-					edge.y - outwardY * takeoffInset,
-					edge.z
-				};
-				const float goldTakeoff[3] = {
-					requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
-				};
-				float recastTakeoff[3], nearestTakeoff[3];
-				ToRecast(goldTakeoff, recastTakeoff);
-				const float takeoffExtents[3] = { 6.0f, 8.0f, 6.0f };
-				dtPolyRef takeoffRef = 0;
-				if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, takeoffExtents,
-					&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
-					continue;
-
-				const Point outward = { outwardX, outwardY, 0.0f };
-				Point candidateLanding;
-				if (!landingTest(edge, outward, candidateLanding, context) ||
-					edge.z - candidateLanding.z < 18.0f)
-					continue;
-
-				const float landingDx = candidateLanding.x - goal.x;
-				const float landingDy = candidateLanding.y - goal.y;
-				const float landingDistance = sqrtf(landingDx * landingDx + landingDy * landingDy);
-				const float score = landingDistance + (1.0f - alignment) * 128.0f;
-				if (score >= bestScore)
-					continue;
-
-				bestScore = score;
-				bestTakeoff = ToGold(nearestTakeoff);
-				bestLanding = candidateLanding;
-				found = true;
-			}
 		}
+		std::sort(candidates.begin(), candidates.end());
 
-		if (found)
+		const float walkRemaining = walk.complete ? 0.0f : PointDistance(walk.end, walk.goal);
+		float bestLength = walkLimit, bestRemaining = walkRemaining - MIN_DROP_SAVING;
+		bool bestComplete = false, found = false;
+		std::vector<PathPoint> best, approach(maxPoints), continuation(maxPoints);
+		DropInfo chosen = *drop;
+		int tested = 0;
+		for (size_t i = 0; i < candidates.size() && tested < MAX_DROP_LANDING_TESTS; i++)
 		{
-			takeoff = bestTakeoff;
-			landing = bestLanding;
+			const Candidate &candidate = candidates[i];
+			if (candidate.bound >= bestLength)
+				break;
+
+			const float goldTakeoff[3] = { candidate.takeoff.x, candidate.takeoff.y, candidate.takeoff.z };
+			float centre[3], nearest[3];
+			ToRecast(goldTakeoff, centre);
+			const float extents[3] = { 6.0f, 8.0f, 6.0f };
+			const dtQueryFilter filter;
+			dtPolyRef ref = 0;
+			m_query->findNearestPoly(centre, extents, &filter, &ref, nearest);
+			if (!ref || !HasFloorBelow(candidate.edge, candidate.outward))
+				continue;
+			const Point takeoff = ToGold(nearest);
+
+			tested++;
+			Point landing;
+			if (!landingTest(candidate.edge, candidate.outward, landing, context) ||
+				candidate.edge.z - landing.z < MIN_DROP_HEIGHT)
+				continue;
+
+			Route before, after;
+			if (!MeasureRoute(start, takeoff, before) || !before.complete ||
+				!MeasureRoute(landing, goal, after) || after.truncated)
+				continue;
+			const float total = before.length + PointDistance(takeoff, landing) + after.length;
+			const float remaining = after.complete ? 0.0f : PointDistance(after.end, after.goal);
+			if (after.complete)
+			{
+				if (total >= bestLength)
+					continue;
+			}
+			// Without any walking route, one drop of several may be all that
+			// is possible now: it must get closer and still have further to fall.
+			else if (walk.complete || bestComplete || remaining >= bestRemaining ||
+				after.goal.z > after.end.z - MIN_DROP_HEIGHT)
+				continue;
+
+			bool approachPartial = false, continuationPartial = false;
+			int approachCount = FindPath(start, takeoff, &approach[0], maxPoints - 1,
+				cornerClearance, &approachPartial);
+			const int continuationCount = FindPath(landing, goal, &continuation[0], maxPoints,
+				cornerClearance, &continuationPartial);
+			if (approachCount < 1 || approachPartial || continuationCount < 1 ||
+				fabsf(approach[approachCount - 1].pos.x - takeoff.x) > 8.0f ||
+				fabsf(approach[approachCount - 1].pos.y - takeoff.y) > 8.0f)
+				continue;
+
+			best.assign(approach.begin(), approach.begin() + approachCount);
+			if (approachCount == 1)
+				best.push_back(best[0]);
+			best.back().pos = takeoff;
+			PathPoint landed = continuation[0];
+			landed.pos = landing;
+			landed.drop = true;
+			best.push_back(landed);
+			// A truncated continuation is recalculated after landing.
+			for (int point = 1; point < continuationCount &&
+				static_cast<int>(best.size()) < maxPoints; point++)
+				best.push_back(continuation[point]);
+
+			found = true;
+			if (after.complete)
+			{
+				bestComplete = true;
+				bestLength = total;
+			}
+			else
+				bestRemaining = remaining;
+			chosen.used = true;
+			chosen.takeoff = takeoff;
+			chosen.edge = candidate.edge;
+			chosen.landing = landing;
+			chosen.dropLength = total;
 		}
-		return found;
+
+		if (!found)
+			return walkCount;
+		for (size_t i = 0; i < best.size(); i++)
+			out[i] = best[i];
+		*drop = chosen;
+		if (partial)
+			*partial = !bestComplete;
+		return static_cast<int>(best.size());
 	}
 
 	// Populate the information and perimeter for a selected active ground polygon.

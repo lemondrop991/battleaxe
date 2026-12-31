@@ -700,6 +700,22 @@ BOOL UTIL_ShouldShowBlood(int color)
 	return false;
 }
 
+void DrawSprite(edict_t *client, Vector origin, int modelIndex, int scale, int brightness)
+{
+	if (FNullEnt(client))
+		return;
+
+	g_engfuncs.pfnMessageBegin(MSG_ONE_UNRELIABLE, SVC_TEMPENTITY, null, client);
+	g_engfuncs.pfnWriteByte(TE_SPRITE);
+	g_engfuncs.pfnWriteCoord(origin.x);
+	g_engfuncs.pfnWriteCoord(origin.y);
+	g_engfuncs.pfnWriteCoord(origin.z);
+	g_engfuncs.pfnWriteShort(modelIndex);
+	g_engfuncs.pfnWriteByte(scale); // In tenths.
+	g_engfuncs.pfnWriteByte(brightness);
+	g_engfuncs.pfnMessageEnd();
+}
+
 void DrawLine(edict_t* client, Vector start, Vector end, Color color, int width, int noise, int speed, int life, int lineType)
 {
 	if (FNullEnt(client))

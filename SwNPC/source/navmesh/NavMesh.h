@@ -110,6 +110,17 @@ namespace swnav
 			crouchEnabled(false) {}
 	};
 
+	// The drop chosen by FindRoute, if any. Lengths are in units.
+	struct DropInfo
+	{
+		bool used;
+		Point takeoff; // Last point walked to on the upper floor.
+		Point edge;    // The ledge the NPC walks off.
+		Point landing;
+		float walkLength; // Walking route without the drop; negative if there is none.
+		float dropLength; // Approach, fall and continuation.
+	};
+
 	class NavMesh
 	{
 	public:
@@ -131,10 +142,13 @@ namespace swnav
 		// Returns the number of points written, 0 if there is no path. partial is
 		// set when the path stops short of the goal.
 		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const;
-		// Finds an exposed edge on the polygon containing from, then asks the game
-		// layer to validate a real lower landing surface. No connection is stored.
-		bool FindDropCandidate(const Point &from, const Point &goal, float takeoffInset,
-			DropLandingTest landingTest, void *context, Point &takeoff, Point &landing) const;
+		// FindPath that also looks for a shortcut off a ledge. landingTest
+		// validates the real fall; without it only walking is considered. A drop
+		// route has its takeoff followed by a waypoint flagged 'drop' at the
+		// landing. No connection is stored in the mesh.
+		int FindRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
+			float cornerClearance, DropLandingTest landingTest, void *context,
+			bool *partial, DropInfo *drop) const;
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 
@@ -166,6 +180,9 @@ namespace swnav
 			PolygonDebugInfo &info, PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const;
 
 	private:
+		struct Route { float length; bool complete, truncated; Point start, goal, end; };
+		bool MeasureRoute(const Point &start, const Point &goal, Route &route) const;
+		bool HasFloorBelow(const Point &edge, const Point &outward) const;
 		NavMesh(const NavMesh &);
 		NavMesh &operator=(const NavMesh &);
 

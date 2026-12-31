@@ -1,6 +1,7 @@
 // Offline test: writes small synthetic BSP30 maps and checks the paths.
 // Build and run from SwNPC/:  sh tests/run_navmesh_test.sh
 #include "../source/navmesh/NavMesh.h"
+#include "../source/drop_move.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -397,57 +398,125 @@ static bool RejectSyntheticDrop(const Point &edge, const Point &outward,
 	return false;
 }
 
+static bool BuildDirect(Map &m, NavMesh &mesh)
+{
+	swnav::BuildSettings settings;
+	settings.generatorMode = 2;
+	char error[128] = "";
+	const std::vector<unsigned char> bsp = m.Bsp();
+	const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+		settings, error, sizeof(error));
+	if (!built)
+		printf("      build error: %s\n", error);
+	return built;
+}
+
+static int DropIndex(const PathPoint *points, int count)
+{
+	for (int i = 0; i < count; i++)
+		if (points[i].drop)
+			return i;
+	return -1;
+}
+
 static void RunDropTests()
 {
-	{ // Runtime discovery finds a lower landing beyond an exposed edge.
+	const float low = 0.0f;
+	{ // No walking route at all: a drop is the only way down.
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
 		m.Floor(32, -256, 512, 256, 64);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
 		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		const Point high = { 400, 0, 64 };
-		const Point low = { -400, 0, 0 };
-		PathPoint partialPath[32];
-		bool partialDropPath = false;
-		const int partialCount = built ? mesh.FindPath(high, low, partialPath, 32,
-			0.0f, &partialDropPath) : 0;
-		const float landingZ = 0.0f;
-		Point takeoff, landing;
-		const bool dropFound = built && partialCount >= 2 && partialDropPath &&
-			mesh.FindDropCandidate(partialPath[partialCount - 1].pos, low, 20.0f,
-				AcceptSyntheticDrop, (void *)&landingZ, takeoff, landing);
-		Check(dropFound && takeoff.x > landing.x && landing.x < 0.0f &&
-			fabsf(landing.z - landingZ) < 0.1f,
+		const bool built = BuildDirect(m, mesh);
+		const Point high = { 400, 0, 64 }, goal = { -400, 0, 0 };
+		PathPoint path[32];
+		bool partial = false;
+		swnav::DropInfo drop;
+		const int count = built ? mesh.FindRoute(high, goal, path, 32, 0.0f,
+			AcceptSyntheticDrop, (void *)&low, &partial, &drop) : 0;
+		const int index = DropIndex(path, count);
+		Check(built && drop.used && !partial && index > 0 && drop.walkLength < 0.0f &&
+			drop.takeoff.x > drop.edge.x && drop.landing.x < 0.0f,
 			"runtime drop: exposed edge discovers a lower landing");
-		Point rejectedTakeoff, rejectedLanding;
-		const bool noRejectedDrop = partialCount <= 0 ||
-			!mesh.FindDropCandidate(partialPath[partialCount - 1].pos, low, 20.0f,
-				RejectSyntheticDrop, 0, rejectedTakeoff, rejectedLanding);
-		Check(noRejectedDrop,
+		const int rejected = built ? mesh.FindRoute(high, goal, path, 32, 0.0f,
+			RejectSyntheticDrop, 0, &partial, &drop) : 0;
+		Check(built && !drop.used && partial && DropIndex(path, rejected) < 0,
 			"runtime drop: invalid landing callback rejects the transition");
+	}
+	{ // A ledge whose only walking route is a ramp far away.
+		Map m;
+		m.Floor(-512, -256, 0, 1152, 0);
+		m.Floor(-512, 1152, 0, 1280, 0);
+		m.Floor(0, -256, 512, 1024, 64);
+		const float ramp[4][3] = { { 0, 1024, 64 }, { 0, 1152, 0 },
+			{ 512, 1152, 0 }, { 512, 1024, 64 } };
+		m.Polygon(ramp, 4, 0.0f, 0.4472f, 0.8944f);
+		m.Floor(0, 1152, 512, 1280, 0);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const Point high = { 200, 0, 64 }, goal = { -200, 0, 0 };
+		PathPoint walk[32], path[32];
+		bool partial = true;
+		const int walkCount = built ? mesh.FindPath(high, goal, walk, 32, 0.0f, &partial) : 0;
+		Check(walkCount >= 2 && !partial, "runtime drop: the long way down is a complete route");
+
+		swnav::DropInfo drop;
+		const int count = built ? mesh.FindRoute(high, goal, path, 32, 0.0f,
+			AcceptSyntheticDrop, (void *)&low, &partial, &drop) : 0;
+		const int index = DropIndex(path, count);
+		Check(drop.used && !partial && drop.walkLength > 1500.0f &&
+			drop.dropLength > 300.0f && drop.dropLength < 700.0f,
+			"runtime drop: shorter drop beats a complete longer walk");
+		Check(index > 0 && fabsf(path[index - 1].pos.x - drop.takeoff.x) < 0.1f &&
+			fabsf(path[index - 1].pos.y - drop.takeoff.y) < 0.1f &&
+			fabsf(path[index - 1].pos.z - 64.0f) < 4.0f &&
+			fabsf(path[index].pos.z) < 0.1f && fabsf(drop.edge.z - 64.0f) < 4.0f,
+			"runtime drop: takeoff, edge and landing are recorded");
+
+		const int kept = built ? mesh.FindRoute(high, goal, path, 32, 0.0f,
+			RejectSyntheticDrop, 0, &partial, &drop) : 0;
+		bool same = kept == walkCount;
+		for (int i = 0; same && i < kept; i++)
+			same = !path[i].drop && fabsf(path[i].pos.x - walk[i].pos.x) < 0.1f &&
+				fabsf(path[i].pos.y - walk[i].pos.y) < 0.1f;
+		Check(same && !drop.used && !partial,
+			"runtime drop: invalid drop preserves the safe walking route");
+
+		const Point near = { 200, 300, 64 };
+		built ? mesh.FindRoute(high, near, path, 32, 0.0f, AcceptSyntheticDrop,
+			(void *)&low, &partial, &drop) : 0;
+		Check(built && !drop.used, "runtime drop: a direct walk is never traded for a drop");
 	}
 	{ // Connected floor geometry must never produce a synthetic drop.
 		Map m;
 		m.Floor(-512, -256, 512, 256, 0);
-		swnav::BuildSettings settings;
-		settings.generatorMode = 2;
 		NavMesh mesh;
-		char error[128] = "";
-		const std::vector<unsigned char> bsp = m.Bsp();
-		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
-			settings, error, sizeof(error));
-		const Point from = { -400, 0, 0 };
-		const Point goal = { 400, 0, 0 };
+		const bool built = BuildDirect(m, mesh);
+		const Point from = { -400, 0, 0 }, goal = { 400, 0, 0 };
 		const float lowerZ = -64.0f;
-		Point takeoff, landing;
-		Check(built && !mesh.FindDropCandidate(from, goal, 20.0f,
-			AcceptSyntheticDrop, (void *)&lowerZ, takeoff, landing),
-			"runtime drop: connected floor does not generate a drop");
+		PathPoint path[32];
+		bool partial = false;
+		swnav::DropInfo drop;
+		const int count = built ? mesh.FindRoute(from, goal, path, 32, 0.0f,
+			AcceptSyntheticDrop, (void *)&lowerZ, &partial, &drop) : 0;
+		Check(count >= 2 && !drop.used, "runtime drop: connected floor does not generate a drop");
+	}
+	{ // A committed drop survives until the NPC is on the ground below.
+		swdrop::State state = swdrop::State();
+		state.active = true;
+		state.takeoff = Point{ 20, 0, 64 };
+		state.deadline = 10.0f;
+		const Point high = { 100, 0, 64 }, air = { -10, 0, 40 }, floor = { -30, 0, 0 };
+		const Point goal = state.goal, moved = { 500, 0, 0 };
+		Check(swdrop::Update(state, high, true, 0.0f, goal, 1.0f) == swdrop::KEEP &&
+			swdrop::Update(state, high, true, 0.0f, moved, 1.0f) == swdrop::CANCEL &&
+			swdrop::Update(state, high, true, 0.0f, goal, 11.0f) == swdrop::CANCEL,
+			"runtime drop: an approach is abandoned for a moved target or timeout");
+		state.leaving = true;
+		Check(swdrop::Update(state, high, true, 0.0f, moved, 1.0f) == swdrop::KEEP &&
+			swdrop::Update(state, air, false, -200.0f, moved, 11.0f) == swdrop::KEEP &&
+			swdrop::Update(state, floor, true, 0.0f, moved, 1.0f) == swdrop::LANDED,
+			"runtime drop: no reset mid-air, then finishes on landing");
 	}
 }
 
