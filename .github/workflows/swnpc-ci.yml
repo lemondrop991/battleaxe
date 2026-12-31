@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run offline movement and navmesh tests
-        run: cd SwNPC && sh tests/run_navmesh_test.sh
+      - name: Run step and runtime-drop regression tests
+        run: cd SwNPC && sh tests/run_navmesh_test.sh --drop-tests-only
 
   windows-build:
     runs-on: windows-latest

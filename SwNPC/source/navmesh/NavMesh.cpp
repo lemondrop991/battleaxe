@@ -774,11 +774,20 @@ namespace
 				else if (key == "model")
 					model = value;
 				else if (key == "origin")
+#if defined(_MSC_VER)
+					sscanf_s(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+#else
 					sscanf(value.c_str(), "%f %f %f", &origin[0], &origin[1], &origin[2]);
+#endif
 				else if (key == "angles")
 				{
+#if defined(_MSC_VER)
+					hasAnglesKey = sscanf_s(value.c_str(), "%f %f %f",
+						&angles[0], &angles[1], &angles[2]) == 3;
+#else
 					hasAnglesKey = sscanf(value.c_str(), "%f %f %f",
 						&angles[0], &angles[1], &angles[2]) == 3;
+#endif
 				}
 				else if (key == "angle")
 				{
@@ -1472,7 +1481,11 @@ namespace
 	{
 		if (error != 0 && errorSize > 0)
 		{
+#if defined(_MSC_VER)
+			strncpy_s(error, errorSize, text, _TRUNCATE);
+#else
 			snprintf(error, static_cast<size_t>(errorSize), "%s", text);
+#endif
 		}
 
 		return false;
@@ -5645,7 +5658,11 @@ namespace swnav
 		const unsigned int version = 61;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
+#if defined(_MSC_VER)
+		fopen_s(&file, path, "wb");
+#else
 		file = fopen(path, "wb");
+#endif
 		if (!file)
 			return false;
 
@@ -5674,7 +5691,11 @@ namespace swnav
 			return false;
 
 		FILE *file = 0;
+#if defined(_MSC_VER)
+		fopen_s(&file, path, "rb");
+#else
 		file = fopen(path, "rb");
+#endif
 		if (!file)
 			return false;
 
