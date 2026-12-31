@@ -572,31 +572,33 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 	return true;
 }
 
-// Gaps narrower than the player hull cannot be fallen into, so they are walked.
+// One vertical ray, so an opening cannot be hidden by the width of a hull.
+struct StrideFloor
+{
+	bool operator()(float x, float y, float z, float &found) const
+	{
+		TraceResult trace;
+		TraceLine(Vector(x, y, z + 19.0f), Vector(x, y, z - 19.0f),
+			ignore_monsters, ignore_glass, null, &trace);
+		if (trace.fStartSolid || trace.flFraction >= 1.0f || trace.vecPlaneNormal.z < 0.7f)
+			return false;
+		found = trace.vecEndPos.z;
+		return true;
+	}
+};
+
+// Gaps too narrow to fall into are walked instead of jumped.
 static bool CanWalkAcross(const swnav::Point &takeoff, const swnav::Point &landing, void *context)
 {
 	(void)context;
-	const float dx = landing.x - takeoff.x, dy = landing.y - takeoff.y;
-	const int steps = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 4.0f));
-	Vector previous(takeoff.x, takeoff.y, takeoff.z + 36.0f);
+	if (!swjump::CanStride(takeoff, landing, StrideFloor()))
+		return false;
+	// Nothing in the way of a standing player at step height.
+	const float high = (takeoff.z > landing.z ? takeoff.z : landing.z) + 54.0f;
 	TraceResult trace;
-	for (int step = 1; step <= steps; step++)
-	{
-		const float x = takeoff.x + dx * step / steps, y = takeoff.y + dy * step / steps;
-		TraceHull(Vector(x, y, previous.z + 18.0f), Vector(x, y, previous.z - 19.0f),
-			ignore_monsters, human_hull, null, &trace);
-		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction >= 1.0f ||
-			trace.vecPlaneNormal.z < 0.7f)
-			return false;
-		const Vector current = trace.vecEndPos;
-		const float high = (current.z > previous.z ? current.z : previous.z) + 18.0f;
-		TraceHull(Vector(previous.x, previous.y, high), Vector(x, y, high),
-			ignore_monsters, human_hull, null, &trace);
-		if (trace.fStartSolid || trace.flFraction < 0.999f)
-			return false;
-		previous = current;
-	}
-	return fabsf(previous.z - 36.0f - landing.z) <= 18.0f;
+	TraceHull(Vector(takeoff.x, takeoff.y, high), Vector(landing.x, landing.y, high),
+		ignore_monsters, human_hull, null, &trace);
+	return !trace.fStartSolid && trace.flFraction >= 0.999f;
 }
 
 static int FilterStaticJumpLinks(void)

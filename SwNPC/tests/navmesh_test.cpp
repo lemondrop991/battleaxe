@@ -1019,6 +1019,46 @@ static void RunGapTests()
 	}
 }
 
+// Two flat floors with an opening from x = 30 to x = 30 + width.
+struct GapFloor
+{
+	float width, farHeight;
+	bool operator()(float x, float, float z, float &found) const
+	{
+		if (x > 30.0f && x < 30.0f + width)
+			return false;
+		const float height = x <= 30.0f ? 0.0f : farHeight;
+		if (fabsf(height - z) > 19.0f)
+			return false;
+		found = height;
+		return true;
+	}
+};
+
+static void RunStrideTests()
+{
+	const Point from = { 0, 0, 0 }, to = { 300, 0, 0 };
+	const GapFloor none = { 0, 0 }, narrow = { 24, 0 }, hull = { 34, 0 },
+		wide = { 100, 0 }, huge = { 1000, 0 }, ledge = { 0, -64 }, step = { 8, -16 };
+	Check(swjump::CanStride(from, to, none) && swjump::CanStride(from, to, narrow) &&
+		swjump::CanStride(from, to, step), "stride: floor, slits and steps are walked");
+	Check(!swjump::CanStride(from, to, hull) && !swjump::CanStride(from, to, wide),
+		"stride: a gap a player fits into is not walked");
+	Check(!swjump::CanStride(from, to, huge) && !swjump::CanStride(from, to, ledge),
+		"stride: no far floor, or a drop, is not walked");
+	// The same openings crossed at an angle are wider along the way.
+	const Point slanted = { 200, 200, 0 };
+	Check(!swjump::CanStride(from, slanted, wide), "stride: a slanted wide gap is not walked");
+
+	swjump::State state = swjump::State();
+	state.active = state.launched = state.walk = true;
+	state.landing = Point{ 90, 0, 0 };
+	state.deadline = 99.0f;
+	const Point pit = { 40, 0, -80 };
+	Check(swjump::Update(state, pit, true, 0.0f, pit, 1.0f) == swjump::CANCEL,
+		"stride: an NPC that fell in gives up at once");
+}
+
 static void RunKeepOutTests()
 {
 	using namespace swpush;
@@ -1054,6 +1094,7 @@ int main(int argc, char **argv)
 	RunPushTests();
 	RunGapTests();
 	RunKeepOutTests();
+	RunStrideTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();
