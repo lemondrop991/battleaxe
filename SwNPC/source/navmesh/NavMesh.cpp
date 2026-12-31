@@ -58,14 +58,15 @@ namespace
 
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
-	const int MAX_JUMP_LINKS = 8192;
-	const int MAX_JUMP_ROUTE_CANDIDATES = 16;
-	const float JUMP_MIN_DISTANCE = 48.0f;
+	const int MAX_JUMP_LINKS = 16384;
+	const int MAX_JUMP_ROUTE_CANDIDATES = 32;
+	const float JUMP_MIN_EDGE_LENGTH = 24.0f;
+	const float JUMP_MIN_DISTANCE = 32.0f;
 	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
 	const float JUMP_TAKEOFF_INSET = 18.0f;
 	const float JUMP_LANDING_INSET = 20.0f;
-	const float JUMP_EDGE_SAMPLE_SPACING = 32.0f;
-	const float JUMP_ROUTE_SAVING = 32.0f;
+	const float JUMP_EDGE_SAMPLE_SPACING = 24.0f;
+	const float JUMP_ROUTE_SAVING = 8.0f;
 
 	const float MIN_DROP_HEIGHT = 18.0f;   // Anything lower is a step.
 	const float MIN_DROP_SAVING = 32.0f;   // Don't leave a walking route for less.
@@ -6879,6 +6880,10 @@ namespace swnav
 				}
 				const Point centre = ToGold(centreRecast);
 				const dtPolyRef sourceRef = base | static_cast<dtPolyRef>(polygonIndex);
+				unsigned char sourceArea = AREA_STAND;
+				mesh->getPolyArea(sourceRef, &sourceArea);
+				if (sourceArea == AREA_CROUCH)
+					continue;
 
 				for (int edgeIndex = 0; edgeIndex < poly.vertCount &&
 					static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; edgeIndex++)
@@ -6890,7 +6895,7 @@ namespace swnav
 					const Point b = ToGold(&tile->verts[poly.verts[(edgeIndex + 1) % poly.vertCount] * 3]);
 					const float edgeDx = b.x - a.x, edgeDy = b.y - a.y;
 					const float edgeLength = sqrtf(edgeDx * edgeDx + edgeDy * edgeDy);
-					if (edgeLength < JUMP_MIN_DISTANCE)
+					if (edgeLength < JUMP_MIN_EDGE_LENGTH)
 						continue;
 
 					Point outward = { edgeDy / edgeLength, -edgeDx / edgeLength, 0.0f };
@@ -6929,6 +6934,10 @@ namespace swnav
 						const Point takeoff = ToGold(nearestTakeoff);
 						if (PointEdgeDistance2D(takeoff, a, b) < 12.0f)
 							continue;
+						const Point takeoffMins = { takeoff.x - 16.0f, takeoff.y - 16.0f, takeoff.z - 2.0f };
+						const Point takeoffMaxs = { takeoff.x + 16.0f, takeoff.y + 16.0f, takeoff.z + 2.0f };
+						if (IsCrouchOverlappingBounds(takeoffMins, takeoffMaxs))
+							continue;
 
 						for (float probeDistance = 40.0f;
 							probeDistance <= JUMP_MAX_DISCOVERY_DISTANCE; probeDistance += 8.0f)
@@ -6946,6 +6955,10 @@ namespace swnav
 								landingRef == sourceRef)
 								continue;
 
+							unsigned char landingArea = AREA_STAND;
+							mesh->getPolyArea(landingRef, &landingArea);
+							if (landingArea == AREA_CROUCH)
+								continue;
 							const dtMeshTile *landingTile = 0;
 							const dtPoly *landingPoly = 0;
 							if (dtStatusFailed(mesh->getTileAndPolyByRef(landingRef,
@@ -6983,6 +6996,10 @@ namespace swnav
 								continue;
 							const Point landing = ToGold(projectedLanding);
 							if (fabsf(landing.z - takeoff.z) > 5.0f)
+								continue;
+							const Point landingMins = { landing.x - 16.0f, landing.y - 16.0f, landing.z - 2.0f };
+							const Point landingMaxs = { landing.x + 16.0f, landing.y + 16.0f, landing.z + 2.0f };
+							if (IsCrouchOverlappingBounds(landingMins, landingMaxs))
 								continue;
 
 							float minInset = FLT_MAX;
@@ -7034,16 +7051,46 @@ namespace swnav
 		}
 	}
 
+
+	int NavMesh::FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context)
+	{
+		if (!arcTest || jumpVelocity <= 0.0f || gravity <= 0.0f)
+		{
+			m_jumpLinks.clear();
+			return 0;
+		}
+
+		size_t writeIndex = 0;
+		for (size_t i = 0; i < m_jumpLinks.size(); i++)
+		{
+			const JumpLinkInfo &link = m_jumpLinks[i];
+			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
+				jumpVelocity, gravity);
+			if (flightTime <= 0.0f)
+				continue;
+
+			const float horizontalSpeed = link.horizontalDistance / flightTime;
+			if (horizontalSpeed <= 0.0f ||
+				!arcTest(link.takeoff, link.landing, horizontalSpeed, context))
+				continue;
+
+			if (writeIndex != i)
+				m_jumpLinks[writeIndex] = link;
+			writeIndex++;
+		}
+		m_jumpLinks.resize(writeIndex);
+		return static_cast<int>(m_jumpLinks.size());
+	}
+
 	int NavMesh::FindJumpRoute(const Point &start, const Point &goal, PathPoint *out,
 		int maxPoints, float cornerClearance, float maxSpeed, float jumpVelocity,
-		float gravity, float baselineRouteLength, JumpArcTest arcTest, void *context,
-		bool *partial, JumpInfo *jump) const
+		float gravity, float baselineRouteLength, bool *partial, JumpInfo *jump) const
 	{
 		if (partial)
 			*partial = false;
 		if (jump)
 			*jump = JumpInfo();
-		if (!IsLoaded() || !out || maxPoints < 3 || !jump || !arcTest ||
+		if (!IsLoaded() || !out || maxPoints < 3 || !jump ||
 			maxSpeed <= 0.0f || jumpVelocity <= 0.0f || gravity <= 0.0f ||
 			m_jumpLinks.empty())
 			return 0;
@@ -7061,6 +7108,7 @@ namespace swnav
 			const JumpLinkInfo &link = m_jumpLinks[i];
 			if (fabsf(link.landing.z - link.takeoff.z) > 5.0f)
 				continue;
+
 			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
 				jumpVelocity, gravity);
 			if (flightTime <= 0.0f)
@@ -7068,11 +7116,13 @@ namespace swnav
 			const float requiredSpeed = link.horizontalDistance / flightTime;
 			if (requiredSpeed * 1.05f > maxSpeed)
 				continue;
+
 			const float lowerBound = PointDistance(start, link.takeoff) +
 				link.horizontalDistance + PointDistance(link.landing, goal);
 			if (baselineRouteLength >= 0.0f &&
 				lowerBound >= baselineRouteLength - JUMP_ROUTE_SAVING)
 				continue;
+
 			Candidate candidate = { i, lowerBound };
 			candidates.push_back(candidate);
 		}
@@ -7087,52 +7137,31 @@ namespace swnav
 		bool found = false, bestPartial = true;
 		std::vector<PathPoint> best, approach(maxPoints), continuation(maxPoints);
 		JumpInfo chosen = JumpInfo();
+
+		// Static geometry was validated once while the navmesh was loaded/built.
+		// Runtime work is limited to two bounded Detour path queries per candidate.
 		for (size_t i = 0; i < candidates.size(); i++)
 		{
+			if (candidates[i].lowerBound >= bestScore)
+				break;
+
 			const JumpLinkInfo &link = m_jumpLinks[candidates[i].index];
 			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
 				jumpVelocity, gravity);
 			if (flightTime <= 0.0f)
 				continue;
+
 			const float dx = link.landing.x - link.takeoff.x;
 			const float dy = link.landing.y - link.takeoff.y;
 			const float horizontalDistance = sqrtf(dx * dx + dy * dy);
 			const float horizontalSpeed = horizontalDistance / flightTime;
 			if (horizontalSpeed * 1.05f > maxSpeed)
 				continue;
-			if (candidates[i].lowerBound >= bestScore)
-				break;
-			if (!arcTest(link.takeoff, link.landing, horizontalSpeed, context))
-				continue;
-
-			Route before, after;
-			if (!MeasureRoute(start, link.takeoff, before) || !before.complete ||
-				!MeasureRoute(link.landing, goal, after) || after.truncated)
-				continue;
-
-			// A single jump may lead to another disconnected gap. Keep a safe
-			// partial corridor after landing, then replan from that platform.
-			const float remaining = after.complete ? 0.0f :
-				PointDistance(after.end, after.goal);
-			if (!after.complete && remaining >= bestRemaining)
-				continue;
-			const float routeScore = before.length + horizontalDistance +
-				after.length + remaining;
-			if (routeScore >= bestScore)
-				continue;
 
 			bool approachPartial = false, continuationPartial = false;
 			const int approachCount = FindPath(start, link.takeoff, &approach[0],
 				maxPoints - 1, cornerClearance, &approachPartial);
-			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
-				maxPoints, cornerClearance, &continuationPartial);
-			if (approachCount < 1 || approachPartial || continuationCount < 1 ||
-				continuation[0].crouch)
-				continue;
-			bool crouchOnApproach = false;
-			for (int point = 0; point < approachCount; point++)
-				crouchOnApproach = crouchOnApproach || approach[point].crouch;
-			if (crouchOnApproach)
+			if (approachCount < 1 || approachPartial)
 				continue;
 
 			const Point &lastApproach = approach[approachCount - 1].pos;
@@ -7141,17 +7170,49 @@ namespace swnav
 				fabsf(lastApproach.z - link.takeoff.z) > 8.0f)
 				continue;
 
+			bool crouchOnApproach = false;
+			float approachLength = 0.0f;
+			for (int point = 0; point < approachCount; point++)
+			{
+				crouchOnApproach = crouchOnApproach || approach[point].crouch;
+				if (point > 0)
+					approachLength += PointDistance(approach[point - 1].pos, approach[point].pos);
+			}
+			if (crouchOnApproach)
+				continue;
+
+			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
+				maxPoints, cornerClearance, &continuationPartial);
+			if (continuationCount < 1 || continuation[0].crouch)
+				continue;
+
+			float continuationLength = 0.0f;
+			for (int point = 1; point < continuationCount; point++)
+				continuationLength += PointDistance(continuation[point - 1].pos, continuation[point].pos);
+
+			const float remaining = continuationPartial ?
+				PointDistance(continuation[continuationCount - 1].pos, goal) : 0.0f;
+			if (continuationPartial && remaining >= bestRemaining)
+				continue;
+
+			const float routeScore = approachLength + horizontalDistance +
+				continuationLength + remaining;
+			if (routeScore >= bestScore)
+				continue;
+
 			best.assign(approach.begin(), approach.begin() + approachCount);
 			if (approachCount == 1)
 				best.push_back(best[0]);
 			best.back().pos = link.takeoff;
 			best.back().drop = false;
 			best.back().jump = false;
+
 			PathPoint landed = continuation[0];
 			landed.pos = link.landing;
 			landed.drop = false;
 			landed.jump = true;
 			best.push_back(landed);
+
 			int copiedContinuation = 0;
 			for (int point = 1; point < continuationCount &&
 				static_cast<int>(best.size()) < maxPoints; point++)
@@ -7160,11 +7221,12 @@ namespace swnav
 				copiedContinuation++;
 			}
 
-			bestPartial = !after.complete || continuationPartial ||
+			bestPartial = continuationPartial ||
 				copiedContinuation < continuationCount - 1;
 			bestScore = routeScore;
 			bestRemaining = remaining;
 			found = true;
+
 			chosen.used = true;
 			chosen.sourcePolygonIndex = link.sourcePolygonIndex;
 			chosen.sourceEdgeIndex = link.sourceEdgeIndex;
