@@ -544,8 +544,63 @@ static bool RejectSyntheticJump(const Point &takeoff, const Point &landing,
 	return false;
 }
 
+static int g_jumpLinkVisitCount = 0;
+static void CountJumpLinkVisit(const Point &edgeA, const Point &edgeB, const Point &landing)
+{
+	(void)edgeA;
+	(void)edgeB;
+	(void)landing;
+	g_jumpLinkVisitCount++;
+}
+
 static void RunJumpTests()
 {
+	{ // A single polygon can expose multiple independent boundary jumps.
+		Map m;
+		m.Floor(-128, -128, 128, 128, 0);
+		m.Floor(192, -64, 320, 64, 0);
+		m.Floor(-320, -64, -192, 64, 0);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspMaxPolygonVertices = 8;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		swnav::PolygonDebugInfo info;
+		g_jumpLinkVisitCount = 0;
+		const Point centre = { 0, 0, 0 };
+		const bool selected = built && mesh.VisitPolygonAtPointDetailed(centre,
+			info, 0, 0, CountJumpLinkVisit);
+		Check(selected && g_jumpLinkVisitCount >= 2,
+			"jump overlay: one polygon retains independent jumps on multiple boundary edges");
+	}
+
+	{ // Crouch overlay regions must never become jump takeoff or landing areas.
+		Map m;
+		m.Floor(-256, -128, -64, 128, 0);
+		m.Floor(64, -128, 256, 128, 0);
+		m.Ceiling(-256, -128, -40, 128, 48);
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspCrouchEnabled = 1;
+		settings.bspMaxPolygonVertices = 8;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point crouchTakeoff = { -82, 0, 0 };
+		const Point mins = { -98, -16, -2 };
+		const Point maxs = { -66, 16, 2 };
+		Check(built && mesh.CrouchRegionCount() > 0 &&
+			mesh.IsCrouchAt(crouchTakeoff) &&
+			mesh.IsCrouchOverlappingBounds(mins, maxs) &&
+			mesh.JumpLinkCount() == 0,
+			"jump overlay: crouch-only platform footprints reject jump links in either direction");
+	}
+
 	{
 		Map m;
 		m.Floor(-256, -128, -64, 128, 0);
