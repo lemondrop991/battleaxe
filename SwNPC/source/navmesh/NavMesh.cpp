@@ -6100,6 +6100,7 @@ namespace swnav
 			return Fail(error, errorSize, "Detour query init failed");
 		}
 
+		RebuildJumpLinks();
 		return true;
 	}
 
@@ -6227,8 +6228,7 @@ namespace swnav
 					if (maxX < mins.x || minX > maxs.x ||
 						maxY < mins.y || minY > maxs.y)
 						continue;
-					RebuildJumpLinks();
-		return true;
+					return true;
 				}
 			}
 		}
@@ -7465,7 +7465,7 @@ namespace swnav
 	static bool VisitPolygonDebugByIndex(const dtNavMesh *mesh, int index,
 		PolygonDebugInfo &info, NavMesh::PolygonVisitor polygonVisit,
 		NavMesh::ConnectionVisitor connectionVisit,
-		const std::vector<JumpLinkInfo> &jumpLinks, NavMesh::JumpLinkVisitor jumpVisit)
+		const std::vector<JumpLinkInfo> &jumpLinks, JumpLinkVisitor jumpVisit)
 	{
 		if (!mesh || index < 0) return false;
 		int offset = 0;
