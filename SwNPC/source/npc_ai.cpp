@@ -125,6 +125,8 @@ void NPC::ResetNPC(void)
 	m_navPathTime = -1.0f;
 	m_drop = swdrop::State();
 	m_dropSearchTime = -1.0f;
+	m_jump = swjump::State();
+	m_jumpSearchTime = -1.0f;
 	m_debugDrawTime = -1.0f;
 	m_idleTarget = nullvec;
 	m_idleNextTime = -1.0f;
@@ -445,8 +447,9 @@ void NPC::TaskBase(void)
 		return;
 	}
 
-	// A new idle target must not replace a drop in progress.
-	if (!m_drop.active && (m_idleNextTime <= gpGlobals->time || m_idleTarget == nullvec))
+	// A new idle target must not replace a committed drop or jump.
+	if (!m_drop.active && !m_jump.active &&
+		(m_idleNextTime <= gpGlobals->time || m_idleTarget == nullvec))
 	{
 		const Vector foot = GetBottomOrigin(m_iEntity);
 		const swnav::Point centre = { foot.x, foot.y, foot.z };
@@ -1197,6 +1200,109 @@ namespace
 		return false;
 	}
 
+	bool FindNPCJumpArc(const swnav::Point &takeoff, const swnav::Point &landing,
+		float horizontalSpeed, void *context)
+	{
+		edict_t *self = static_cast<edict_t *>(context);
+		if (FNullEnt(self) || (self->v.flags & FL_DUCKING) ||
+			horizontalSpeed <= 0.0f || fabsf(landing.z - takeoff.z) > 5.0f)
+			return false;
+
+		const float jumpVelocity = 270.0f;
+		const float gravity = CVAR_GET_FLOAT("sv_gravity") * self->v.gravity;
+		if (gravity <= 1.0f)
+			return false;
+		const float height = landing.z - takeoff.z;
+		const float discriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
+		if (discriminant < 0.0f)
+			return false;
+		const float flightTime = (jumpVelocity + sqrtf(discriminant)) / gravity;
+		if (flightTime <= 0.0f)
+			return false;
+
+		const float dx = landing.x - takeoff.x;
+		const float dy = landing.y - takeoff.y;
+		const float distance = sqrtf(dx * dx + dy * dy);
+		if (distance <= 0.01f || fabsf(horizontalSpeed * flightTime - distance) > 2.0f)
+			return false;
+		const float directionX = dx / distance;
+		const float directionY = dy / distance;
+
+		Vector previous(takeoff.x, takeoff.y, takeoff.z - self->v.mins.z + 1.0f);
+		const int steps = static_cast<int>(ceilf(flightTime / 0.04f));
+		for (int step = 1; step <= steps; step++)
+		{
+			const float time = flightTime * step / steps;
+			const Vector current(
+				takeoff.x + directionX * horizontalSpeed * time,
+				takeoff.y + directionY * horizontalSpeed * time,
+				takeoff.z + jumpVelocity * time - 0.5f * gravity * time * time -
+					self->v.mins.z + 1.0f);
+
+			TraceResult arcTrace;
+			TraceNPCStepHull(self, previous, current, ignore_monsters, arcTrace);
+			if (arcTrace.fStartSolid || arcTrace.fAllSolid ||
+				(arcTrace.flFraction < 0.999f &&
+					(step < steps || arcTrace.vecPlaneNormal.z <= 0.5f)))
+				return false;
+			if (NPCOverlapsSolidEntity(self, current))
+				return false;
+			previous = current;
+		}
+
+		const Vector landingOrigin(landing.x, landing.y,
+			landing.z - self->v.mins.z + 1.0f);
+		TraceResult floorTrace;
+		TraceLine(Vector(landing.x, landing.y, landing.z + 8.0f),
+			Vector(landing.x, landing.y, landing.z - 16.0f),
+			ignore_monsters, ignore_glass, self, &floorTrace);
+		if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
+			floorTrace.flFraction >= 1.0f ||
+			!IsWalkableStepSurface(floorTrace) ||
+			floorTrace.vecPlaneNormal.z <= 0.5f ||
+			fabsf(floorTrace.vecEndPos.z - landing.z) > 5.0f)
+			return false;
+
+		const int contents = POINT_CONTENTS(floorTrace.vecEndPos + Vector(0.0f, 0.0f, 1.0f));
+		if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
+			return false;
+
+		const float sampleX[5] = {
+			landing.x,
+			landing.x + self->v.mins.x + 2.0f,
+			landing.x + self->v.maxs.x - 2.0f,
+			landing.x + self->v.mins.x + 2.0f,
+			landing.x + self->v.maxs.x - 2.0f
+		};
+		const float sampleY[5] = {
+			landing.y,
+			landing.y + self->v.mins.y + 2.0f,
+			landing.y + self->v.mins.y + 2.0f,
+			landing.y + self->v.maxs.y - 2.0f,
+			landing.y + self->v.maxs.y - 2.0f
+		};
+		int supportCount = 0;
+		for (int sample = 0; sample < 5; sample++)
+		{
+			TraceResult support;
+			TraceLine(Vector(sampleX[sample], sampleY[sample], landing.z + 8.0f),
+				Vector(sampleX[sample], sampleY[sample], landing.z - 16.0f),
+				ignore_monsters, ignore_glass, self, &support);
+			if (!support.fStartSolid && !support.fAllSolid &&
+				support.flFraction < 1.0f && IsWalkableStepSurface(support) &&
+				support.vecPlaneNormal.z > 0.5f &&
+				fabsf(support.vecEndPos.z - landing.z) <= 5.0f)
+				supportCount++;
+		}
+		if (supportCount < 3 || NPCOverlapsSolidEntity(self, landingOrigin) ||
+			IsInHurtTrigger(self, landingOrigin))
+			return false;
+
+		TraceResult landingHull;
+		TraceNPCStepHull(self, landingOrigin, landingOrigin, ignore_monsters, landingHull);
+		return !landingHull.fStartSolid && !landingHull.fAllSolid;
+	}
+
 	bool ResolveNPCMove(edict_t *self, const Vector &from, const Vector &offset,
 		bool wasGrounded, Vector &result, bool &isGrounded)
 	{
@@ -1518,8 +1624,8 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		}
 	}
 
-	// Walking straight at the target would abandon a drop in progress.
-	if (m_drop.active && m_navPathCount > 0)
+	// Direct movement must not interrupt a committed drop or jump.
+	if ((m_drop.active || m_jump.active) && m_navPathCount > 0)
 	{
 		m_directMove = false;
 		if (NavigateByMesh(targetOrigin))
@@ -1537,6 +1643,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	{
 		m_navPathCount = 0;
 		m_drop.active = false;
+		m_jump.active = false;
 		m_navMeshMove = false;
 		m_directMove = true;
 		m_lookAt = targetOrigin;
@@ -1571,18 +1678,21 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		return false;
 
 	const Vector foot = GetBottomOrigin(m_iEntity);
+	const bool grounded = (pev->flags & FL_ONGROUND) != 0;
 
 	if (m_drop.active && m_navPathCount == 0)
 		m_drop.active = false;
+	if (m_jump.active && m_navPathCount == 0)
+		m_jump.active = false;
+
 	if (m_drop.active)
 	{
 		const swnav::Point feet = { foot.x, foot.y, foot.z };
 		const swnav::Point wanted = { targetOrigin.x, targetOrigin.y, targetOrigin.z };
 		const swdrop::Result result = swdrop::Update(m_drop, feet,
-			(pev->flags & FL_ONGROUND) != 0, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
+			grounded, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
 		if (result == swdrop::LANDED)
 		{
-			// Carry on along the same route unless the NPC came down elsewhere.
 			m_drop.active = false;
 			const bool onTarget = fabsf(foot.z - m_drop.landing.z) <= 12.0f &&
 				GetDistance2D(foot, Vector(m_drop.landing.x, m_drop.landing.y, foot.z)) < 32.0f;
@@ -1597,7 +1707,28 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		}
 	}
 
-	if (!m_drop.active && m_navPathTime <= gpGlobals->time)
+	if (m_jump.active)
+	{
+		const swnav::Point feet = { foot.x, foot.y, foot.z };
+		const swnav::Point wanted = { targetOrigin.x, targetOrigin.y, targetOrigin.z };
+		const swjump::Result result = swjump::Update(m_jump, feet,
+			grounded, m_worldClipVerticalVelocity, wanted, gpGlobals->time);
+		if (result == swjump::LANDED)
+		{
+			m_jump.active = false;
+			m_npcAS &= ~ASC_JUMP;
+			m_navPathTime = gpGlobals->time + 0.5f;
+		}
+		else if (result == swjump::CANCEL)
+		{
+			m_jump.active = false;
+			m_npcAS &= ~ASC_JUMP;
+			m_navPathTime = -1.0f;
+			m_jumpSearchTime = gpGlobals->time + 0.5f;
+		}
+	}
+
+	if (!m_drop.active && !m_jump.active && m_navPathTime <= gpGlobals->time)
 	{
 		// Stagger NPCs so they do not all search on the same frame.
 		m_navPathTime = gpGlobals->time + RANDOM_FLOAT(0.3f, 0.5f);
@@ -1649,13 +1780,13 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 		if (foundSupport)
 		{
-			const bool searchDrop = m_dropSearchTime <= gpGlobals->time &&
-				(pev->flags & FL_ONGROUND) != 0;
+			const bool searchDrop = m_dropSearchTime <= gpGlobals->time && grounded;
+			const bool searchJump = m_jumpSearchTime <= gpGlobals->time && grounded &&
+				!(pev->flags & FL_DUCKING) && !m_crouchAction;
 			swnav::DropInfo drop;
 			const int count = g_navMesh.FindRoute(start, goal, m_navPath, 32,
-				NavMeshCornerClearance(), searchDrop ? FindNPCDropLanding : 0, m_iEntity, 0, &drop);
-			// A partial corridor remains a useful fallback when no physical drop
-			// can be validated.
+				NavMeshCornerClearance(), searchDrop ? FindNPCDropLanding : 0,
+				m_iEntity, 0, &drop);
 			if (count >= 2)
 				m_navPathCount = count;
 
@@ -1672,12 +1803,47 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				m_drop.goal.x = targetOrigin.x;
 				m_drop.goal.y = targetOrigin.y;
 				m_drop.goal.z = targetOrigin.z;
-				// The approach can wind, so allow well over the straight time.
 				m_drop.deadline = gpGlobals->time + 5.0f +
 					2.0f * (drop.dropLength > approach ? drop.dropLength : approach) / speed;
 			}
 			else if (searchDrop)
 				m_dropSearchTime = gpGlobals->time + 1.0f;
+
+			if (searchJump)
+			{
+				const float baselineLength = drop.used ? drop.dropLength : drop.walkLength;
+				const float gravity = CVAR_GET_FLOAT("sv_gravity") * pev->gravity;
+				swnav::PathPoint jumpPath[32];
+				swnav::JumpInfo jump;
+				bool jumpPartial = false;
+				const int jumpCount = gravity > 1.0f ?
+					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
+						NavMeshCornerClearance(), pev->maxspeed, 270.0f,
+						gravity, baselineLength, FindNPCJumpArc, m_iEntity,
+						&jumpPartial, &jump) : 0;
+				if (jump.used && jumpCount >= 2 && !jumpPartial)
+				{
+					for (int point = 0; point < jumpCount; point++)
+						m_navPath[point] = jumpPath[point];
+					m_navPathCount = jumpCount;
+					m_drop.active = false;
+					m_jump.active = true;
+					m_jump.launched = false;
+					m_jump.takeoff = jump.takeoff;
+					m_jump.landing = jump.landing;
+					m_jump.goal.x = targetOrigin.x;
+					m_jump.goal.y = targetOrigin.y;
+					m_jump.goal.z = targetOrigin.z;
+					m_jump.horizontalSpeed = jump.horizontalSpeed;
+					const float approach = GetDistance2D(foot,
+						Vector(jump.takeoff.x, jump.takeoff.y, foot.z));
+					m_jump.deadline = gpGlobals->time + 5.0f +
+						2.0f * (approach + jump.horizontalSpeed * jump.flightTime) /
+							(pev->maxspeed > 50.0f ? pev->maxspeed : 50.0f);
+				}
+				else
+					m_jumpSearchTime = gpGlobals->time + 1.0f;
+			}
 		}
 	}
 
@@ -1687,8 +1853,13 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	while (m_navPathIndex < m_navPathCount - 1)
 	{
 		const swnav::PathPoint &current = m_navPath[m_navPathIndex];
-		if (current.drop && m_drop.active)
-			break; // Held until swdrop reports the landing.
+		if ((current.drop && m_drop.active) || (current.jump && m_jump.active))
+			break;
+
+		if (m_jump.active && m_navPathIndex + 1 < m_navPathCount &&
+			m_navPath[m_navPathIndex + 1].jump &&
+			(!(pev->flags & FL_ONGROUND) || fabsf(foot.z - current.pos.z) > 8.0f))
+			break;
 
 		if (GetDistance2D(foot,
 			Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
@@ -1699,7 +1870,32 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	const swnav::PathPoint &next = m_navPath[m_navPathIndex];
 	if (m_drop.active && next.drop)
 		m_drop.leaving = true;
-	const Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
+
+	Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
+	float navigationSpeed = pev->maxspeed;
+	if (m_jump.active && next.jump)
+	{
+		if (!m_jump.launched)
+		{
+			destination = Vector(m_jump.takeoff.x, m_jump.takeoff.y, m_jump.takeoff.z + 36.0f);
+			const bool atTakeoff = (pev->flags & FL_ONGROUND) &&
+				fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
+				GetDistance2D(foot, Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z)) < 12.0f;
+			if (atTakeoff)
+			{
+				m_jump.launched = true;
+				m_worldClipVerticalVelocity = 270.0f;
+				pev->flags &= ~FL_ONGROUND;
+				pev->groundentity = null;
+			}
+		}
+		if (m_jump.launched)
+		{
+			destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
+			navigationSpeed = m_jump.horizontalSpeed;
+			m_npcAS |= ASC_JUMP;
+		}
+	}
 
 	if (!m_navMeshMove)
 	{
@@ -1711,10 +1907,12 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
 
-	const bool arrived = !m_drop.active && m_navPathIndex == m_navPathCount - 1 && GetDistance2D(pev->origin, destination) < 12.0f;
+	const bool arrived = !m_drop.active && !m_jump.active &&
+		m_navPathIndex == m_navPathCount - 1 &&
+		GetDistance2D(pev->origin, destination) < 12.0f;
 	m_destOrigin = arrived ? pev->origin : destination;
 	m_lookAt = arrived ? targetOrigin : destination;
-	m_moveSpeed = arrived ? 0.0f : pev->maxspeed;
+	m_moveSpeed = arrived ? 0.0f : navigationSpeed;
 
 	return true;
 }
@@ -1736,6 +1934,13 @@ void NPC::CheckStuck(float oldSpeed)
 			return; // Never discard the route mid-fall.
 		m_drop.active = false;
 		m_dropSearchTime = gpGlobals->time + 5.0f;
+	}
+	if (m_jump.active)
+	{
+		if (m_jump.launched)
+			return; // A committed jump must finish before stuck recovery can reset it.
+		m_jump.active = false;
+		m_jumpSearchTime = gpGlobals->time + 5.0f;
 	}
 
 	// World walls are intentionally non-blocking for NPC movement. Do not
@@ -2179,6 +2384,12 @@ void NPC::DebugDrawPath(void)
 				DrawLine(g_hostEntity, from, edge, walk, 8, 0, 0, 2, LINE_SIMPLE);
 			DrawLine(g_hostEntity, edge, to, fall, 12, 0, 0, 2, LINE_SIMPLE);
 			DrawSprite(g_hostEntity, edge + lift, g_modelIndexDropMarker, 5, 255);
+		}
+		else if (m_navPath[i].jump && m_jump.active)
+		{
+			const Vector takeoff(m_jump.takeoff.x, m_jump.takeoff.y, m_jump.takeoff.z + 4.0f);
+			DrawLine(g_hostEntity, from, takeoff, walk, 8, 0, 0, 2, LINE_SIMPLE);
+			DrawLine(g_hostEntity, takeoff, to, Color(66, 245, 158, 255), 12, 0, 0, 2, LINE_SIMPLE);
 		}
 		else
 			DrawLine(g_hostEntity, from, to, walk, 8, 0, 0, 2, LINE_SIMPLE);
