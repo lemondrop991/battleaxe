@@ -7080,9 +7080,11 @@ namespace swnav
 		if (candidates.size() > MAX_JUMP_ROUTE_CANDIDATES)
 			candidates.resize(MAX_JUMP_ROUTE_CANDIDATES);
 
-		float bestLength = baselineRouteLength >= 0.0f ?
+		const float initialDistance = PointDistance(start, goal);
+		float bestScore = baselineRouteLength >= 0.0f ?
 			baselineRouteLength - JUMP_ROUTE_SAVING : FLT_MAX;
-		bool found = false;
+		float bestRemaining = initialDistance - JUMP_ROUTE_SAVING;
+		bool found = false, bestPartial = true;
 		std::vector<PathPoint> best, approach(maxPoints), continuation(maxPoints);
 		JumpInfo chosen = JumpInfo();
 		for (size_t i = 0; i < candidates.size(); i++)
@@ -7098,17 +7100,25 @@ namespace swnav
 			const float horizontalSpeed = horizontalDistance / flightTime;
 			if (horizontalSpeed * 1.05f > maxSpeed)
 				continue;
-			if (candidates[i].lowerBound >= bestLength)
+			if (candidates[i].lowerBound >= bestScore)
 				break;
 			if (!arcTest(link.takeoff, link.landing, horizontalSpeed, context))
 				continue;
 
 			Route before, after;
 			if (!MeasureRoute(start, link.takeoff, before) || !before.complete ||
-				!MeasureRoute(link.landing, goal, after) || !after.complete)
+				!MeasureRoute(link.landing, goal, after) || after.truncated)
 				continue;
-			const float routeLength = before.length + horizontalDistance + after.length;
-			if (routeLength >= bestLength)
+
+			// A single jump may lead to another disconnected gap. Keep a safe
+			// partial corridor after landing, then replan from that platform.
+			const float remaining = after.complete ? 0.0f :
+				PointDistance(after.end, after.goal);
+			if (!after.complete && remaining >= bestRemaining)
+				continue;
+			const float routeScore = before.length + horizontalDistance +
+				after.length + remaining;
+			if (routeScore >= bestScore)
 				continue;
 
 			bool approachPartial = false, continuationPartial = false;
@@ -7117,13 +7127,14 @@ namespace swnav
 			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
 				maxPoints, cornerClearance, &continuationPartial);
 			if (approachCount < 1 || approachPartial || continuationCount < 1 ||
-				continuationPartial || continuation[0].crouch)
+				continuation[0].crouch)
 				continue;
 			bool crouchOnApproach = false;
 			for (int point = 0; point < approachCount; point++)
 				crouchOnApproach = crouchOnApproach || approach[point].crouch;
 			if (crouchOnApproach)
 				continue;
+
 			const Point &lastApproach = approach[approachCount - 1].pos;
 			if (fabsf(lastApproach.x - link.takeoff.x) > 8.0f ||
 				fabsf(lastApproach.y - link.takeoff.y) > 8.0f ||
@@ -7141,11 +7152,18 @@ namespace swnav
 			landed.drop = false;
 			landed.jump = true;
 			best.push_back(landed);
+			int copiedContinuation = 0;
 			for (int point = 1; point < continuationCount &&
 				static_cast<int>(best.size()) < maxPoints; point++)
+			{
 				best.push_back(continuation[point]);
+				copiedContinuation++;
+			}
 
-			bestLength = routeLength;
+			bestPartial = !after.complete || continuationPartial ||
+				copiedContinuation < continuationCount - 1;
+			bestScore = routeScore;
+			bestRemaining = remaining;
 			found = true;
 			chosen.used = true;
 			chosen.sourcePolygonIndex = link.sourcePolygonIndex;
@@ -7156,7 +7174,7 @@ namespace swnav
 			chosen.landing = link.landing;
 			chosen.horizontalSpeed = horizontalSpeed;
 			chosen.flightTime = flightTime;
-			chosen.routeLength = routeLength;
+			chosen.routeLength = routeScore;
 		}
 
 		if (!found)
@@ -7164,6 +7182,8 @@ namespace swnav
 		for (size_t i = 0; i < best.size(); i++)
 			out[i] = best[i];
 		*jump = chosen;
+		if (partial)
+			*partial = bestPartial;
 		return static_cast<int>(best.size());
 	}
 
