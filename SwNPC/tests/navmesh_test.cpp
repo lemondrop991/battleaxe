@@ -2,6 +2,7 @@
 // Build and run from SwNPC/:  sh tests/run_navmesh_test.sh
 #include "../source/navmesh/NavMesh.h"
 #include "../source/drop_move.h"
+#include "../source/jump_move.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -552,7 +553,7 @@ static void RunJumpTests()
 		bool walkPartial = false, partial = false;
 		const int walkCount = built ? mesh.FindPath(start, goal, ordinary, 32,
 			0.0f, &walkPartial) : 0;
-		swnav::JumpInfo jump;
+		swnav::JumpInfo jump = swnav::JumpInfo();
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 260.0f, 270.0f, 800.0f, -1.0f,
 			AcceptSyntheticJump, 0, &partial, &jump) : 0;
@@ -571,14 +572,14 @@ static void RunJumpTests()
 		Check(jump.used && jump.horizontalSpeed * 1.05f <= 260.0f,
 			"jump route: per-NPC speed is sufficient with a safety margin");
 
-		swnav::JumpInfo tooSlow;
+		swnav::JumpInfo tooSlow = swnav::JumpInfo();
 		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 250.0f, 270.0f, 800.0f, -1.0f,
 			AcceptSyntheticJump, 0, &partial, &tooSlow) : 0;
 		Check(slowCount == 0 && !tooSlow.used,
 			"jump route: NPC below the required speed cannot use the jump");
 
-		swnav::JumpInfo rejected;
+		swnav::JumpInfo rejected = swnav::JumpInfo();
 		const int rejectedCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
 			RejectSyntheticJump, 0, &partial, &rejected) : 0;
