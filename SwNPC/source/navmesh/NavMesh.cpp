@@ -7004,7 +7004,17 @@ namespace swnav
 							link.takeoff = takeoff;
 							link.landing = landing;
 							link.horizontalDistance = horizontalDistance;
-							m_jumpLinks.push_back(link);
+							if (!m_jumpLinks.empty() &&
+								m_jumpLinks.back().sourcePolygonIndex == link.sourcePolygonIndex &&
+								m_jumpLinks.back().sourceEdgeIndex == link.sourceEdgeIndex)
+							{
+								// Keep one best landing per polygon boundary edge so
+								// debug mode recolors the edge and draws one landing beam.
+								if (link.horizontalDistance < m_jumpLinks.back().horizontalDistance)
+									m_jumpLinks.back() = link;
+							}
+							else
+								m_jumpLinks.push_back(link);
 							break;
 						}
 					}
