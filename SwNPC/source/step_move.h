@@ -13,6 +13,8 @@ namespace swstep
 	// How far onto the lip one step goes. Small, so that on stairs with short
 	// treads the probe does not reach the riser after next.
 	const float STEP_FORWARD = 4.0f;
+	// Walkable ramps up to the navmesh's 46-degree limit must not trigger StepUp.
+	const float STEP_OBSTACLE_MAX_NORMAL_Z = 0.5f;
 
 
 	struct Hit
@@ -23,6 +25,18 @@ namespace swstep
 		float normalZ;
 		float end[3];
 	};
+
+	inline bool IsStepObstacle(const Hit &hit)
+	{
+		return !hit.startSolid && hit.fraction < 1.0f && hit.brush &&
+			hit.normalZ <= STEP_OBSTACLE_MAX_NORMAL_Z;
+	}
+
+	inline bool CanFollowSurfaceStep(float fromZ, float toZ, float maxRise, float maxDrop)
+	{
+		const float change = toZ - fromZ;
+		return change <= maxRise + 0.5f && change >= -maxDrop - 0.5f;
+	}
 
 	// trace(from, to) sweeps the mover's own hull and returns a Hit.
 	// (dirX, dirY) is the unit direction the mover wants to go. On success out
@@ -38,7 +52,7 @@ namespace swstep
 
 		// Only when something solid and too steep to slide up is in the way.
 		const Hit flat = trace(origin, ahead);
-		if (flat.startSolid || flat.fraction >= 1.0f || !flat.brush || flat.normalZ > 0.7f)
+		if (!IsStepObstacle(flat))
 			return false;
 
 		// Only from the ground, never in mid-air.

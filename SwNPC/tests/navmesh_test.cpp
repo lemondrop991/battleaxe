@@ -6,6 +6,7 @@
 #include "../source/jump_move.h"
 #include "../source/step_move.h"
 
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -600,6 +601,50 @@ static void CountJumpLinkVisit(const Point &edgeA, const Point &edgeB, const Poi
 	g_jumpLinkVisitCount++;
 }
 
+static void RunStepMovementTests()
+{
+	swstep::Hit ramp;
+	ramp.fraction = 0.5f;
+	ramp.startSolid = false;
+	ramp.brush = true;
+	ramp.normalZ = 0.694f; // A 46-degree ramp at the configured walkable-slope limit.
+	ramp.end[0] = ramp.end[1] = ramp.end[2] = 0.0f;
+	Check(!swstep::IsStepObstacle(ramp),
+		"step movement: a walkable 46-degree ramp is not treated as a vertical riser");
+
+	swstep::Hit wall = ramp;
+	wall.normalZ = 0.0f;
+	Check(swstep::IsStepObstacle(wall),
+		"step movement: a vertical BSP face remains eligible for StepUp");
+
+	Check(swstep::CanFollowSurfaceStep(0.0f, 16.0f, 20.0f, 32.0f) &&
+		swstep::CanFollowSurfaceStep(160.0f, 176.0f, 20.0f, 32.0f),
+		"direct movement: successive supported ramp rises are evaluated locally");
+	Check(!swstep::CanFollowSurfaceStep(0.0f, 24.0f, 20.0f, 32.0f) &&
+		!swstep::CanFollowSurfaceStep(80.0f, 40.0f, 20.0f, 32.0f),
+		"direct movement: a single over-height rise or drop is rejected");
+}
+
+static void RunJumpNeighborhoodTests()
+{
+	struct ChainNeighbors
+	{
+		void operator()(int node, std::vector<int> &neighbors) const
+		{
+			if (node > 0)
+				neighbors.push_back(node - 1);
+			if (node < 4)
+				neighbors.push_back(node + 1);
+		}
+	};
+
+	std::vector<int> nearby;
+	swnav::jump_detail::CollectConnectionNeighborhood(0, 3, ChainNeighbors(), nearby);
+	Check(std::find(nearby.begin(), nearby.end(), 3) != nearby.end() &&
+		std::find(nearby.begin(), nearby.end(), 4) == nearby.end(),
+		"jump overlay: polygons within three ordinary connections are neighbours, the fourth is not");
+}
+
 static void RunJumpTests()
 {
 	{ // A single polygon can expose multiple independent boundary jumps.
@@ -1130,6 +1175,8 @@ int main(int argc, char **argv)
 	RunGapTests();
 	RunKeepOutTests();
 	RunStrideTests();
+	RunStepMovementTests();
+	RunJumpNeighborhoodTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();

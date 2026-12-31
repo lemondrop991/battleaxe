@@ -120,7 +120,9 @@ private:
 	swnav::JumpSearchDiagnostics m_jumpDiagnostics;
 	int m_jumpDiagnosticState;
 	float m_jumpSearchTime;
-	float m_jumpMaxSpeed; // Cached from the registered NPC class; not read from engine state during path search.
+	float m_jumpMaxSpeed; // Registered class speed cap.
+	float m_jumpGroundSpeedScale; // Measured horizontal speed / commanded speed under engine friction.
+	int m_jumpSpeedSamples;
 	float m_debugDrawTime;
 	Vector m_idleTarget;
 	float m_idleNextTime;

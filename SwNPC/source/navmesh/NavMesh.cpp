@@ -7253,6 +7253,38 @@ namespace swnav
 				if (sourceArea == AREA_CROUCH)
 					continue;
 
+				const auto collectNeighbors = [mesh](dtPolyRef ref,
+					std::vector<dtPolyRef> &neighbors)
+				{
+					const dtMeshTile *neighborTile = 0;
+					const dtPoly *neighborPoly = 0;
+					if (dtStatusFailed(mesh->getTileAndPolyByRef(ref,
+						&neighborTile, &neighborPoly)) || !neighborTile ||
+						!neighborTile->header || !neighborPoly)
+						return;
+
+					for (unsigned int linkIndex = neighborPoly->firstLink;
+						linkIndex != DT_NULL_LINK &&
+						linkIndex < static_cast<unsigned int>(neighborTile->header->maxLinkCount);
+						linkIndex = neighborTile->links[linkIndex].next)
+					{
+						const dtLink &link = neighborTile->links[linkIndex];
+						if (!link.ref)
+							continue;
+						const dtMeshTile *targetTile = 0;
+						const dtPoly *targetPoly = 0;
+						if (dtStatusFailed(mesh->getTileAndPolyByRef(link.ref,
+							&targetTile, &targetPoly)) || !targetTile || !targetPoly ||
+							targetPoly->flags == 0 ||
+							targetPoly->getType() != DT_POLYTYPE_GROUND)
+							continue;
+						neighbors.push_back(link.ref);
+					}
+				};
+				std::vector<dtPolyRef> nearbyPolygons;
+				jump_detail::CollectConnectionNeighborhood(sourceRef, 3,
+					collectNeighbors, nearbyPolygons);
+
 				for (int edgeIndex = 0; edgeIndex < poly.vertCount &&
 					static_cast<int>(m_jumpLinks.size()) < m_jumpSettings.maxLinks; edgeIndex++)
 				{
@@ -7319,8 +7351,10 @@ namespace swnav
 							const float landingExtents[3] = { m_jumpSettings.landingProbeHorizontal, m_jumpSettings.landingProbeVertical, m_jumpSettings.landingProbeHorizontal };
 							dtPolyRef landingRef = 0;
 							if (dtStatusFailed(m_query->findNearestPoly(recastProbe, landingExtents,
-								&filter, &landingRef, nearestLanding)) || !landingRef ||
-								landingRef == sourceRef)
+								&filter, &landingRef, nearestLanding)) || !landingRef)
+								continue;
+							if (std::find(nearbyPolygons.begin(), nearbyPolygons.end(),
+								landingRef) != nearbyPolygons.end())
 								continue;
 
 							unsigned char landingArea = AREA_STAND;

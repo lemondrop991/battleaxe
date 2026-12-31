@@ -4,6 +4,7 @@
 #ifndef SWNPC_NAVMESH_H
 #define SWNPC_NAVMESH_H
 
+#include <algorithm>
 #include <vector>
 
 class dtNavMesh;
@@ -40,6 +41,54 @@ namespace swnav
 		float horizontalDistance;
 		bool walk; // Crossed on foot.
 	};
+
+	namespace jump_detail
+	{
+		// Collect source plus every polygon reachable through maxDepth ordinary
+		// Detour connections. Jump links inside this neighbourhood are redundant.
+		template <class Ref, class NeighborProvider>
+		void CollectConnectionNeighborhood(Ref source, int maxDepth,
+			NeighborProvider neighbors, std::vector<Ref> &out)
+		{
+			struct Pending
+			{
+				Ref ref;
+				int depth;
+			};
+
+			out.clear();
+			if (maxDepth < 0)
+				maxDepth = 0;
+			std::vector<Pending> pending;
+			pending.reserve(64);
+			out.reserve(64);
+			Pending first;
+			first.ref = source;
+			first.depth = 0;
+			pending.push_back(first);
+			out.push_back(source);
+
+			for (size_t cursor = 0; cursor < pending.size(); cursor++)
+			{
+				const Pending current = pending[cursor];
+				if (current.depth >= maxDepth)
+					continue;
+
+				std::vector<Ref> adjacent;
+				neighbors(current.ref, adjacent);
+				for (size_t i = 0; i < adjacent.size(); i++)
+				{
+					if (std::find(out.begin(), out.end(), adjacent[i]) != out.end())
+						continue;
+					out.push_back(adjacent[i]);
+					Pending next;
+					next.ref = adjacent[i];
+					next.depth = current.depth + 1;
+					pending.push_back(next);
+				}
+			}
+		}
+	}
 
 	struct JumpInfo
 	{

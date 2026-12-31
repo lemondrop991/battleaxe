@@ -134,6 +134,8 @@ void NPC::ResetNPC(void)
 	m_destOrigin = nullvec;
 	m_moveSpeed = 0.0f;
 	m_jumpAction = false;
+	m_jumpGroundSpeedScale = 1.0f;
+	m_jumpSpeedSamples = 0;
 
 	m_deadActionTime = -1.0f;
 	m_changeActionTime = -1.0f;
@@ -315,7 +317,9 @@ void NPC::Spawn(Vector origin)
 	pev->solid = SOLID_SLIDEBOX;
 	// Keep the engine's normal PUSHSTEP collision throughout spawn and movement.
 	pev->movetype = MOVETYPE_PUSHSTEP;
-	pev->velocity.z = 0.0f;
+	pev->velocity = nullvec;
+	pev->flags &= ~FL_ONGROUND;
+	pev->groundentity = null;
 	pev->takedamage = DAMAGE_AIM;
 	pev->deadflag = DEAD_NO;
 	pev->health = pev->max_health;
@@ -331,14 +335,18 @@ void NPC::Spawn(Vector origin)
 
 	const swnav::Point spawnFoot = { pev->origin.x, pev->origin.y, pev->origin.z + pev->mins.z };
 	swnav::Point spawnFloor;
-	if (g_navMesh.ProjectPoint(spawnFoot, spawnFloor, 16.0f, 48.0f))
+	const bool hasEngineFloor = (pev->flags & FL_ONGROUND) != 0 &&
+		!FNullEnt(pev->groundentity);
+	if (!hasEngineFloor && g_navMesh.ProjectPoint(spawnFoot, spawnFloor, 16.0f, 16.0f))
 	{
+		// Only use navmesh snapping when the engine did not find a physical
+		// floor, and never snap across a nearby storey or ramp surface.
 		pev->origin.z = spawnFloor.z - pev->mins.z;
 		SET_ORIGIN(m_iEntity, pev->origin);
 		pev->flags |= FL_ONGROUND;
 		pev->groundentity = INDEXENT(0);
 	}
-	else
+	else if (!hasEngineFloor)
 	{
 		Vector buttonSupport;
 		edict_t *buttonEntity = null;
@@ -352,60 +360,61 @@ void NPC::Spawn(Vector origin)
 		}
 		else
 		{
-		// A spawn can be valid even when its floor is not represented in the
-		// navmesh. Trace five points across the foot print so SOLID_BSP brush
-		// entities (including func_button tops) can provide spawn support too.
-		const float minX = pev->origin.x + pev->mins.x + 2.0f;
-		const float maxX = pev->origin.x + pev->maxs.x - 2.0f;
-		const float minY = pev->origin.y + pev->mins.y + 2.0f;
-		const float maxY = pev->origin.y + pev->maxs.y - 2.0f;
-		const float sampleX[5] = { pev->origin.x, minX, maxX, minX, maxX };
-		const float sampleY[5] = { pev->origin.y, minY, minY, maxY, maxY };
-		const float startZ = pev->origin.z + pev->maxs.z + 2.0f;
-		const float endZ = pev->origin.z + pev->mins.z - 4096.0f;
-		float floorOrigins[5];
-		edict_t *floorEntities[5];
-		int supportCount = 0;
+			// A spawn can be valid even when its floor is not represented in the
+			// navmesh. Trace five points across the footprint for BSP support.
+			const float minX = pev->origin.x + pev->mins.x + 2.0f;
+			const float maxX = pev->origin.x + pev->maxs.x - 2.0f;
+			const float minY = pev->origin.y + pev->mins.y + 2.0f;
+			const float maxY = pev->origin.y + pev->maxs.y - 2.0f;
+			const float sampleX[5] = { pev->origin.x, minX, maxX, minX, maxX };
+			const float sampleY[5] = { pev->origin.y, minY, minY, maxY, maxY };
+			const float startZ = pev->origin.z + pev->maxs.z + 2.0f;
+			const float endZ = pev->origin.z + pev->mins.z - 4096.0f;
+			float floorOrigins[5];
+			edict_t *floorEntities[5];
+			int supportCount = 0;
 
-		for (int sample = 0; sample < 5; sample++)
-		{
-			TraceResult floorTrace;
-			TraceLine(Vector(sampleX[sample], sampleY[sample], startZ),
-				Vector(sampleX[sample], sampleY[sample], endZ),
-				ignore_monsters, m_iEntity, &floorTrace);
-			if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
-				floorTrace.flFraction >= 1.0f || floorTrace.vecPlaneNormal.z <= 0.5f)
-				continue;
-			if (!FNullEnt(floorTrace.pHit) && floorTrace.pHit != INDEXENT(0) &&
-				floorTrace.pHit->v.solid != SOLID_BSP)
-				continue;
-
-			const float floorOrigin = floorTrace.vecEndPos.z - pev->mins.z;
-			int insert = supportCount;
-			while (insert > 0 && floorOrigins[insert - 1] > floorOrigin)
+			for (int sample = 0; sample < 5; sample++)
 			{
-				floorOrigins[insert] = floorOrigins[insert - 1];
-				floorEntities[insert] = floorEntities[insert - 1];
-				insert--;
-			}
-			floorOrigins[insert] = floorOrigin;
-			floorEntities[insert] = floorTrace.pHit;
-			supportCount++;
-		}
+				TraceResult floorTrace;
+				TraceLine(Vector(sampleX[sample], sampleY[sample], startZ),
+					Vector(sampleX[sample], sampleY[sample], endZ),
+					ignore_monsters, m_iEntity, &floorTrace);
+				if (floorTrace.fStartSolid || floorTrace.fAllSolid ||
+					floorTrace.flFraction >= 1.0f || floorTrace.vecPlaneNormal.z <= 0.5f)
+					continue;
+				if (!FNullEnt(floorTrace.pHit) && floorTrace.pHit != INDEXENT(0) &&
+					floorTrace.pHit->v.solid != SOLID_BSP)
+					continue;
 
-		if (supportCount > 0)
-		{
-			const int median = (supportCount - 1) / 2;
-			pev->origin.z = floorOrigins[median];
-			SET_ORIGIN(m_iEntity, pev->origin);
-			pev->flags |= FL_ONGROUND;
-			pev->groundentity = FNullEnt(floorEntities[median]) ?
-				INDEXENT(0) : floorEntities[median];
-		}
+				const float floorOrigin = floorTrace.vecEndPos.z - pev->mins.z;
+				int insert = supportCount;
+				while (insert > 0 && floorOrigins[insert - 1] > floorOrigin)
+				{
+					floorOrigins[insert] = floorOrigins[insert - 1];
+					floorEntities[insert] = floorEntities[insert - 1];
+					insert--;
+				}
+				floorOrigins[insert] = floorOrigin;
+				floorEntities[insert] = floorTrace.pHit;
+				supportCount++;
+			}
+
+			if (supportCount > 0)
+			{
+				const int median = (supportCount - 1) / 2;
+				pev->origin.z = floorOrigins[median];
+				SET_ORIGIN(m_iEntity, pev->origin);
+				pev->flags |= FL_ONGROUND;
+				pev->groundentity = FNullEnt(floorEntities[median]) ?
+					INDEXENT(0) : floorEntities[median];
+			}
 		}
 	}
 
-	pev->movetype = MOVETYPE_NOCLIP;
+	// Stay in engine movement after spawn; noclip here left the NPC without
+	// native support/collision until a later AI think.
+	pev->movetype = MOVETYPE_PUSHSTEP;
 	pev->velocity = nullvec;
 
 	CheckEntityStuck(pev->origin, true);
@@ -785,6 +794,8 @@ void NPC::MoveAction(void)
 	}
 
 	const float oldSpeed = pev->speed;
+
+
 	if (m_moveSpeed == 0.0f || !IsAlive(m_iEntity))
 	{
 		pev->velocity.x = 0.0f;
@@ -795,7 +806,6 @@ void NPC::MoveAction(void)
 		return;
 	}
 
-	const Vector oldVelocity = pev->velocity;
 	const Vector vecMove = m_destOrigin - pev->origin;
 	Vector vecAng;
 	VEC_TO_ANGLES(vecMove, vecAng);
@@ -1278,8 +1288,8 @@ namespace
 void NPC::StepUp(void)
 {
 	if (!m_workNPC || m_moveSpeed <= 0.0f ||
-		pev->movetype != MOVETYPE_PUSHSTEP || pev->velocity.z > 0.1f ||
-		!IsAlive(m_iEntity))
+		pev->movetype != MOVETYPE_PUSHSTEP || !(pev->flags & FL_ONGROUND) ||
+		pev->velocity.z > 0.1f || !IsAlive(m_iEntity))
 		return;
 
 	Vector forward = m_destOrigin - pev->origin;
@@ -1370,7 +1380,12 @@ bool NPC::IsDirectPathClear(Vector destination)
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
+		const float previousZ = position.z;
 		position = tr.vecEndPos;
+		if (!IsWalkableStepSurface(tr) ||
+			!swstep::CanFollowSurfaceStep(previousZ, position.z, stepHeight, maxDrop))
+			return false;
+
 		const int floorContents = POINT_CONTENTS(position - Vector(0.0f, 0.0f, 35.0f));
 		if (floorContents == CONTENTS_LAVA || floorContents == CONTENTS_SLIME)
 			return false;
@@ -1379,7 +1394,9 @@ bool NPC::IsDirectPathClear(Vector destination)
 			return false;
 	}
 
-	return fabs(position.z - goalHeight) <= 45.0f;
+	// The route was supported at every sample; only the final sample must
+	// meet the target's floor height. Do not reject a long, continuous ramp.
+	return fabsf(position.z - goalHeight) <= stepHeight + 4.0f;
 }
 
 bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
@@ -1397,6 +1414,7 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	if (distance > stopDistance && distance > 0.01f)
 	{
 		Vector away = pev->origin - targetOrigin;
+		away.z = 0.0f;
 		const float length = GetDistance2D(away);
 		if (length > 0.01f)
 		{
@@ -1461,6 +1479,25 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	const Vector foot = GetBottomOrigin(m_iEntity);
 	const bool grounded = (pev->flags & FL_ONGROUND) != 0;
+
+	// On every grounded navmesh think, read the engine's post-physics
+	// horizontal velocity against the last commanded speed. This is per-NPC
+	// and available before jump-route selection or takeoff.
+	if (grounded && !m_jump.launched && pev->speed >= 50.0f)
+	{
+		const float actualSpeed = GetDistance2D(pev->velocity);
+		const float ratio = actualSpeed / pev->speed;
+		if (ratio >= 0.35f && ratio <= 1.15f)
+		{
+			float scale = ratio > 1.0f ? 1.0f : ratio;
+			if (m_jumpSpeedSamples == 0)
+				m_jumpGroundSpeedScale = scale;
+			else
+				m_jumpGroundSpeedScale = m_jumpGroundSpeedScale * 0.65f + scale * 0.35f;
+			if (m_jumpSpeedSamples < 1000)
+				m_jumpSpeedSamples++;
+		}
+	}
 
 	if (m_drop.active && m_navPathCount == 0)
 		m_drop.active = false;
@@ -1541,19 +1578,49 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				mins.x + 2.0f, maxs.x - 2.0f };
 			const float sampleY[5] = { (mins.y + maxs.y) * 0.5f, mins.y + 2.0f, mins.y + 2.0f,
 				maxs.y - 2.0f, maxs.y - 2.0f };
-			float bestZ = -1.0e30f;
+			swnav::Point footprintFloors[5];
+			int supportCount = 0;
+			bool centreSupported = false;
+			swnav::Point centreFloor = { 0.0f, 0.0f, 0.0f };
 			for (int sample = 0; sample < 5; sample++)
 			{
 				const Vector rayStart(sampleX[sample], sampleY[sample], maxs.z + 2.0f);
 				const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 256.0f);
 				TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, m_iEntity, &tr);
-				if (tr.flFraction < 1.0f && tr.vecEndPos.z <= maxs.z + 2.0f &&
-					tr.vecEndPos.z > bestZ)
+				if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
+					tr.vecEndPos.z > maxs.z + 2.0f || tr.vecPlaneNormal.z <= 0.5f)
+					continue;
+
+				const swnav::Point floor = {
+					tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z
+				};
+				if (sample == 0)
 				{
-					bestZ = tr.vecEndPos.z;
-					support = tr.vecEndPos;
-					foundSupport = true;
+					centreFloor = floor;
+					centreSupported = true;
 				}
+
+				int insert = supportCount;
+				while (insert > 0 && footprintFloors[insert - 1].z > floor.z)
+				{
+					footprintFloors[insert] = footprintFloors[insert - 1];
+					insert--;
+				}
+				footprintFloors[insert] = floor;
+				supportCount++;
+			}
+
+			if (centreSupported)
+			{
+				support.x = centreFloor.x;
+				support.y = centreFloor.y;
+				support.z = centreFloor.z;
+				foundSupport = true;
+			}
+			else if (supportCount > 0)
+			{
+				support = footprintFloors[(supportCount - 1) / 2];
+				foundSupport = true;
 			}
 		}
 		if (!foundSupport)
@@ -1608,7 +1675,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				bool jumpPartial = false;
 				const int jumpCount = gravity > 1.0f ?
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
-						NavMeshCornerClearance(), m_jumpMaxSpeed * NavMeshJumpMaxSpeedScale(),
+						NavMeshCornerClearance(), m_jumpMaxSpeed * m_jumpGroundSpeedScale * NavMeshJumpMaxSpeedScale(),
 						NavMeshJumpVelocity(),
 						gravity, baselineLength, &jumpPartial, &jump, &m_jumpDiagnostics) : 0;
 				if (gravity <= 1.0f)
@@ -1688,6 +1755,27 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			const bool atTakeoff = (pev->flags & FL_ONGROUND) &&
 				fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
 				GetDistance2D(foot, Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z)) < 12.0f;
+			if (atTakeoff && !m_jump.walk)
+			{
+				const float frictionScale = m_jumpGroundSpeedScale < 0.35f ?
+					0.35f : m_jumpGroundSpeedScale;
+				const float requiredCommandSpeed = m_jump.horizontalSpeed / frictionScale;
+				const float commandSpeedLimit = m_jumpMaxSpeed * NavMeshJumpMaxSpeedScale();
+				if (requiredCommandSpeed * 1.05f > commandSpeedLimit)
+				{
+					// Ground friction changed the available speed while approaching.
+					// Do not walk off the ledge; recalculate with the measured limit.
+					m_jump.active = false;
+					m_jumpDiagnosticState = NPC_JUMP_DIAG_COMMIT_BLOCKED;
+					m_npcAS &= ~ASC_JUMP;
+					m_jumpSearchTime = gpGlobals->time + 0.1f;
+					m_navPathTime = -1.0f;
+					m_navPathCount = 0;
+					m_destOrigin = pev->origin;
+					m_moveSpeed = 0.0f;
+					return true;
+				}
+			}
 			std::vector<Blocker> blockers;
 			if (atTakeoff && !m_jump.walk && !PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
 				m_jump.landing.z - pev->mins.z), blockers))
@@ -1721,7 +1809,9 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
 			if (!m_jump.walk)
 			{
-				navigationSpeed = m_jump.horizontalSpeed;
+				const float frictionScale = m_jumpGroundSpeedScale < 0.35f ?
+					0.35f : m_jumpGroundSpeedScale;
+				navigationSpeed = m_jump.horizontalSpeed / frictionScale;
 				m_npcAS |= ASC_JUMP;
 			}
 		}
