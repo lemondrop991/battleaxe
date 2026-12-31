@@ -673,6 +673,30 @@ static void RunJumpTests()
 				movedGoal, 10.0f) == swjump::LANDED,
 			"jump state: airborne traversal completes before route reset");
 	}
+	{ // Two gaps are traversed as successive single-jump plans.
+		Map m;
+		m.Floor(-256, -128, -64, 128, 0);
+		m.Floor(0, -128, 128, 128, 0);
+		m.Floor(192, -128, 384, 128, 0);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const Point start = { -180, 0, 0 }, goal = { 300, 0, 0 };
+		PathPoint firstRoute[32], secondRoute[32];
+		bool firstPartial = false, secondPartial = false;
+		swnav::JumpInfo firstJump = swnav::JumpInfo();
+		swnav::JumpInfo secondJump = swnav::JumpInfo();
+		const int firstCount = built ? mesh.FindJumpRoute(start, goal, firstRoute, 32,
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &firstPartial, &firstJump) : 0;
+		const int secondCount = built ? mesh.FindJumpRoute(firstJump.landing, goal,
+			secondRoute, 32, 0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &secondPartial, &secondJump) : 0;
+		Check(built && firstJump.used && firstCount >= 3 && firstPartial,
+			"jump route: first gap accepts a partial continuation to the next platform");
+		Check(secondJump.used && secondCount >= 3,
+			"jump route: replanning after landing finds the next gap");
+	}
+
 }
 
 int main(int argc, char **argv)
