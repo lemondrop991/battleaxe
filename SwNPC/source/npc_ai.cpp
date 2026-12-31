@@ -1824,7 +1824,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 						NavMeshCornerClearance(), pev->maxspeed, 270.0f,
 						gravity, baselineLength, FindNPCJumpArc, m_iEntity,
 						&jumpPartial, &jump) : 0;
-				if (jump.used && jumpCount >= 2 && !jumpPartial)
+				if (jump.used && jumpCount >= 2)
 				{
 					for (int point = 0; point < jumpCount; point++)
 						m_navPath[point] = jumpPath[point];
