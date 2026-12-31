@@ -6503,13 +6503,19 @@ namespace swnav
 			return false;
 
 		const float goldFrom[3] = { from.x, from.y, from.z };
-		float recastFrom[3], nearestFrom[3];
+		const float goldGoal[3] = { goal.x, goal.y, goal.z };
+		float recastFrom[3], recastGoal[3], nearestFrom[3], nearestGoal[3];
 		ToRecast(goldFrom, recastFrom);
+		ToRecast(goldGoal, recastGoal);
+
 		const float fromExtents[3] = { 24.0f, 16.0f, 24.0f };
+		const float goalExtents[3] = { 64.0f, 40.0f, 64.0f };
 		const dtQueryFilter filter;
-		dtPolyRef sourceRef = 0;
+		dtPolyRef sourceRef = 0, goalRef = 0;
 		if (dtStatusFailed(m_query->findNearestPoly(recastFrom, fromExtents,
-			&filter, &sourceRef, nearestFrom)) || !sourceRef)
+			&filter, &sourceRef, nearestFrom)) || !sourceRef ||
+			dtStatusFailed(m_query->findNearestPoly(recastGoal, goalExtents,
+			&filter, &goalRef, nearestGoal)) || !goalRef)
 			return false;
 
 		const dtMeshTile *tile = 0;
@@ -6518,26 +6524,43 @@ namespace swnav
 			!tile || !poly || poly->getType() != DT_POLYTYPE_GROUND || poly->vertCount < 3)
 			return false;
 
-		float centre[3] = { 0.0f, 0.0f, 0.0f };
+		// A partial straight path can also mean its fixed output buffer filled.
+		// Confirm that this boundary polygon really cannot reach the goal before
+		// searching for a physical drop.
+		dtPolyRef connectivity[MAX_PATH_POLYS];
+		int connectivityCount = 0;
+		if (dtStatusSucceed(m_query->findPath(sourceRef, goalRef, nearestFrom, nearestGoal,
+			&filter, connectivity, &connectivityCount, MAX_PATH_POLYS)) &&
+			connectivityCount > 0 && connectivity[connectivityCount - 1] == goalRef)
+			return false;
+
+		float centreRecast[3] = { 0.0f, 0.0f, 0.0f };
 		for (int i = 0; i < poly->vertCount; i++)
 		{
 			const float *vertex = &tile->verts[poly->verts[i] * 3];
-			centre[0] += vertex[0];
-			centre[1] += vertex[1];
-			centre[2] += vertex[2];
+			centreRecast[0] += vertex[0];
+			centreRecast[1] += vertex[1];
+			centreRecast[2] += vertex[2];
 		}
 		const float inverseCount = 1.0f / static_cast<float>(poly->vertCount);
-		centre[0] *= inverseCount;
-		centre[1] *= inverseCount;
-		centre[2] *= inverseCount;
-		const Point centreGold = ToGold(centre);
+		centreRecast[0] *= inverseCount;
+		centreRecast[1] *= inverseCount;
+		centreRecast[2] *= inverseCount;
+		const Point centre = ToGold(centreRecast);
 
+		const float goalDx = goal.x - centre.x;
+		const float goalDy = goal.y - centre.y;
+		const float goalLength = sqrtf(goalDx * goalDx + goalDy * goalDy);
 		bool found = false;
 		float bestScore = FLT_MAX;
+		Point bestTakeoff = { 0.0f, 0.0f, 0.0f };
+		Point bestLanding = { 0.0f, 0.0f, 0.0f };
+		const float edgeSamples[3] = { 0.3f, 0.5f, 0.7f };
+
 		for (int edgeIndex = 0; edgeIndex < poly->vertCount; edgeIndex++)
 		{
-			// A Detour link on this edge means the surface is already reachable
-			// through ordinary navmesh connectivity. Only expose true boundaries.
+			// An existing Detour link means this edge is already reachable by
+			// ordinary walking or a normal step connection.
 			bool connected = false;
 			for (unsigned int linkIndex = poly->firstLink; linkIndex != DT_NULL_LINK;
 				linkIndex = tile->links[linkIndex].next)
@@ -6551,71 +6574,94 @@ namespace swnav
 			if (connected)
 				continue;
 
-			const float *a = &tile->verts[poly->verts[edgeIndex] * 3];
-			const float *b = &tile->verts[poly->verts[(edgeIndex + 1) % poly->vertCount] * 3];
-			const float edgeDx = b[0] - a[0];
-			const float edgeDz = b[2] - a[2];
-			if (edgeDx * edgeDx + edgeDz * edgeDz < 256.0f)
+			const float *aRecast = &tile->verts[poly->verts[edgeIndex] * 3];
+			const float *bRecast = &tile->verts[poly->verts[(edgeIndex + 1) % poly->vertCount] * 3];
+			const Point a = ToGold(aRecast);
+			const Point b = ToGold(bRecast);
+			const float edgeDx = b.x - a.x;
+			const float edgeDy = b.y - a.y;
+			const float edgeLength = sqrtf(edgeDx * edgeDx + edgeDy * edgeDy);
+			// Leave enough edge length to test away from both polygon corners.
+			if (edgeLength < 64.0f)
 				continue;
 
-			float middle[3];
-			middle[0] = (a[0] + b[0]) * 0.5f;
-			middle[1] = (a[1] + b[1]) * 0.5f;
-			middle[2] = (a[2] + b[2]) * 0.5f;
-			const Point edge = ToGold(middle);
+			// Start with one perpendicular and orient it away from the polygon
+			// interior. This works for either vertex winding and avoids the
+			// tangential bias of aiming from the polygon centre at the midpoint.
+			float outwardX = edgeDy / edgeLength;
+			float outwardY = -edgeDx / edgeLength;
+			const float middleX = (a.x + b.x) * 0.5f;
+			const float middleY = (a.y + b.y) * 0.5f;
+			if (outwardX * (centre.x - middleX) + outwardY * (centre.y - middleY) > 0.0f)
+			{
+				outwardX = -outwardX;
+				outwardY = -outwardY;
+			}
 
-			float outwardX = edge.x - centreGold.x;
-			float outwardY = edge.y - centreGold.y;
-			const float outwardLength = sqrtf(outwardX * outwardX + outwardY * outwardY);
-			if (outwardLength <= 0.01f)
-				continue;
-			outwardX /= outwardLength;
-			outwardY /= outwardLength;
+			for (int sampleIndex = 0; sampleIndex < 3; sampleIndex++)
+			{
+				const float t = edgeSamples[sampleIndex];
+				const Point edge = {
+					a.x + edgeDx * t,
+					a.y + edgeDy * t,
+					a.z + (b.z - a.z) * t
+				};
 
-			const float goalDx = goal.x - edge.x;
-			const float goalDy = goal.y - edge.y;
-			const float goalLength = sqrtf(goalDx * goalDx + goalDy * goalDy);
-			if (goalLength <= 0.01f)
-				continue;
-			const float alignment = (outwardX * goalDx + outwardY * goalDy) / goalLength;
-			if (alignment < 0.15f)
-				continue;
+				float alignment = 0.0f;
+				if (goalLength > 0.01f)
+				{
+					const float toGoalX = goal.x - edge.x;
+					const float toGoalY = goal.y - edge.y;
+					const float toGoalLength = sqrtf(toGoalX * toGoalX + toGoalY * toGoalY);
+					if (toGoalLength > 0.01f)
+					{
+						alignment = (outwardX * toGoalX + outwardY * toGoalY) / toGoalLength;
+						if (alignment < -0.1f)
+							continue;
+					}
+				}
 
-			const Point requestedTakeoff = {
-				edge.x - outwardX * takeoffInset,
-				edge.y - outwardY * takeoffInset,
-				edge.z
-			};
-			const float goldTakeoff[3] = {
-				requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
-			};
-			float recastTakeoff[3], nearestTakeoff[3];
-			ToRecast(goldTakeoff, recastTakeoff);
-			const float takeoffExtents[3] = { 6.0f, 8.0f, 6.0f };
-			dtPolyRef takeoffRef = 0;
-			if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, takeoffExtents,
-				&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
-				continue;
+				const Point requestedTakeoff = {
+					edge.x - outwardX * takeoffInset,
+					edge.y - outwardY * takeoffInset,
+					edge.z
+				};
+				const float goldTakeoff[3] = {
+					requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
+				};
+				float recastTakeoff[3], nearestTakeoff[3];
+				ToRecast(goldTakeoff, recastTakeoff);
+				const float takeoffExtents[3] = { 6.0f, 8.0f, 6.0f };
+				dtPolyRef takeoffRef = 0;
+				if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, takeoffExtents,
+					&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
+					continue;
 
-			Point candidateLanding;
-			const Point outward = { outwardX, outwardY, 0.0f };
-			if (!landingTest(edge, outward, candidateLanding, context) ||
-				edge.z - candidateLanding.z < 18.0f)
-				continue;
+				const Point outward = { outwardX, outwardY, 0.0f };
+				Point candidateLanding;
+				if (!landingTest(edge, outward, candidateLanding, context) ||
+					edge.z - candidateLanding.z < 18.0f)
+					continue;
 
-			const float landingDx = candidateLanding.x - goal.x;
-			const float landingDy = candidateLanding.y - goal.y;
-			const float score = sqrtf(landingDx * landingDx + landingDy * landingDy) +
-				(1.0f - alignment) * 256.0f;
-			if (score >= bestScore)
-				continue;
+				const float landingDx = candidateLanding.x - goal.x;
+				const float landingDy = candidateLanding.y - goal.y;
+				const float landingDistance = sqrtf(landingDx * landingDx + landingDy * landingDy);
+				const float score = landingDistance + (1.0f - alignment) * 128.0f;
+				if (score >= bestScore)
+					continue;
 
-			bestScore = score;
-			takeoff = ToGold(nearestTakeoff);
-			landing = candidateLanding;
-			found = true;
+				bestScore = score;
+				bestTakeoff = ToGold(nearestTakeoff);
+				bestLanding = candidateLanding;
+				found = true;
+			}
 		}
 
+		if (found)
+		{
+			takeoff = bestTakeoff;
+			landing = bestLanding;
+		}
 		return found;
 	}
 

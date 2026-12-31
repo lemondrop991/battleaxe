@@ -1186,6 +1186,24 @@ int main()
 		Check(noRejectedDrop,
 			"direct BSP: runtime drop discovery rejects edges without a validated landing");
 	}
+	{ // A reachable route must not be mistaken for a drop just because its boundary is exposed.
+		Map m;
+		m.Floor(-512, -256, 512, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		const Point from = { -400, 0, 0 };
+		const Point goal = { 400, 0, 0 };
+		const float lowerZ = -64.0f;
+		Point takeoff, landing;
+		Check(built && !mesh.FindDropCandidate(from, goal, 20.0f,
+			AcceptSyntheticDrop, (void *)&lowerZ, takeoff, landing),
+			"direct BSP: runtime drop discovery does not invent a drop on a connected floor");
+	}
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
