@@ -58,6 +58,14 @@ namespace
 
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
+	const int MAX_JUMP_LINKS = 8192;
+	const int MAX_JUMP_ROUTE_CANDIDATES = 64;
+	const float JUMP_MIN_DISTANCE = 48.0f;
+	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
+	const float JUMP_TAKEOFF_INSET = 18.0f;
+	const float JUMP_LANDING_INSET = 18.0f;
+	const float JUMP_EDGE_SAMPLE_SPACING = 32.0f;
+	const float JUMP_ROUTE_SAVING = 32.0f;
 
 	const float MIN_DROP_HEIGHT = 18.0f;   // Anything lower is a step.
 	const float MIN_DROP_SAVING = 32.0f;   // Don't leave a walking route for less.
@@ -5769,6 +5777,7 @@ namespace swnav
 		}
 		m_crouchPolygons.swap(loadedRegions);
 		RebuildCrouchLookup();
+		RebuildJumpLinks();
 		return true;
 	}
 
@@ -5781,6 +5790,7 @@ namespace swnav
 		m_mesh = 0;
 		m_crouchPolygons.clear();
 		m_crouchCellRefs.clear();
+		m_jumpLinks.clear();
 	}
 
 	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
@@ -5880,6 +5890,7 @@ namespace swnav
 			m_buildStats.crouchOverlayMilliseconds = ElapsedMilliseconds(crouchStart);
 			m_buildStats.crouchRegionCount = static_cast<int>(m_crouchPolygons.size());
 			RebuildCrouchLookup();
+			RebuildJumpLinks();
 			m_buildStats.totalBuildMilliseconds = ElapsedMilliseconds(buildStart);
 			return true;
 		}
@@ -6216,7 +6227,8 @@ namespace swnav
 					if (maxX < mins.x || minX > maxs.x ||
 						maxY < mins.y || minY > maxs.y)
 						continue;
-					return true;
+					RebuildJumpLinks();
+		return true;
 				}
 			}
 		}
@@ -6359,6 +6371,7 @@ namespace swnav
 
 			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
 			basePoints[i].drop = false;
+			basePoints[i].jump = false;
 
 			// Keep the generated mesh permissive, but pull intermediate funnel
 			// corners into the centre of their corridor polygon. This gives the
@@ -6447,6 +6460,7 @@ namespace swnav
 					};
 					crossing.crouch = nextState;
 					crossing.drop = false;
+					crossing.jump = false;
 					out[written++] = crossing;
 					state = nextState;
 				}
@@ -6755,6 +6769,7 @@ namespace swnav
 			PathPoint landed = continuation[0];
 			landed.pos = landing;
 			landed.drop = true;
+			landed.jump = false;
 			best.push_back(landed);
 			// A truncated continuation is recalculated after landing.
 			for (int point = 1; point < continuationCount &&
@@ -6783,6 +6798,342 @@ namespace swnav
 		*drop = chosen;
 		if (partial)
 			*partial = !bestComplete;
+		return static_cast<int>(best.size());
+	}
+
+	static float JumpFlightTime(float takeoffZ, float landingZ, float jumpVelocity, float gravity)
+	{
+		if (jumpVelocity <= 0.0f || gravity <= 0.0f)
+			return 0.0f;
+		const float height = landingZ - takeoffZ;
+		const float discriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
+		if (discriminant < 0.0f)
+			return 0.0f;
+		const float time = (jumpVelocity + sqrtf(discriminant)) / gravity;
+		return time > 0.0f ? time : 0.0f;
+	}
+
+	static float PointEdgeDistance2D(const Point &point, const Point &a, const Point &b)
+	{
+		const float dx = b.x - a.x, dy = b.y - a.y;
+		const float lengthSquared = dx * dx + dy * dy;
+		float t = lengthSquared > 0.0001f ?
+			((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared : 0.0f;
+		t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+		const float px = a.x + dx * t, py = a.y + dy * t;
+		const float ox = point.x - px, oy = point.y - py;
+		return sqrtf(ox * ox + oy * oy);
+	}
+
+	void NavMesh::RebuildJumpLinks(void)
+	{
+		m_jumpLinks.clear();
+		if (!IsLoaded())
+			return;
+
+		const dtNavMesh *mesh = static_cast<const dtNavMesh *>(m_mesh);
+		const dtQueryFilter filter;
+		int globalPolygonOffset = 0;
+		for (int tileIndex = 0; tileIndex < mesh->getMaxTiles() &&
+			static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; tileIndex++)
+		{
+			const dtMeshTile *tile = mesh->getTile(tileIndex);
+			if (!tile || !tile->header)
+				continue;
+			if (!tile->verts || !tile->polys)
+			{
+				globalPolygonOffset += tile->header->polyCount;
+				continue;
+			}
+
+			const dtPolyRef base = mesh->getPolyRefBase(tile);
+			for (int polygonIndex = 0; polygonIndex < tile->header->polyCount &&
+				static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; polygonIndex++)
+			{
+				const dtPoly &poly = tile->polys[polygonIndex];
+				if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount < 3)
+					continue;
+
+				float centreRecast[3] = { 0.0f, 0.0f, 0.0f };
+				for (int vertex = 0; vertex < poly.vertCount; vertex++)
+				{
+					const float *v = &tile->verts[poly.verts[vertex] * 3];
+					centreRecast[0] += v[0] / poly.vertCount;
+					centreRecast[1] += v[1] / poly.vertCount;
+					centreRecast[2] += v[2] / poly.vertCount;
+				}
+				const Point centre = ToGold(centreRecast);
+				const dtPolyRef sourceRef = base | static_cast<dtPolyRef>(polygonIndex);
+
+				for (int edgeIndex = 0; edgeIndex < poly.vertCount &&
+					static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; edgeIndex++)
+				{
+					if (poly.neis[edgeIndex] != 0)
+						continue;
+
+					const Point a = ToGold(&tile->verts[poly.verts[edgeIndex] * 3]);
+					const Point b = ToGold(&tile->verts[poly.verts[(edgeIndex + 1) % poly.vertCount] * 3]);
+					const float edgeDx = b.x - a.x, edgeDy = b.y - a.y;
+					const float edgeLength = sqrtf(edgeDx * edgeDx + edgeDy * edgeDy);
+					if (edgeLength < JUMP_MIN_DISTANCE)
+						continue;
+
+					Point outward = { edgeDy / edgeLength, -edgeDx / edgeLength, 0.0f };
+					const float middleX = (a.x + b.x) * 0.5f;
+					const float middleY = (a.y + b.y) * 0.5f;
+					if (outward.x * (centre.x - middleX) +
+						outward.y * (centre.y - middleY) > 0.0f)
+					{
+						outward.x = -outward.x;
+						outward.y = -outward.y;
+					}
+
+					const int samples = static_cast<int>(ceilf(edgeLength / JUMP_EDGE_SAMPLE_SPACING));
+					for (int sample = 0; sample < samples &&
+						static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; sample++)
+					{
+						const float t = (sample + 0.5f) / samples;
+						const Point edge = {
+							a.x + edgeDx * t, a.y + edgeDy * t,
+							a.z + (b.z - a.z) * t
+						};
+						const Point requestedTakeoff = {
+							edge.x - outward.x * JUMP_TAKEOFF_INSET,
+							edge.y - outward.y * JUMP_TAKEOFF_INSET, edge.z
+						};
+						const float goldTakeoff[3] = {
+							requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
+						};
+						float recastTakeoff[3], nearestTakeoff[3];
+						ToRecast(goldTakeoff, recastTakeoff);
+						const float sourceExtents[3] = { 8.0f, 6.0f, 8.0f };
+						dtPolyRef takeoffRef = 0;
+						if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, sourceExtents,
+							&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
+							continue;
+						const Point takeoff = ToGold(nearestTakeoff);
+						if (PointEdgeDistance2D(takeoff, a, b) < 12.0f)
+							continue;
+
+						for (float probeDistance = 40.0f;
+							probeDistance <= JUMP_MAX_DISCOVERY_DISTANCE; probeDistance += 8.0f)
+						{
+							const float goldProbe[3] = {
+								edge.x + outward.x * probeDistance,
+								edge.y + outward.y * probeDistance, edge.z
+							};
+							float recastProbe[3], nearestLanding[3];
+							ToRecast(goldProbe, recastProbe);
+							const float landingExtents[3] = { 12.0f, 8.0f, 12.0f };
+							dtPolyRef landingRef = 0;
+							if (dtStatusFailed(m_query->findNearestPoly(recastProbe, landingExtents,
+								&filter, &landingRef, nearestLanding)) || !landingRef ||
+								landingRef == sourceRef)
+								continue;
+
+							const dtMeshTile *landingTile = 0;
+							const dtPoly *landingPoly = 0;
+							if (dtStatusFailed(mesh->getTileAndPolyByRef(landingRef,
+								&landingTile, &landingPoly)) || !landingTile || !landingPoly ||
+								landingPoly->flags == 0 ||
+								landingPoly->getType() != DT_POLYTYPE_GROUND ||
+								landingPoly->vertCount < 3)
+								continue;
+
+							float targetCentreRecast[3] = { 0.0f, 0.0f, 0.0f };
+							for (int vertex = 0; vertex < landingPoly->vertCount; vertex++)
+							{
+								const float *v = &landingTile->verts[landingPoly->verts[vertex] * 3];
+								targetCentreRecast[0] += v[0] / landingPoly->vertCount;
+								targetCentreRecast[1] += v[1] / landingPoly->vertCount;
+								targetCentreRecast[2] += v[2] / landingPoly->vertCount;
+							}
+							const Point targetCentre = ToGold(targetCentreRecast);
+							Point closest = ToGold(nearestLanding);
+							const float inwardX = targetCentre.x - closest.x;
+							const float inwardY = targetCentre.y - closest.y;
+							const float inwardLength = sqrtf(inwardX * inwardX + inwardY * inwardY);
+							if (inwardLength > 0.01f)
+							{
+								const float inset = inwardLength < JUMP_LANDING_INSET ?
+									inwardLength : JUMP_LANDING_INSET;
+								closest.x += inwardX / inwardLength * inset;
+								closest.y += inwardY / inwardLength * inset;
+							}
+							const float goldLanding[3] = { closest.x, closest.y, closest.z };
+							float recastLanding[3], projectedLanding[3];
+							ToRecast(goldLanding, recastLanding);
+							if (dtStatusFailed(m_query->closestPointOnPoly(landingRef,
+								recastLanding, projectedLanding, 0)))
+								continue;
+							const Point landing = ToGold(projectedLanding);
+							if (fabsf(landing.z - edge.z) > 5.0f)
+								continue;
+
+							float minInset = FLT_MAX;
+							for (int targetEdge = 0; targetEdge < landingPoly->vertCount; targetEdge++)
+							{
+								const Point targetA = ToGold(&landingTile->verts[
+									landingPoly->verts[targetEdge] * 3]);
+								const Point targetB = ToGold(&landingTile->verts[
+									landingPoly->verts[(targetEdge + 1) % landingPoly->vertCount] * 3]);
+								const float distance = PointEdgeDistance2D(landing, targetA, targetB);
+								if (distance < minInset)
+									minInset = distance;
+							}
+							if (minInset < 12.0f)
+								continue;
+
+							const float dx = landing.x - takeoff.x;
+							const float dy = landing.y - takeoff.y;
+							const float horizontalDistance = sqrtf(dx * dx + dy * dy);
+							if (horizontalDistance < JUMP_MIN_DISTANCE ||
+								horizontalDistance > JUMP_MAX_DISCOVERY_DISTANCE)
+								continue;
+
+							JumpLinkInfo link;
+							link.sourcePolygonIndex = globalPolygonOffset + polygonIndex;
+							link.sourceEdgeIndex = edgeIndex;
+							link.edgeA = a;
+							link.edgeB = b;
+							link.takeoff = takeoff;
+							link.landing = landing;
+							link.horizontalDistance = horizontalDistance;
+							m_jumpLinks.push_back(link);
+							break;
+						}
+					}
+				}
+			}
+			globalPolygonOffset += tile->header->polyCount;
+		}
+	}
+
+	int NavMesh::FindJumpRoute(const Point &start, const Point &goal, PathPoint *out,
+		int maxPoints, float cornerClearance, float maxSpeed, float jumpVelocity,
+		float gravity, float baselineRouteLength, JumpArcTest arcTest, void *context,
+		bool *partial, JumpInfo *jump) const
+	{
+		if (partial)
+			*partial = false;
+		if (jump)
+			*jump = JumpInfo();
+		if (!IsLoaded() || !out || maxPoints < 3 || !jump || !arcTest ||
+			maxSpeed <= 0.0f || jumpVelocity <= 0.0f || gravity <= 0.0f ||
+			m_jumpLinks.empty())
+			return 0;
+
+		struct Candidate
+		{
+			size_t index;
+			float lowerBound;
+			bool operator<(const Candidate &other) const { return lowerBound < other.lowerBound; }
+		};
+		std::vector<Candidate> candidates;
+		candidates.reserve(m_jumpLinks.size());
+		for (size_t i = 0; i < m_jumpLinks.size(); i++)
+		{
+			const JumpLinkInfo &link = m_jumpLinks[i];
+			if (fabsf(link.landing.z - link.takeoff.z) > 5.0f)
+				continue;
+			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
+				jumpVelocity, gravity);
+			if (flightTime <= 0.0f)
+				continue;
+			const float requiredSpeed = link.horizontalDistance / flightTime;
+			if (requiredSpeed * 1.05f > maxSpeed)
+				continue;
+			const float lowerBound = PointDistance(start, link.takeoff) +
+				link.horizontalDistance + PointDistance(link.landing, goal);
+			if (baselineRouteLength >= 0.0f &&
+				lowerBound >= baselineRouteLength - JUMP_ROUTE_SAVING)
+				continue;
+			Candidate candidate = { i, lowerBound };
+			candidates.push_back(candidate);
+		}
+		std::sort(candidates.begin(), candidates.end());
+		if (candidates.size() > MAX_JUMP_ROUTE_CANDIDATES)
+			candidates.resize(MAX_JUMP_ROUTE_CANDIDATES);
+
+		float bestLength = baselineRouteLength >= 0.0f ?
+			baselineRouteLength - JUMP_ROUTE_SAVING : FLT_MAX;
+		bool found = false;
+		std::vector<PathPoint> best, approach(maxPoints), continuation(maxPoints);
+		JumpInfo chosen = JumpInfo();
+		for (size_t i = 0; i < candidates.size(); i++)
+		{
+			const JumpLinkInfo &link = m_jumpLinks[candidates[i].index];
+			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
+				jumpVelocity, gravity);
+			if (flightTime <= 0.0f)
+				continue;
+			const float dx = link.landing.x - link.takeoff.x;
+			const float dy = link.landing.y - link.takeoff.y;
+			const float horizontalDistance = sqrtf(dx * dx + dy * dy);
+			const float horizontalSpeed = horizontalDistance / flightTime;
+			if (horizontalSpeed * 1.05f > maxSpeed)
+				continue;
+			if (candidates[i].lowerBound >= bestLength)
+				break;
+			if (!arcTest(link.takeoff, link.landing, horizontalSpeed, context))
+				continue;
+
+			Route before, after;
+			if (!MeasureRoute(start, link.takeoff, before) || !before.complete ||
+				!MeasureRoute(link.landing, goal, after) || !after.complete)
+				continue;
+			const float routeLength = before.length + horizontalDistance + after.length;
+			if (routeLength >= bestLength)
+				continue;
+
+			bool approachPartial = false, continuationPartial = false;
+			const int approachCount = FindPath(start, link.takeoff, &approach[0],
+				maxPoints - 1, cornerClearance, &approachPartial);
+			const int continuationCount = FindPath(link.landing, goal, &continuation[0],
+				maxPoints, cornerClearance, &continuationPartial);
+			if (approachCount < 1 || approachPartial || continuationCount < 1 ||
+				continuationPartial)
+				continue;
+			const Point &lastApproach = approach[approachCount - 1].pos;
+			if (fabsf(lastApproach.x - link.takeoff.x) > 8.0f ||
+				fabsf(lastApproach.y - link.takeoff.y) > 8.0f ||
+				fabsf(lastApproach.z - link.takeoff.z) > 8.0f)
+				continue;
+
+			best.assign(approach.begin(), approach.begin() + approachCount);
+			if (approachCount == 1)
+				best.push_back(best[0]);
+			best.back().pos = link.takeoff;
+			best.back().drop = false;
+			best.back().jump = false;
+			PathPoint landed = continuation[0];
+			landed.pos = link.landing;
+			landed.drop = false;
+			landed.jump = true;
+			best.push_back(landed);
+			for (int point = 1; point < continuationCount &&
+				static_cast<int>(best.size()) < maxPoints; point++)
+				best.push_back(continuation[point]);
+
+			bestLength = routeLength;
+			found = true;
+			chosen.used = true;
+			chosen.sourcePolygonIndex = link.sourcePolygonIndex;
+			chosen.sourceEdgeIndex = link.sourceEdgeIndex;
+			chosen.edgeA = link.edgeA;
+			chosen.edgeB = link.edgeB;
+			chosen.takeoff = link.takeoff;
+			chosen.landing = link.landing;
+			chosen.horizontalSpeed = horizontalSpeed;
+			chosen.flightTime = flightTime;
+			chosen.routeLength = routeLength;
+		}
+
+		if (!found)
+			return 0;
+		for (size_t i = 0; i < best.size(); i++)
+			out[i] = best[i];
+		*jump = chosen;
 		return static_cast<int>(best.size());
 	}
 
@@ -7108,7 +7459,8 @@ namespace swnav
 	
 	static bool VisitPolygonDebugByIndex(const dtNavMesh *mesh, int index,
 		PolygonDebugInfo &info, NavMesh::PolygonVisitor polygonVisit,
-		NavMesh::ConnectionVisitor connectionVisit)
+		NavMesh::ConnectionVisitor connectionVisit,
+		const std::vector<JumpLinkInfo> &jumpLinks, NavMesh::JumpLinkVisitor jumpVisit)
 	{
 		if (!mesh || index < 0) return false;
 		int offset = 0;
@@ -7127,6 +7479,15 @@ namespace swnav
 				ToRecast(gold, surface);
 				PopulatePolygonDebugInfo(mesh, tile, poly, index, surface, info, 0,
 					polygonVisit, connectionVisit);
+				if (jumpVisit)
+				{
+					for (size_t link = 0; link < jumpLinks.size(); link++)
+					{
+						if (jumpLinks[link].sourcePolygonIndex == index)
+							jumpVisit(jumpLinks[link].edgeA, jumpLinks[link].edgeB,
+								jumpLinks[link].landing);
+					}
+				}
 				return true;
 			}
 			offset += tile->header->polyCount;
@@ -7135,20 +7496,22 @@ namespace swnav
 	}
 
 	bool NavMesh::VisitPolygonAtPointDetailed(const Point &position, PolygonDebugInfo &info,
-		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const
+		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit,
+		JumpLinkVisitor jumpVisit) const
 	{
 		if (!VisitPolygonAtPoint(position, info, 0)) return false;
 		return VisitPolygonDebugByIndex(static_cast<const dtNavMesh *>(m_mesh),
-			info.polygonIndex, info, polygonVisit, connectionVisit);
+			info.polygonIndex, info, polygonVisit, connectionVisit, m_jumpLinks, jumpVisit);
 	}
 
 	bool NavMesh::VisitNearestPolygonDetailed(const Point &groundPosition,
 		PolygonVisibilityTest visible, PolygonDebugInfo &info,
-		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const
+		PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit,
+		JumpLinkVisitor jumpVisit) const
 	{
 		if (!VisitNearestPolygon(groundPosition, visible, info, 0)) return false;
 		return VisitPolygonDebugByIndex(static_cast<const dtNavMesh *>(m_mesh),
-			info.polygonIndex, info, polygonVisit, connectionVisit);
+			info.polygonIndex, info, polygonVisit, connectionVisit, m_jumpLinks, jumpVisit);
 	}
 
 	int NavMesh::Validate(PointTest test)
