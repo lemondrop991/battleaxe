@@ -76,6 +76,46 @@ NAVMESH_CVAR("npc_navmesh_bsp_crouch_max_checks", "10000000", s_bspCrouchMaxChec
 
 #undef NAVMESH_CVAR
 
+#define NAVMESH_JUMP_CVAR(name, value, symbol) \
+	static char symbol##Name[] = name; \
+	static char symbol##Value[] = value; \
+	static cvar_t symbol##Cvar = { symbol##Name, symbol##Value, FCVAR_ARCHIVE }
+
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_edge_length", "24", s_jumpMinEdgeLength);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_distance", "32", s_jumpMinDistance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_discovery_distance", "320", s_jumpMaxDiscoveryDistance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_inset", "18", s_jumpTakeoffInset);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_inset", "20", s_jumpLandingInset);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_edge_sample_spacing", "24", s_jumpEdgeSampleSpacing);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_probe_start_distance", "40", s_jumpProbeStartDistance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_probe_step", "8", s_jumpProbeStep);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_route_saving", "8", s_jumpRouteSaving);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_height_difference", "5", s_jumpMaxHeightDifference);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_velocity", "270", s_jumpVelocity);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_arc_sample_spacing", "20", s_jumpArcSampleSpacing);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_arc_hull_offset", "38", s_jumpArcHullOffset);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_edge_clearance", "12", s_jumpTakeoffEdgeClearance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_edge_clearance", "16", s_jumpLandingEdgeClearance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_horizontal", "8", s_jumpTakeoffProbeHorizontal);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_takeoff_probe_vertical", "6", s_jumpTakeoffProbeVertical);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_horizontal", "12", s_jumpLandingProbeHorizontal);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_landing_probe_vertical", "8", s_jumpLandingProbeVertical);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_min_horizontal_speed", "0", s_jumpMinHorizontalSpeed);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_speed_scale", "1", s_jumpSpeedScale);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_links", "16384", s_jumpMaxLinks);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_max_candidates", "16", s_jumpMaxCandidates);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_enabled", "1", s_jumpPushEnabled);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_players", "1", s_jumpPushPlayers);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_npcs", "1", s_jumpPushNpcs);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_clearance", "8", s_jumpPushClearance);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_strength", "280", s_jumpPushStrength);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_player_upward", "96", s_jumpPushPlayerUpward);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_npc_upward", "96", s_jumpPushNpcUpward);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_search_radius", "64", s_jumpPushSearchRadius);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_search_step", "8", s_jumpPushSearchStep);
+NAVMESH_JUMP_CVAR("npc_navmesh_jump_push_attempts", "16", s_jumpPushAttempts);
+#undef NAVMESH_JUMP_CVAR
+
 static char s_generateCommand[] = "npc_navmesh_generate";
 static char s_settingsCommand[] = "npc_navmesh_settings";
 static char s_fastPresetCommand[] = "npc_navmesh_preset_fast";
@@ -83,6 +123,8 @@ static char s_balancedPresetCommand[] = "npc_navmesh_preset_balanced";
 static char s_highPresetCommand[] = "npc_navmesh_preset_high";
 static char s_bspPrecisePresetCommand[] = "npc_navmesh_bsp_preset_precise";
 static char s_bspFastPresetCommand[] = "npc_navmesh_bsp_preset_fast";
+static char s_jumpSettingsCommand[] = "npc_navmesh_jump_settings";
+static char s_jumpRebuildCommand[] = "npc_navmesh_jump_rebuild";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
 static void PrintNavMeshSettings(void);
@@ -91,6 +133,8 @@ static void ApplyBalancedNavMeshPreset(void);
 static void ApplyHighNavMeshPreset(void);
 static void ApplyBspPrecisePreset(void);
 static void ApplyBspFastPreset(void);
+static void PrintJumpSettings(void);
+static void RebuildJumpLinksCommand(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
@@ -136,6 +180,35 @@ static int ClampNavMeshInt(float value, int minimum, int maximum)
 	return static_cast<int>(value + 0.5f);
 }
 
+static swnav::JumpSettings ReadJumpSettings(void)
+{
+	swnav::JumpSettings s;
+	s.minEdgeLength = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMinEdgeLengthName), 1.0f, 256.0f);
+	s.maxDiscoveryDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxDiscoveryDistanceName), 32.0f, 1024.0f);
+	s.minDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMinDistanceName), 1.0f, s.maxDiscoveryDistance);
+	s.takeoffInset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpTakeoffInsetName), 0.0f, 64.0f);
+	s.landingInset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingInsetName), 0.0f, 64.0f);
+	s.edgeSampleSpacing = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpEdgeSampleSpacingName), 2.0f, 128.0f);
+	s.probeStartDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpProbeStartDistanceName), 0.0f, s.maxDiscoveryDistance);
+	s.probeStep = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpProbeStepName), 1.0f, 64.0f);
+	s.routeSaving = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpRouteSavingName), 0.0f, 256.0f);
+	s.maxHeightDifference = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxHeightDifferenceName), 0.0f, 64.0f);
+	s.jumpVelocity = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpVelocityName), 50.0f, 1000.0f);
+	s.arcSampleSpacing = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpArcSampleSpacingName), 2.0f, 128.0f);
+	s.arcHullOffset = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpArcHullOffsetName), 0.0f, 128.0f);
+	s.takeoffEdgeClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpTakeoffEdgeClearanceName), 0.0f, 64.0f);
+	s.landingEdgeClearance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingEdgeClearanceName), 0.0f, 64.0f);
+	s.takeoffProbeHorizontal = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpTakeoffProbeHorizontalName), 1.0f, 64.0f);
+	s.takeoffProbeVertical = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpTakeoffProbeVerticalName), 1.0f, 48.0f);
+	s.landingProbeHorizontal = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingProbeHorizontalName), 1.0f, 64.0f);
+	s.landingProbeVertical = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpLandingProbeVerticalName), 1.0f, 48.0f);
+	s.minHorizontalSpeed = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMinHorizontalSpeedName), 0.0f, 1000.0f);
+	s.speedScale = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpSpeedScaleName), 0.1f, 3.0f);
+	s.maxLinks = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxLinksName), 1, 16384);
+	s.maxRouteCandidates = ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpMaxCandidatesName), 1, 128);
+	return s;
+}
+
 static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 {
 	swnav::BuildSettings settings;
@@ -179,6 +252,9 @@ static swnav::BuildSettings ReadNavMeshBuildSettings(void)
 	return settings;
 }
 
+float NavMeshJumpVelocity(void) { return ReadJumpSettings().jumpVelocity; }
+float NavMeshJumpSpeedScale(void) { return ReadJumpSettings().speedScale; }
+
 int NavMeshMode(void)
 {
 	const int mode = static_cast<int>(CVAR_GET_FLOAT(s_cvarName));
@@ -188,6 +264,18 @@ int NavMeshMode(void)
 float NavMeshCornerClearance(void)
 {
 	return ClampNavMeshFloat(CVAR_GET_FLOAT(s_cornerClearanceName), 0.0f, 48.0f);
+}
+
+static void PrintJumpSettings(void)
+{
+	const swnav::JumpSettings s = ReadJumpSettings();
+	ALERT(at_console, "[NavMesh Jump] edge_min %.1f, distance %.1f..%.1f, edge_spacing %.1f, probe %.1f/%.1f\n", s.minEdgeLength, s.minDistance, s.maxDiscoveryDistance, s.edgeSampleSpacing, s.probeStartDistance, s.probeStep);
+	ALERT(at_console, "[NavMesh Jump] inset %.1f/%.1f, edge_clearance %.1f/%.1f, probe_extents %.1f/%.1f and %.1f/%.1f\n", s.takeoffInset, s.landingInset, s.takeoffEdgeClearance, s.landingEdgeClearance, s.takeoffProbeHorizontal, s.takeoffProbeVertical, s.landingProbeHorizontal, s.landingProbeVertical);
+	ALERT(at_console, "[NavMesh Jump] velocity %.1f, speed_scale %.2f, min_speed %.1f, height_delta %.1f, arc_spacing %.1f, hull_offset %.1f\n", s.jumpVelocity, s.speedScale, s.minHorizontalSpeed, s.maxHeightDifference, s.arcSampleSpacing, s.arcHullOffset);
+	ALERT(at_console, "[NavMesh Jump] route_saving %.1f, max_links %d, max_candidates %d\n", s.routeSaving, s.maxLinks, s.maxRouteCandidates);
+	ALERT(at_console, "[NavMesh Jump Push] enabled %d, players %d, npcs %d, clearance %.1f, strength %.1f, player_up %.1f, npc_up %.1f\n",
+		ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushEnabledName), 0, 1), ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushPlayersName), 0, 1), ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushNpcsName), 0, 1), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushClearanceName), 0.0f, 64.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushStrengthName), 0.0f, 1000.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushPlayerUpwardName), 0.0f, 500.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushNpcUpwardName), 0.0f, 500.0f));
+	ALERT(at_console, "[NavMesh Jump Push] search_radius %.1f, search_step %.1f, attempts %d\n", ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushSearchRadiusName), 0.0f, 256.0f), ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpPushSearchStepName), 1.0f, 32.0f), ClampNavMeshInt(CVAR_GET_FLOAT(s_jumpPushAttemptsName), 1, 32));
 }
 
 static void PrintNavMeshSettings(void)
@@ -229,6 +317,7 @@ static void PrintNavMeshSettings(void)
 		ALERT(at_console, "[NavMesh] gap_fill_max_distance %.1f, gap_fill_max_search_cells %d\n",
 			s.gapFillMaxDistance, s.gapFillMaxSearchCells);
 	}
+	PrintJumpSettings();
 }
 
 static void SetNavMeshPresetValue(const char *name, float value)
@@ -345,10 +434,49 @@ void NavMeshReset(void)
 	if (CVAR_GET_POINTER(s_bspCrouchMaxSamplesName) == null) CVAR_REGISTER(&s_bspCrouchMaxSamplesCvar);
 	if (CVAR_GET_POINTER(s_bspCrouchMaxChecksName) == null) CVAR_REGISTER(&s_bspCrouchMaxChecksCvar);
 
+#define REGISTER_JUMP_CVAR(symbol) if (CVAR_GET_POINTER(symbol##Name) == null) CVAR_REGISTER(&symbol##Cvar)
+\tREGISTER_JUMP_CVAR(s_jumpMinEdgeLength);
+\tREGISTER_JUMP_CVAR(s_jumpMinDistance);
+\tREGISTER_JUMP_CVAR(s_jumpMaxDiscoveryDistance);
+\tREGISTER_JUMP_CVAR(s_jumpTakeoffInset);
+\tREGISTER_JUMP_CVAR(s_jumpLandingInset);
+\tREGISTER_JUMP_CVAR(s_jumpEdgeSampleSpacing);
+\tREGISTER_JUMP_CVAR(s_jumpProbeStartDistance);
+\tREGISTER_JUMP_CVAR(s_jumpProbeStep);
+\tREGISTER_JUMP_CVAR(s_jumpRouteSaving);
+\tREGISTER_JUMP_CVAR(s_jumpMaxHeightDifference);
+\tREGISTER_JUMP_CVAR(s_jumpVelocity);
+\tREGISTER_JUMP_CVAR(s_jumpArcSampleSpacing);
+\tREGISTER_JUMP_CVAR(s_jumpArcHullOffset);
+\tREGISTER_JUMP_CVAR(s_jumpTakeoffEdgeClearance);
+\tREGISTER_JUMP_CVAR(s_jumpLandingEdgeClearance);
+\tREGISTER_JUMP_CVAR(s_jumpTakeoffProbeHorizontal);
+\tREGISTER_JUMP_CVAR(s_jumpTakeoffProbeVertical);
+\tREGISTER_JUMP_CVAR(s_jumpLandingProbeHorizontal);
+\tREGISTER_JUMP_CVAR(s_jumpLandingProbeVertical);
+\tREGISTER_JUMP_CVAR(s_jumpMinHorizontalSpeed);
+\tREGISTER_JUMP_CVAR(s_jumpSpeedScale);
+\tREGISTER_JUMP_CVAR(s_jumpMaxLinks);
+\tREGISTER_JUMP_CVAR(s_jumpMaxCandidates);
+\tREGISTER_JUMP_CVAR(s_jumpPushEnabled);
+\tREGISTER_JUMP_CVAR(s_jumpPushPlayers);
+\tREGISTER_JUMP_CVAR(s_jumpPushNpcs);
+\tREGISTER_JUMP_CVAR(s_jumpPushClearance);
+\tREGISTER_JUMP_CVAR(s_jumpPushStrength);
+\tREGISTER_JUMP_CVAR(s_jumpPushPlayerUpward);
+\tREGISTER_JUMP_CVAR(s_jumpPushNpcUpward);
+\tREGISTER_JUMP_CVAR(s_jumpPushSearchRadius);
+\tREGISTER_JUMP_CVAR(s_jumpPushSearchStep);
+\tREGISTER_JUMP_CVAR(s_jumpPushAttempts);
+#undef REGISTER_JUMP_CVAR
+	g_navMesh.SetJumpSettings(ReadJumpSettings());
+
 	if (!s_commandsRegistered)
 	{
 		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
 		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
+		g_engfuncs.pfnAddServerCommand(s_jumpSettingsCommand, PrintJumpSettings);
+		g_engfuncs.pfnAddServerCommand(s_jumpRebuildCommand, RebuildJumpLinksCommand);
 		// Legacy Recast presets stay implemented but are not exposed as console commands.
 		g_engfuncs.pfnAddServerCommand(s_bspPrecisePresetCommand, ApplyBspPrecisePreset);
 		g_engfuncs.pfnAddServerCommand(s_bspFastPresetCommand, ApplyBspFastPreset);
@@ -385,17 +513,22 @@ static bool HullFits(const swnav::Point &floor, bool crouch)
 struct StaticJumpArcContext
 {
 	float gravity;
+	float jumpVelocity;
+	float maxHeightDifference;
+	float sampleSpacing;
+	float hullOffset;
 };
 
 static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 	const swnav::Point &landing, float horizontalSpeed, void *context)
 {
 	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
-	if (!settings || settings->gravity <= 1.0f || horizontalSpeed <= 0.0f ||
-		fabsf(landing.z - takeoff.z) > 5.0f)
+	if (!settings || settings->gravity <= 1.0f || settings->jumpVelocity <= 0.0f ||
+		horizontalSpeed <= 0.0f || settings->sampleSpacing <= 0.0f ||
+		fabsf(landing.z - takeoff.z) > settings->maxHeightDifference)
 		return false;
 
-	const float jumpVelocity = 270.0f;
+	const float jumpVelocity = settings->jumpVelocity;
 	const float gravity = settings->gravity;
 	const float height = landing.z - takeoff.z;
 	const float discriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
@@ -416,8 +549,8 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 	// occupied landing is a runtime shove, not a reason to erase a jump link.
 	const float directionX = dx / distance;
 	const float directionY = dy / distance;
-	const int steps = static_cast<int>(ceilf(distance / 20.0f));
-	Vector previous(takeoff.x, takeoff.y, takeoff.z + 38.0f);
+	const int steps = static_cast<int>(ceilf(distance / settings->sampleSpacing));
+	Vector previous(takeoff.x, takeoff.y, takeoff.z + settings->hullOffset);
 	TraceResult trace;
 	TraceHull(previous, previous, ignore_monsters, human_hull, null, &trace);
 	if (trace.fStartSolid || trace.fAllSolid)
@@ -429,7 +562,7 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 		const Vector current(
 			takeoff.x + directionX * horizontalSpeed * time,
 			takeoff.y + directionY * horizontalSpeed * time,
-			takeoff.z + jumpVelocity * time - 0.5f * gravity * time * time + 38.0f);
+			takeoff.z + jumpVelocity * time - 0.5f * gravity * time * time + settings->hullOffset);
 		TraceHull(previous, current, ignore_monsters, human_hull, null, &trace);
 		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f)
 			return false;
@@ -441,16 +574,20 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 
 static int FilterStaticJumpLinks(void)
 {
+	const swnav::JumpSettings jump = ReadJumpSettings();
 	StaticJumpArcContext context;
 	context.gravity = CVAR_GET_FLOAT("sv_gravity");
-	if (context.gravity <= 1.0f)
-		return 0;
-	return g_navMesh.FilterJumpLinks(270.0f, context.gravity,
-		ValidateStaticJumpArc, &context);
+	context.jumpVelocity = jump.jumpVelocity;
+	context.maxHeightDifference = jump.maxHeightDifference;
+	context.sampleSpacing = jump.arcSampleSpacing;
+	context.hullOffset = jump.arcHullOffset;
+	if (context.gravity <= 1.0f) return 0;
+	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context);
 }
 
 static void BuildForCurrentMap(bool forceBuild = false)
 {
+	g_navMesh.SetJumpSettings(ReadJumpSettings());
 	// File I/O uses the process working directory, which may be the game root
 	// rather than the active mod directory. Ask the engine for the game folder.
 	char gameDir[MAX_PATH] = "";
@@ -582,6 +719,20 @@ static void BuildForCurrentMap(bool forceBuild = false)
 	else
 		LogToFile("[NavMesh] Built %s but could not save %s: %d polygons, %d blocked",
 			bspPath, navPath, g_navMesh.PolyCount(), removed);
+}
+
+static void RebuildJumpLinksCommand(void)
+{
+	if (!g_navMesh.IsLoaded())
+	{
+		ALERT(at_console, "[NavMesh] No navmesh is loaded; cannot rebuild jump links.\n");
+		return;
+	}
+	g_navMesh.SetJumpSettings(ReadJumpSettings());
+	g_navMesh.RebuildJumpLinks();
+	const int links = FilterStaticJumpLinks();
+	LogToFile("[NavMesh] Rebuilt jump links: %d safe links", links);
+	ALERT(at_console, "[NavMesh] Rebuilt jump links: %d safe links.\n", links);
 }
 
 static void ForceNavMeshGeneration(void)

@@ -97,6 +97,14 @@ void NPC::NewNPCSetting(void)
 	ResetNPC();
 }
 
+void NPC::ApplyLandingPush(float verticalVelocity)
+{
+	if (FNullEnt(m_iEntity) || pev == null || verticalVelocity <= 0.0f) return;
+	if (m_worldClipVerticalVelocity < verticalVelocity) m_worldClipVerticalVelocity = verticalVelocity;
+	pev->flags &= ~FL_ONGROUND;
+	pev->groundentity = null;
+}
+
 void NPC::ResetNPC(void)
 {
 	m_enemy = null;
@@ -797,7 +805,7 @@ void NPC::MoveAction(void)
 	if (m_jumpAction)
 	{
 		m_npcAS |= ASC_JUMP;
-		m_worldClipVerticalVelocity = 270.0f + ((pev->flags & FL_DUCKING) ? 36.0f : 32.0f);
+		m_worldClipVerticalVelocity = NavMeshJumpVelocity() + ((pev->flags & FL_DUCKING) ? 36.0f : 32.0f);
 		m_crouchAction = true;
 		m_jumpAction = false;
 	}
@@ -846,60 +854,101 @@ namespace
 		return false;
 	}
 
-	void PushJumpLandingBlockers(edict_t *self, const Vector &origin)
+	bool PushDestinationIsClear(edict_t *mover, const Vector &destination)
 	{
-		if (FNullEnt(self))
-			return;
+		const int hull = (mover->v.flags & FL_DUCKING) ? head_hull : human_hull;
+		TraceResult trace;
+		TraceHull(mover->v.origin, destination, ignore_monsters, hull, mover, &trace);
+		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f) return false;
+		TraceHull(destination, destination, ignore_monsters, hull, mover, &trace);
+		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f) return false;
+
+		const Vector mins = destination + mover->v.mins;
+		const Vector maxs = destination + mover->v.maxs;
+		for (int index = 1; index < gpGlobals->maxEntities; index++)
+		{
+			edict_t *other = INDEXENT(index);
+			if (FNullEnt(other) || other == mover || other->v.solid < SOLID_BBOX || other->v.solid == SOLID_BSP) continue;
+			const Vector otherMins = other->v.absmin;
+			const Vector otherMaxs = other->v.absmax;
+			if (maxs.x <= otherMins.x || mins.x >= otherMaxs.x || maxs.y <= otherMins.y || mins.y >= otherMaxs.y || maxs.z <= otherMins.z || mins.z >= otherMaxs.z) continue;
+			return false;
+		}
+		return true;
+	}
+
+	// Validate each destination before moving a blocker. Player pushes use
+	// basevelocity, which the GoldSrc player movement code consumes.
+	bool PushJumpLandingBlockers(edict_t *self, const Vector &origin)
+	{
+		if (FNullEnt(self)) return false;
+		if (CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") < 0.5f) return true;
+		const bool pushPlayers = CVAR_GET_FLOAT("npc_navmesh_jump_push_players") >= 0.5f;
+		const bool pushNPCs = CVAR_GET_FLOAT("npc_navmesh_jump_push_npcs") >= 0.5f;
+		const float clearance = fmaxf(0.0f, fminf(64.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_clearance")));
+		const float playerStrength = fmaxf(0.0f, fminf(1000.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_strength")));
+		const float playerUpward = fmaxf(0.0f, fminf(500.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_player_upward")));
+		const float npcUpward = fmaxf(0.0f, fminf(500.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_npc_upward")));
+		const float searchRadius = fmaxf(0.0f, fminf(256.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_radius")));
+		const float searchStep = fmaxf(1.0f, fminf(32.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_step")));
+		int attempts = static_cast<int>(CVAR_GET_FLOAT("npc_navmesh_jump_push_attempts") + 0.5f);
+		if (attempts < 1) attempts = 1;
+		if (attempts > 32) attempts = 32;
 
 		const Vector mins = origin + self->v.mins;
 		const Vector maxs = origin + self->v.maxs;
-		for (int i = 1; i < gpGlobals->maxEntities; i++)
+		const float centreX = (mins.x + maxs.x) * 0.5f;
+		const float centreY = (mins.y + maxs.y) * 0.5f;
+		bool unresolved = false;
+		for (int index = 1; index < gpGlobals->maxEntities; index++)
 		{
-			edict_t *other = INDEXENT(i);
-			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX ||
-				other->v.solid == SOLID_BSP)
-				continue;
-
+			edict_t *other = INDEXENT(index);
+			if (FNullEnt(other) || other == self || other->v.solid < SOLID_BBOX || other->v.solid == SOLID_BSP || !IsAlive(other)) continue;
 			const bool player = (other->v.flags & FL_CLIENT) != 0;
-			const bool managedNPC = !player && (other->v.flags & FL_MONSTER) != 0 &&
-				g_npcManager != null && g_npcManager->IsSwNPC(other) != null;
-			if (!player && !managedNPC)
-				continue;
+			NPC *managedNPC = (!player && (other->v.flags & FL_MONSTER) != 0 && g_npcManager != null) ? g_npcManager->IsSwNPC(other) : null;
+			if ((!player || !pushPlayers) && (!managedNPC || !pushNPCs)) continue;
+			const Vector otherMins = other->v.absmin;
+			const Vector otherMaxs = other->v.absmax;
+			const float overlapX = fminf(maxs.x, otherMaxs.x) - fmaxf(mins.x, otherMins.x);
+			const float overlapY = fminf(maxs.y, otherMaxs.y) - fmaxf(mins.y, otherMins.y);
+			const float overlapZ = fminf(maxs.z, otherMaxs.z) - fmaxf(mins.z, otherMins.z);
+			if (overlapX <= 0.0f || overlapY <= 0.0f || overlapZ <= 0.0f) continue;
 
-			const float overlapX = fminf(maxs.x, other->v.absmax.x) -
-				fmaxf(mins.x, other->v.absmin.x);
-			const float overlapY = fminf(maxs.y, other->v.absmax.y) -
-				fmaxf(mins.y, other->v.absmin.y);
-			const float overlapZ = fminf(maxs.z, other->v.absmax.z) -
-				fmaxf(mins.z, other->v.absmin.z);
-			if (overlapX <= 0.0f || overlapY <= 0.0f || overlapZ <= 0.0f)
-				continue;
-
-			const float selfCentreX = (mins.x + maxs.x) * 0.5f;
-			const float selfCentreY = (mins.y + maxs.y) * 0.5f;
-			const float otherCentreX = (other->v.absmin.x + other->v.absmax.x) * 0.5f;
-			const float otherCentreY = (other->v.absmin.y + other->v.absmax.y) * 0.5f;
-			Vector pushed = other->v.origin;
-			if (overlapX <= overlapY)
+			float px = (otherMins.x + otherMaxs.x) * 0.5f - centreX;
+			float py = (otherMins.y + otherMaxs.y) * 0.5f - centreY;
+			const float plen = sqrtf(px * px + py * py);
+			if (plen > 0.01f) { px /= plen; py /= plen; }
+			const float diagonal = 0.70710678f;
+			const float dirsX[9] = { px, 1.0f, -1.0f, 0.0f, 0.0f, diagonal, -diagonal, diagonal, -diagonal };
+			const float dirsY[9] = { py, 0.0f, 0.0f, 1.0f, -1.0f, diagonal, diagonal, -diagonal, -diagonal };
+			bool moved = false;
+			for (int attempt = 0; attempt < attempts; attempt++)
 			{
-				float direction = otherCentreX >= selfCentreX ? 1.0f : -1.0f;
-				if (fabsf(otherCentreX - selfCentreX) < 0.01f)
-					direction = (i & 1) ? 1.0f : -1.0f;
-				pushed.x += direction * (overlapX + 8.0f);
-				other->v.velocity.x += direction * 280.0f;
+				const int direction = attempt % 9;
+				const int ring = attempt / 9;
+				const float dx = dirsX[direction], dy = dirsY[direction];
+				if (fabsf(dx) < 0.001f && fabsf(dy) < 0.001f) continue;
+				float separation = 0.0f;
+				if (fabsf(dx) > 0.001f) separation = fmaxf(separation, overlapX / fabsf(dx));
+				if (fabsf(dy) > 0.001f) separation = fmaxf(separation, overlapY / fabsf(dy));
+				const float extra = clearance + ring * searchStep;
+				if (extra > clearance + searchRadius) continue;
+				const Vector candidate = other->v.origin + Vector(dx * (separation + extra), dy * (separation + extra), 0.0f);
+				if (!PushDestinationIsClear(other, candidate)) continue;
+				SET_ORIGIN(other, candidate);
+				if (player)
+				{
+					other->v.basevelocity.x += dx * playerStrength;
+					other->v.basevelocity.y += dy * playerStrength;
+					if (other->v.basevelocity.z < playerUpward) other->v.basevelocity.z = playerUpward;
+				}
+				else if (managedNPC != null && npcUpward > 0.0f) managedNPC->ApplyLandingPush(npcUpward);
+				moved = true;
+				break;
 			}
-			else
-			{
-				float direction = otherCentreY >= selfCentreY ? 1.0f : -1.0f;
-				if (fabsf(otherCentreY - selfCentreY) < 0.01f)
-					direction = (ENTINDEX(other) & 1) ? 1.0f : -1.0f;
-				pushed.y += direction * (overlapY + 8.0f);
-				other->v.velocity.y += direction * 280.0f;
-			}
-			if (other->v.velocity.z < 96.0f)
-				other->v.velocity.z = 96.0f;
-			SET_ORIGIN(other, pushed);
+			if (!moved) unresolved = true;
 		}
+		return !unresolved;
 	}
 
 	bool IsWalkableStepSurface(const TraceResult &tr);
@@ -1485,8 +1534,7 @@ void NPC::MoveIgnoringWorld(void)
 		if (landingDx * landingDx + landingDy * landingDy < 32.0f * 32.0f &&
 			fabsf(landingFootZ - m_jump.landing.z) <= 12.0f)
 		{
-			PushJumpLandingBlockers(m_iEntity, position);
-			m_jump.landingPushed = true;
+			m_jump.landingPushed = PushJumpLandingBlockers(m_iEntity, position);
 		}
 	}
 }
@@ -1684,13 +1732,15 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		if (result == swjump::LANDED)
 		{
 			if (!m_jump.landingPushed)
-			{
-				PushJumpLandingBlockers(m_iEntity, pev->origin);
-				m_jump.landingPushed = true;
-			}
-			m_jump.active = false;
+				m_jump.landingPushed = PushJumpLandingBlockers(m_iEntity, pev->origin);
 			m_npcAS &= ~ASC_JUMP;
-			m_navPathTime = gpGlobals->time + 0.5f;
+			if (m_jump.landingPushed)
+			{
+				m_jump.active = false;
+				m_navPathTime = gpGlobals->time + 0.5f;
+			}
+			else
+				m_navPathTime = gpGlobals->time + 0.1f;
 		}
 		else if (result == swjump::CANCEL)
 		{
@@ -1791,7 +1841,8 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				bool jumpPartial = false;
 				const int jumpCount = gravity > 1.0f ?
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
-						NavMeshCornerClearance(), m_jumpMaxSpeed, 270.0f,
+						NavMeshCornerClearance(), m_jumpMaxSpeed * NavMeshJumpSpeedScale(),
+						NavMeshJumpVelocity(),
 						gravity, baselineLength, &jumpPartial, &jump) : 0;
 				if (jump.used && jumpCount >= 2)
 				{
@@ -1858,7 +1909,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			if (atTakeoff)
 			{
 				m_jump.launched = true;
-				m_worldClipVerticalVelocity = 270.0f;
+				m_worldClipVerticalVelocity = NavMeshJumpVelocity();
 				pev->flags &= ~FL_ONGROUND;
 				pev->groundentity = null;
 			}

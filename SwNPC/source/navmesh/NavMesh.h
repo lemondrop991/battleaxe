@@ -49,6 +49,28 @@ namespace swnav
 		float routeLength;
 	};
 
+	struct JumpSettings
+	{
+		float minEdgeLength, minDistance, maxDiscoveryDistance;
+		float takeoffInset, landingInset, edgeSampleSpacing;
+		float probeStartDistance, probeStep, routeSaving, maxHeightDifference;
+		float jumpVelocity, arcSampleSpacing, arcHullOffset;
+		float takeoffEdgeClearance, landingEdgeClearance;
+		float takeoffProbeHorizontal, takeoffProbeVertical;
+		float landingProbeHorizontal, landingProbeVertical;
+		float minHorizontalSpeed, speedScale;
+		int maxLinks, maxRouteCandidates;
+		JumpSettings(void) :
+			minEdgeLength(24.0f), minDistance(32.0f), maxDiscoveryDistance(320.0f),
+			takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(24.0f),
+			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f), maxHeightDifference(5.0f),
+			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
+			takeoffEdgeClearance(12.0f), landingEdgeClearance(16.0f),
+			takeoffProbeHorizontal(8.0f), takeoffProbeVertical(6.0f),
+			landingProbeHorizontal(12.0f), landingProbeVertical(8.0f),
+			minHorizontalSpeed(0.0f), speedScale(1.0f), maxLinks(16384), maxRouteCandidates(16) {}
+	};
+
 	typedef void (*JumpLinkVisitor)(const Point &edgeA, const Point &edgeB,
 		const Point &landing);
 
@@ -161,6 +183,7 @@ namespace swnav
 		bool Save(const char *path, float standClearance, float crouchClearance) const;
 		bool Load(const char *path, float standClearance, float crouchClearance);
 		void Clear(void);
+		void SetJumpSettings(const JumpSettings &settings) { m_jumpSettings = settings; }
 		bool IsLoaded(void) const { return m_query != 0; }
 		int PolyCount(void) const;
 		const BuildStats &GetBuildStats(void) const { return m_buildStats; }
@@ -236,6 +259,7 @@ namespace swnav
 		std::vector<std::vector<Point> > m_crouchPolygons;
 		std::vector<CrouchCellRef> m_crouchCellRefs;
 		std::vector<JumpLinkInfo> m_jumpLinks;
+		JumpSettings m_jumpSettings;
 	};
 }
 

@@ -251,6 +251,7 @@ public:
 
 	void Think(void);
 	void MoveIgnoringWorld(void);
+	void ApplyLandingPush(float verticalVelocity);
 
 	void NPCAi(void);
 	void NPCAction(void);
@@ -369,6 +370,8 @@ extern bool g_swnpcRun;
 extern swnav::NavMesh g_navMesh;
 int NavMeshMode(void);
 float NavMeshCornerClearance(void);
+float NavMeshJumpVelocity(void);
+float NavMeshJumpSpeedScale(void);
 void NavMeshReset(void);
 void NavMeshFrame(void);
 

@@ -58,15 +58,7 @@ namespace
 
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
-	const int MAX_JUMP_LINKS = 16384;
-	const int MAX_JUMP_ROUTE_CANDIDATES = 16;
-	const float JUMP_MIN_EDGE_LENGTH = 24.0f;
-	const float JUMP_MIN_DISTANCE = 32.0f;
-	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
-	const float JUMP_TAKEOFF_INSET = 18.0f;
-	const float JUMP_LANDING_INSET = 20.0f;
-	const float JUMP_EDGE_SAMPLE_SPACING = 24.0f;
-	const float JUMP_ROUTE_SAVING = 8.0f;
+	const int MAX_JUMP_ROUTE_CANDIDATES = 128;
 
 	const float MIN_DROP_HEIGHT = 18.0f;   // Anything lower is a step.
 	const float MIN_DROP_SAVING = 32.0f;   // Don't leave a walking route for less.
@@ -6851,7 +6843,7 @@ namespace swnav
 		const dtQueryFilter filter;
 		int globalPolygonOffset = 0;
 		for (int tileIndex = 0; tileIndex < mesh->getMaxTiles() &&
-			static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; tileIndex++)
+			static_cast<int>(m_jumpLinks.size()) < m_jumpSettings.maxLinks; tileIndex++)
 		{
 			const dtMeshTile *tile = mesh->getTile(tileIndex);
 			if (!tile || !tile->header)
@@ -6864,7 +6856,7 @@ namespace swnav
 
 			const dtPolyRef base = mesh->getPolyRefBase(tile);
 			for (int polygonIndex = 0; polygonIndex < tile->header->polyCount &&
-				static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; polygonIndex++)
+				static_cast<int>(m_jumpLinks.size()) < m_jumpSettings.maxLinks; polygonIndex++)
 			{
 				const dtPoly &poly = tile->polys[polygonIndex];
 				if (poly.flags == 0 || poly.getType() != DT_POLYTYPE_GROUND || poly.vertCount < 3)
@@ -6886,7 +6878,7 @@ namespace swnav
 					continue;
 
 				for (int edgeIndex = 0; edgeIndex < poly.vertCount &&
-					static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; edgeIndex++)
+					static_cast<int>(m_jumpLinks.size()) < m_jumpSettings.maxLinks; edgeIndex++)
 				{
 					if (poly.neis[edgeIndex] != 0)
 						continue;
@@ -6895,7 +6887,7 @@ namespace swnav
 					const Point b = ToGold(&tile->verts[poly.verts[(edgeIndex + 1) % poly.vertCount] * 3]);
 					const float edgeDx = b.x - a.x, edgeDy = b.y - a.y;
 					const float edgeLength = sqrtf(edgeDx * edgeDx + edgeDy * edgeDy);
-					if (edgeLength < JUMP_MIN_EDGE_LENGTH)
+					if (edgeLength < m_jumpSettings.minEdgeLength)
 						continue;
 
 					Point outward = { edgeDy / edgeLength, -edgeDx / edgeLength, 0.0f };
@@ -6908,9 +6900,9 @@ namespace swnav
 						outward.y = -outward.y;
 					}
 
-					const int samples = static_cast<int>(ceilf(edgeLength / JUMP_EDGE_SAMPLE_SPACING));
+					const int samples = static_cast<int>(ceilf(edgeLength / m_jumpSettings.edgeSampleSpacing));
 					for (int sample = 0; sample < samples &&
-						static_cast<int>(m_jumpLinks.size()) < MAX_JUMP_LINKS; sample++)
+						static_cast<int>(m_jumpLinks.size()) < m_jumpSettings.maxLinks; sample++)
 					{
 						const float t = (sample + 0.5f) / samples;
 						const Point edge = {
@@ -6918,29 +6910,29 @@ namespace swnav
 							a.z + (b.z - a.z) * t
 						};
 						const Point requestedTakeoff = {
-							edge.x - outward.x * JUMP_TAKEOFF_INSET,
-							edge.y - outward.y * JUMP_TAKEOFF_INSET, edge.z
+							edge.x - outward.x * m_jumpSettings.takeoffInset,
+							edge.y - outward.y * m_jumpSettings.takeoffInset, edge.z
 						};
 						const float goldTakeoff[3] = {
 							requestedTakeoff.x, requestedTakeoff.y, requestedTakeoff.z
 						};
 						float recastTakeoff[3], nearestTakeoff[3];
 						ToRecast(goldTakeoff, recastTakeoff);
-						const float sourceExtents[3] = { 8.0f, 6.0f, 8.0f };
+						const float sourceExtents[3] = { m_jumpSettings.takeoffProbeHorizontal, m_jumpSettings.takeoffProbeVertical, m_jumpSettings.takeoffProbeHorizontal };
 						dtPolyRef takeoffRef = 0;
 						if (dtStatusFailed(m_query->findNearestPoly(recastTakeoff, sourceExtents,
 							&filter, &takeoffRef, nearestTakeoff)) || takeoffRef != sourceRef)
 							continue;
 						const Point takeoff = ToGold(nearestTakeoff);
-						if (PointEdgeDistance2D(takeoff, a, b) < 12.0f)
+						if (PointEdgeDistance2D(takeoff, a, b) < m_jumpSettings.takeoffEdgeClearance)
 							continue;
 						const Point takeoffMins = { takeoff.x - 16.0f, takeoff.y - 16.0f, takeoff.z - 2.0f };
 						const Point takeoffMaxs = { takeoff.x + 16.0f, takeoff.y + 16.0f, takeoff.z + 2.0f };
 						if (IsCrouchOverlappingBounds(takeoffMins, takeoffMaxs))
 							continue;
 
-						for (float probeDistance = 40.0f;
-							probeDistance <= JUMP_MAX_DISCOVERY_DISTANCE; probeDistance += 8.0f)
+						for (float probeDistance = m_jumpSettings.probeStartDistance;
+							probeDistance <= m_jumpSettings.maxDiscoveryDistance; probeDistance += m_jumpSettings.probeStep)
 						{
 							const float goldProbe[3] = {
 								edge.x + outward.x * probeDistance,
@@ -6948,7 +6940,7 @@ namespace swnav
 							};
 							float recastProbe[3], nearestLanding[3];
 							ToRecast(goldProbe, recastProbe);
-							const float landingExtents[3] = { 12.0f, 8.0f, 12.0f };
+							const float landingExtents[3] = { m_jumpSettings.landingProbeHorizontal, m_jumpSettings.landingProbeVertical, m_jumpSettings.landingProbeHorizontal };
 							dtPolyRef landingRef = 0;
 							if (dtStatusFailed(m_query->findNearestPoly(recastProbe, landingExtents,
 								&filter, &landingRef, nearestLanding)) || !landingRef ||
@@ -6983,8 +6975,8 @@ namespace swnav
 							const float inwardLength = sqrtf(inwardX * inwardX + inwardY * inwardY);
 							if (inwardLength > 0.01f)
 							{
-								const float inset = inwardLength < JUMP_LANDING_INSET ?
-									inwardLength : JUMP_LANDING_INSET;
+								const float inset = inwardLength < m_jumpSettings.landingInset ?
+									inwardLength : m_jumpSettings.landingInset;
 								closest.x += inwardX / inwardLength * inset;
 								closest.y += inwardY / inwardLength * inset;
 							}
@@ -6995,7 +6987,7 @@ namespace swnav
 								recastLanding, projectedLanding, 0)))
 								continue;
 							const Point landing = ToGold(projectedLanding);
-							if (fabsf(landing.z - takeoff.z) > 5.0f)
+							if (fabsf(landing.z - takeoff.z) > m_jumpSettings.maxHeightDifference)
 								continue;
 							const Point landingMins = { landing.x - 16.0f, landing.y - 16.0f, landing.z - 2.0f };
 							const Point landingMaxs = { landing.x + 16.0f, landing.y + 16.0f, landing.z + 2.0f };
@@ -7013,14 +7005,14 @@ namespace swnav
 								if (distance < minInset)
 									minInset = distance;
 							}
-							if (minInset < 16.0f)
+							if (minInset < m_jumpSettings.landingEdgeClearance)
 								continue;
 
 							const float dx = landing.x - takeoff.x;
 							const float dy = landing.y - takeoff.y;
 							const float horizontalDistance = sqrtf(dx * dx + dy * dy);
-							if (horizontalDistance < JUMP_MIN_DISTANCE ||
-								horizontalDistance > JUMP_MAX_DISCOVERY_DISTANCE)
+							if (horizontalDistance < m_jumpSettings.minDistance ||
+								horizontalDistance > m_jumpSettings.maxDiscoveryDistance)
 								continue;
 
 							JumpLinkInfo link;
@@ -7105,6 +7097,8 @@ namespace swnav
 			float lowerBound;
 		};
 		Candidate candidates[MAX_JUMP_ROUTE_CANDIDATES];
+		const int candidateLimit = m_jumpSettings.maxRouteCandidates < 1 ? 1 :
+			(m_jumpSettings.maxRouteCandidates > MAX_JUMP_ROUTE_CANDIDATES ? MAX_JUMP_ROUTE_CANDIDATES : m_jumpSettings.maxRouteCandidates);
 		int candidateCount = 0;
 
 		// Keep only the best bounded candidate set without allocating or
@@ -7112,7 +7106,7 @@ namespace swnav
 		for (size_t i = 0; i < m_jumpLinks.size(); i++)
 		{
 			const JumpLinkInfo &link = m_jumpLinks[i];
-			if (fabsf(link.landing.z - link.takeoff.z) > 5.0f)
+			if (fabsf(link.landing.z - link.takeoff.z) > m_jumpSettings.maxHeightDifference)
 				continue;
 
 			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
@@ -7120,17 +7114,17 @@ namespace swnav
 			if (flightTime <= 0.0f)
 				continue;
 			const float requiredSpeed = link.horizontalDistance / flightTime;
-			if (requiredSpeed * 1.05f > maxSpeed)
+			if (requiredSpeed * 1.05f > maxSpeed || requiredSpeed < m_jumpSettings.minHorizontalSpeed)
 				continue;
 
 			const float lowerBound = PointDistance(start, link.takeoff) +
 				link.horizontalDistance + PointDistance(link.landing, goal);
 			if (baselineRouteLength >= 0.0f &&
-				lowerBound >= baselineRouteLength - JUMP_ROUTE_SAVING)
+				lowerBound >= baselineRouteLength - m_jumpSettings.routeSaving)
 				continue;
 
 			int insert = candidateCount;
-			if (insert == MAX_JUMP_ROUTE_CANDIDATES)
+			if (insert == candidateLimit)
 			{
 				if (lowerBound >= candidates[insert - 1].lowerBound)
 					continue;
@@ -7150,8 +7144,8 @@ namespace swnav
 
 		const float initialDistance = PointDistance(start, goal);
 		float bestScore = baselineRouteLength >= 0.0f ?
-			baselineRouteLength - JUMP_ROUTE_SAVING : FLT_MAX;
-		float bestRemaining = initialDistance - JUMP_ROUTE_SAVING;
+			baselineRouteLength - m_jumpSettings.routeSaving : FLT_MAX;
+		float bestRemaining = initialDistance - m_jumpSettings.routeSaving;
 		bool found = false, bestPartial = true;
 		PathPoint best[32], approach[32], continuation[32];
 		int bestCount = 0;
@@ -7174,7 +7168,7 @@ namespace swnav
 			const float dy = link.landing.y - link.takeoff.y;
 			const float horizontalDistance = sqrtf(dx * dx + dy * dy);
 			const float horizontalSpeed = horizontalDistance / flightTime;
-			if (horizontalSpeed * 1.05f > maxSpeed)
+			if (horizontalSpeed * 1.05f > maxSpeed || horizontalSpeed < m_jumpSettings.minHorizontalSpeed)
 				continue;
 
 			bool approachPartial = false, continuationPartial = false;
