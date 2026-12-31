@@ -601,6 +601,22 @@ static void CountJumpLinkVisit(const Point &edgeA, const Point &edgeB, const Poi
 	g_jumpLinkVisitCount++;
 }
 
+static void RunRampElevationTests()
+{
+	Map m;
+	m.RampX(-512, -256, 512, 256, 0, 120);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	const Point start = { -400, 0, 13.125f };
+	const Point goal = { 400, 0, 106.875f };
+	PathPoint route[32];
+	bool partial = false;
+	const int count = built ? mesh.FindPath(start, goal, route, 32,
+		0.0f, &partial) : 0;
+	Check(built && count >= 2 && !partial,
+		"direct BSP: a connected ramp remains pathfindable when the target is over 40 units higher");
+}
+
 static void RunStepMovementTests()
 {
 	swstep::Hit ramp;
@@ -1175,6 +1191,7 @@ int main(int argc, char **argv)
 	RunGapTests();
 	RunKeepOutTests();
 	RunStrideTests();
+	RunRampElevationTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)

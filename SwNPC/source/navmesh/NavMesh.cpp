@@ -6698,15 +6698,17 @@ namespace swnav
 		ToRecast(goldStart, from);
 		ToRecast(goldGoal, to);
 
-		// GoldSrc Z becomes Recast Y. Tight vertical snapping prevents a player
-		// on a ledge from attaching to a lower floor directly underneath.
+		// GoldSrc Z becomes Recast Y. Start snapping stays tight; the goal
+		// search is vertically broad enough for a player farther uphill on a
+		// continuous ramp. Validate the resulting floor height against the
+		// traced goal so it cannot silently attach to another storey.
 		const float startExtents[3] = { 32.0f, 20.0f, 32.0f };
-		const float goalExtents[3] = { 64.0f, 40.0f, 64.0f };
+		const float goalExtents[3] = { 64.0f, 256.0f, 64.0f };
 		const dtQueryFilter filter;
 		dtPolyRef startRef = 0, goalRef = 0;
 		m_query->findNearestPoly(from, startExtents, &filter, &startRef, nearFrom);
 		m_query->findNearestPoly(to, goalExtents, &filter, &goalRef, nearTo);
-		if (!startRef || !goalRef)
+		if (!startRef || !goalRef || fabsf(nearTo[1] - to[1]) > 16.0f)
 			return 0;
 
 		dtPolyRef polys[MAX_PATH_POLYS];
