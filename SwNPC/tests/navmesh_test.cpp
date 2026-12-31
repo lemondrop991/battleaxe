@@ -520,11 +520,154 @@ static void RunDropTests()
 	}
 }
 
+
+static bool AcceptSyntheticJump(const Point &takeoff, const Point &landing,
+	float horizontalSpeed, void *context)
+{
+	(void)context;
+	return horizontalSpeed > 0.0f && fabsf(landing.z - takeoff.z) <= 5.0f;
+}
+
+static bool RejectSyntheticJump(const Point &takeoff, const Point &landing,
+	float horizontalSpeed, void *context)
+{
+	(void)takeoff;
+	(void)landing;
+	(void)horizontalSpeed;
+	(void)context;
+	return false;
+}
+
+static void RunJumpTests()
+{
+	{
+		Map m;
+		m.Floor(-256, -128, -64, 128, 0);
+		m.Floor(64, -128, 256, 128, 0);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const int polygons = built ? mesh.PolyCount() : 0;
+		const Point start = { -180, 0, 0 }, goal = { 180, 0, 0 };
+		PathPoint ordinary[32], route[32];
+		bool walkPartial = false, partial = false;
+		const int walkCount = built ? mesh.FindPath(start, goal, ordinary, 32,
+			0.0f, &walkPartial) : 0;
+		swnav::JumpInfo jump;
+		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 260.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+		int jumpIndex = -1;
+		for (int i = 0; i < count; i++)
+			if (route[i].jump) jumpIndex = i;
+
+		Check(built && mesh.JumpLinkCount() > 0,
+			"jump overlay: same-height open edges produce separate jump metadata");
+		Check(built && walkCount >= 2 && walkPartial,
+			"jump overlay: base Detour path remains disconnected across the gap");
+		Check(jump.used && count >= 3 && !partial && jumpIndex > 0 &&
+			fabsf(jump.takeoff.z - jump.landing.z) <= 5.0f &&
+			fabsf(jump.edgeA.x - jump.edgeB.x) < 0.1f,
+			"jump route: valid equal-height gap creates a landing waypoint");
+		Check(jump.used && jump.horizontalSpeed * 1.05f <= 260.0f,
+			"jump route: per-NPC speed is sufficient with a safety margin");
+
+		swnav::JumpInfo tooSlow;
+		const int slowCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 250.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &partial, &tooSlow) : 0;
+		Check(slowCount == 0 && !tooSlow.used,
+			"jump route: NPC below the required speed cannot use the jump");
+
+		swnav::JumpInfo rejected;
+		const int rejectedCount = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
+			RejectSyntheticJump, 0, &partial, &rejected) : 0;
+		Check(rejectedCount == 0 && !rejected.used,
+			"jump route: failed physical arc validation rejects the link");
+
+		PathPoint after[32];
+		bool afterPartial = false;
+		const int afterCount = built ? mesh.FindPath(start, goal, after, 32,
+			0.0f, &afterPartial) : 0;
+		bool unchanged = afterCount == walkCount && afterPartial == walkPartial &&
+			mesh.PolyCount() == polygons;
+		for (int i = 0; unchanged && i < afterCount; i++)
+			unchanged = fabsf(after[i].pos.x - ordinary[i].pos.x) < 0.01f &&
+				fabsf(after[i].pos.y - ordinary[i].pos.y) < 0.01f &&
+				fabsf(after[i].pos.z - ordinary[i].pos.z) < 0.01f;
+		Check(unchanged,
+			"jump overlay: path topology and polygon count are unchanged");
+	}
+
+	{ // A five-unit height difference is within the accepted tolerance.
+		Map m;
+		m.Floor(-256, -128, -64, 128, 0);
+		m.Floor(64, -128, 256, 128, 5);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const Point start = { -180, 0, 0 }, goal = { 180, 0, 5 };
+		PathPoint route[32];
+		bool partial = false;
+		swnav::JumpInfo jump;
+		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 280.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+		Check(built && jump.used && count >= 3 &&
+			fabsf(jump.takeoff.z - jump.landing.z) <= 5.0f,
+			"jump overlay: a landing five units higher is accepted");
+	}
+
+	{ // Six units is outside the allowed height difference.
+		Map m;
+		m.Floor(-256, -128, -64, 128, 0);
+		m.Floor(64, -128, 256, 128, 6);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		const Point start = { -180, 0, 0 }, goal = { 180, 0, 6 };
+		PathPoint route[32];
+		bool partial = false;
+		swnav::JumpInfo jump;
+		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
+			0.0f, 320.0f, 270.0f, 800.0f, -1.0f,
+			AcceptSyntheticJump, 0, &partial, &jump) : 0;
+		Check(built && mesh.JumpLinkCount() == 0 && count == 0 && !jump.used,
+			"jump overlay: a six-unit height difference is rejected");
+	}
+
+	{ // Connected floors do not create jump overlays.
+		Map m;
+		m.Floor(-256, -128, 256, 128, 0);
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		Check(built && mesh.JumpLinkCount() == 0,
+			"jump overlay: continuous floor has no jump edges");
+	}
+
+	{ // The jump state is not cancelled by target changes during flight.
+		swjump::State state = swjump::State();
+		state.active = true;
+		state.launched = true;
+		state.takeoff = Point{ 0, 0, 0 };
+		state.landing = Point{ 160, 0, 0 };
+		state.goal = Point{ 200, 0, 0 };
+		state.deadline = 1.0f;
+		const Point airborne = { 80, 0, 60 };
+		const Point landed = { 160, 0, 0 };
+		const Point movedGoal = { 900, 0, 0 };
+		Check(swjump::Update(state, airborne, false, -100.0f,
+			movedGoal, 10.0f) == swjump::KEEP &&
+			swjump::Update(state, landed, true, 0.0f,
+				movedGoal, 10.0f) == swjump::LANDED,
+			"jump state: airborne traversal completes before route reset");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();
+		RunJumpTests();
 		printf(failures ? "%d FAILED\n" : "all passed\n", failures);
 		return failures ? 1 : 0;
 	}
@@ -1283,6 +1426,7 @@ int main(int argc, char **argv)
 	}
 
 	RunDropTests();
+	RunJumpTests();
 	{ // direct BSP geometry does not link a 64-unit drop
 		Map m;
 		m.Floor(-512, -256, 0, 256, 0);
