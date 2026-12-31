@@ -24,6 +24,7 @@ NPC::NPC(const char *className, const char *modelName, float maxHealth, float ma
 	pev->max_health = maxHealth;
 	pev->gravity = 1.0f;
 	pev->maxspeed = maxSpeed;
+	m_jumpMaxSpeed = maxSpeed;
 
 	SET_MODEL(m_iEntity, (char *)STRING(pev->model));
 	pev->modelindex = PRECACHE_MODEL((char*)STRING(pev->model));
