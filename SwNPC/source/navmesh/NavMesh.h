@@ -225,6 +225,10 @@ namespace swnav
 		bool IsCrouchOverlappingBounds(const Point &mins, const Point &maxs) const;
 		void VisitCrouchPolygonsNear(const Point &centre, float radius,
 			int maxPolygons, CrouchPolygonVisitor visit) const;
+		// Outline of the surfaces over water too deep to walk in.
+		typedef void (*SegmentVisitor)(const Point &a, const Point &b);
+		void VisitDeepWaterNear(const Point &centre, float radius, int maxSegments, SegmentVisitor visit) const;
+		int DeepWaterEdgeCount(void) const { return static_cast<int>(m_deepWater.size() / 2); }
 		int CrouchRegionCount(void) const { return static_cast<int>(m_crouchPolygons.size()); }
 		// Original edge visitors remain for existing callers and tests.
 		bool VisitPolygonAtPoint(const Point &position, PolygonDebugInfo &info, EdgeVisitor visit) const;
@@ -259,6 +263,7 @@ namespace swnav
 		std::vector<std::vector<Point> > m_crouchPolygons;
 		std::vector<CrouchCellRef> m_crouchCellRefs;
 		std::vector<JumpLinkInfo> m_jumpLinks;
+		std::vector<Point> m_deepWater; // Pairs of segment ends.
 		JumpSettings m_jumpSettings;
 	};
 }

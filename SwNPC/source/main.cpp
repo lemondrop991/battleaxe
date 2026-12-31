@@ -140,6 +140,13 @@ BOOL FN_ClientConnect_Post(edict_t *ent, const char *name, const char *addr, cha
 	RETURN_META_VALUE(MRES_IGNORED, 0);
 }
 
+void FN_PlayerPreThink(edict_t *pEntity)
+{
+	PlayerPushThink(pEntity);
+
+	RETURN_META(MRES_IGNORED);
+}
+
 void FN_StartFrame(void)
 {
 	// Pro P.45 - HLDS Fixed

@@ -801,6 +801,15 @@ static void DrawNavMeshJumpLink(const swnav::Point &edgeA, const swnav::Point &e
 		Vector(landing.x, landing.y, landing.z + 4.0f), jumpColor, 9, 0, 0,
 		NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
 }
+static void DrawDeepWaterEdge(const swnav::Point &a, const swnav::Point &b)
+{
+	if (s_debugBeamsRemaining <= 0) return;
+	s_debugBeamsRemaining--;
+	s_debugBeamsDrawn++;
+	DrawLine(g_hostEntity, Vector(a.x, a.y, a.z + 2.0f), Vector(b.x, b.y, b.z + 2.0f),
+		Color(255, 0, 0, 255), 10, 0, 0, NAVMESH_DEBUG_BEAM_LIFE, LINE_SIMPLE);
+}
+
 static void DrawAimCross(const Vector &point)
 {
 	const Color color(255, 255, 255, 245);
@@ -1020,6 +1029,8 @@ void NavMeshFrame(void)
 		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
 		DrawAimCross(aimPoint);
 		DrawNearbyNavMeshCarveDebugPoints(hitPoint, debugRadius);
+		// Before the polygons, which would otherwise use up the beam budget.
+		g_navMesh.VisitDeepWaterNear(hitPoint, debugRadius, maxBeams / 2, DrawDeepWaterEdge);
 
 		swnav::PolygonDebugInfo polygonInfo;
 		const bool showWalkable = debugMode == 1 || debugMode == 3;

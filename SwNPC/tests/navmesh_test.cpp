@@ -2,6 +2,7 @@
 // Build and run from SwNPC/:  sh tests/run_navmesh_test.sh
 #include "../source/navmesh/NavMesh.h"
 #include "../source/drop_move.h"
+#include "../source/push_plan.h"
 #include "../source/jump_move.h"
 
 #include <math.h>
@@ -74,6 +75,16 @@ struct Map
 	{
 		ClipBrushTurned((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, (x1 - x0) * 0.5f,
 			(y1 - y0) * 0.5f, z0, z1, 0.0f, true);
+	}
+
+	// Boxes of water in the visible (hull 0) tree: x0 y0 z0 x1 y1 z1 each. With
+	// waterEntity set they belong to a func_water instead of the world.
+	std::vector<std::vector<float> > waterBoxes;
+	bool waterEntity = false;
+	void Water(float x0, float y0, float z0, float x1, float y1, float z1)
+	{
+		const float box[6] = { x0, y0, z0, x1, y1, z1 };
+		waterBoxes.push_back(std::vector<float>(box, box + 6));
 	}
 
 	void Polygon(const float (*points)[3], int count, float nx, float ny, float nz)
@@ -300,6 +311,41 @@ struct Map
 			memcpy(&leaves[0], &emptyContents, sizeof(emptyContents));
 			memcpy(&leaves[28], &solidContents, sizeof(solidContents));
 			models[9] = 0; // world model hull-0 headnode.
+		}
+
+		if (!waterBoxes.empty())
+		{
+			// Leaf 0 is empty, leaf 1 solid, leaf 2 water.
+			leaves.assign(84, 0);
+			const int contents[3] = { -1, -2, -3 };
+			for (int leaf = 0; leaf < 3; leaf++)
+				memcpy(&leaves[leaf * 28], &contents[leaf], sizeof(int));
+			for (size_t box = 0; box < waterBoxes.size(); box++)
+				for (int side = 0; side < 6; side++)
+				{
+					const int axis = side % 3;
+					float plane[5] = { 0, 0, 0, waterBoxes[box][side], 0 };
+					plane[axis] = 1.0f;
+					const int planeIndex = static_cast<int>(planes.size() / 5);
+					planes.insert(planes.end(), plane, plane + 5);
+					const short next = static_cast<short>(nodes.size() / 24 + 1);
+					const short outside = box + 1 < waterBoxes.size() ?
+						static_cast<short>((box + 1) * 6) : -1;
+					const short inside = side == 5 ? -3 : next;
+					// Front is above the plane: inside for the minimum sides.
+					short children[2] = { side < 3 ? inside : outside, side < 3 ? outside : inside };
+					char node[24] = { 0 };
+					memcpy(node, &planeIndex, sizeof(planeIndex));
+					memcpy(node + 4, children, sizeof(children));
+					nodes.insert(nodes.end(), node, node + 24);
+				}
+			models[9] = 0;
+			if (waterEntity)
+			{
+				models[9] = -1;    // The world itself is dry.
+				models[16 + 9] = 0; // Model 1's hull-0 headnode.
+				entities += "{\n\"classname\" \"func_water\"\n\"model\" \"*1\"\n}\n";
+			}
 		}
 
 		std::vector<unsigned char> out(4 + 15 * 8, 0);
@@ -760,8 +806,181 @@ static void RunJumpTests()
 
 }
 
+static int s_redEdges;
+static float s_redZ, s_redMinX, s_redMaxX;
+static void CountRedEdge(const Point &a, const Point &b)
+{
+	s_redEdges++;
+	s_redZ = a.z;
+	s_redMinX = fminf(s_redMinX, fminf(a.x, b.x));
+	s_redMaxX = fmaxf(s_redMaxX, fmaxf(a.x, b.x));
+}
+
+static void ReadRedEdges(const NavMesh &mesh)
+{
+	s_redEdges = 0;
+	s_redZ = -9999.0f;
+	s_redMinX = 9999.0f;
+	s_redMaxX = -9999.0f;
+	const Point centre = { 0, 0, 0 };
+	mesh.VisitDeepWaterNear(centre, 4096.0f, 4096, CountRedEdge);
+}
+
+static bool HasMeshAt(const NavMesh &mesh, float x, float y, float z)
+{
+	const Point at = { x, y, z };
+	Point out;
+	return mesh.ProjectPoint(at, out, 2.0f, 16.0f);
+}
+
+static void RunWaterTests()
+{
+	for (int mode = 1; mode <= 2; mode++)
+		for (int entity = 0; entity < 2; entity++)
+		{
+			// Dry floor, a shallow strip 24 units deep, then a pool 128 deep.
+			Map m;
+			m.Floor(-512, -256, -128, 256, 0);
+			m.Floor(-128, -256, 128, 256, -24);
+			m.Floor(128, -256, 512, 256, -128);
+			m.Water(-128, -256, -24, 128, 256, 0);
+			m.Water(128, -256, -128, 512, 256, 0);
+			m.waterEntity = entity != 0;
+			swnav::BuildSettings settings;
+			settings.generatorMode = mode;
+			NavMesh mesh;
+			char error[128] = "";
+			const std::vector<unsigned char> bsp = m.Bsp();
+			const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+				settings, error, sizeof(error));
+			const char *kind = mode == 2 ? (entity ? "direct func_water" : "direct") :
+				(entity ? "Recast func_water" : "Recast");
+			char name[128];
+			sprintf(name, "%s water: shallow floor stays walkable", kind);
+			Check(built && HasMeshAt(mesh, -300, 0, 0) && HasMeshAt(mesh, 0, 0, -24), name);
+			sprintf(name, "%s water: no mesh on the floor of a deep pool", kind);
+			Check(built && !HasMeshAt(mesh, 200, 0, -128) && !HasMeshAt(mesh, 320, 100, -128) &&
+				!HasMeshAt(mesh, 450, -200, -128), name);
+			if (built)
+				ReadRedEdges(mesh);
+			sprintf(name, "%s water: red outline on the deep surface only", kind);
+			Check(built && s_redEdges >= 4 && fabsf(s_redZ) < 0.5f &&
+				s_redMinX > 110.0f && s_redMaxX > 480.0f, name);
+			if (mode == 2 && !entity)
+			{
+				const char *path = "water_test.navmesh";
+				NavMesh loaded;
+				const bool saved = built && mesh.Save(path, settings) && loaded.Load(path, settings);
+				const int edges = mesh.DeepWaterEdgeCount();
+				Check(saved && edges > 0 && loaded.DeepWaterEdgeCount() == edges,
+					"water: outlines survive saving and loading");
+				remove(path);
+			}
+		}
+	{ // A sloping bed is cut where the depth passes the limit.
+		Map m;
+		const float bed[4][3] = { { -256, -256, 0 }, { -256, 256, 0 },
+			{ 256, 256, -128 }, { 256, -256, -128 } };
+		m.Polygon(bed, 4, 0.2425f, 0.0f, 0.9701f);
+		m.Water(-256, -256, -128, 256, 256, 0);
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		NavMesh mesh;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		Check(built && HasMeshAt(mesh, -200, 0, -14) && HasMeshAt(mesh, -130, 0, -31.5f) &&
+			!HasMeshAt(mesh, -90, 0, -41.5f) && !HasMeshAt(mesh, 100, 0, -89),
+			"water: sloping bed is walkable only down to waist depth");
+	}
+}
+
+static void RunPushTests()
+{
+	using namespace swpush;
+	const Box landing = { 0, 0, 16, 16 };
+	// Floor everywhere except a gap beyond x = 40.
+	struct Floor
+	{
+		float edge;
+		bool operator()(float x, float y) const { (void)y; return x <= edge; }
+	} floor = { 40.0f };
+
+	const auto options = [&](const Box &body, const Floor &ground)
+	{
+		std::vector<Spot> all, safe;
+		Candidates(body, landing, 9.0f, 8.0f, 64.0f, 32, all);
+		const Spot from = { body.x, body.y };
+		for (size_t i = 0; i < all.size(); i++)
+			if (SupportedPath(from, all[i], body.halfX, body.halfY, ground))
+				safe.push_back(all[i]);
+		return safe;
+	};
+
+	// Three players on the landing, two of them on the gap side.
+	std::vector<Box> bodies;
+	const Box a = { 12, 0, 16, 16 }, b = { 10, 20, 16, 16 }, c = { -12, -4, 16, 16 };
+	bodies.push_back(a);
+	bodies.push_back(b);
+	bodies.push_back(c);
+	std::vector<std::vector<Spot> > safe;
+	for (size_t i = 0; i < bodies.size(); i++)
+		safe.push_back(options(bodies[i], floor));
+	std::vector<Spot> chosen;
+	bool ok = Assign(bodies, safe, chosen);
+	for (size_t i = 0; ok && i < bodies.size(); i++)
+	{
+		const Box here = { chosen[i].x, chosen[i].y, 16, 16 };
+		ok = chosen[i].x + 12.0f <= floor.edge && !Overlaps(here, landing, 0.0f);
+		for (size_t j = 0; ok && j < i; j++)
+		{
+			const Box there = { chosen[j].x, chosen[j].y, 16, 16 };
+			ok = !Overlaps(here, there, 0.0f);
+		}
+	}
+	Check(ok, "push: a crowd beside a gap gets separate spots on the floor");
+
+	// A ledge barely wider than the landing has nowhere to put anyone.
+	struct Ledge
+	{
+		bool operator()(float x, float y) const { return fabsf(x) <= 28.0f && fabsf(y) <= 28.0f; }
+	};
+	std::vector<Spot> all;
+	Candidates(a, landing, 9.0f, 8.0f, 64.0f, 32, all);
+	const Spot from = { a.x, a.y };
+	bool none = !all.empty();
+	for (size_t i = 0; i < all.size(); i++)
+		none = none && !SupportedPath(from, all[i], 16, 16, Ledge());
+	Check(none, "push: no spot on a ledge surrounded by gaps");
+
+	const std::vector<Spot> one(1, chosen.empty() ? from : chosen[0]);
+	const std::vector<std::vector<Spot> > same(2, one);
+	std::vector<Spot> twice;
+	Check(!Assign(std::vector<Box>(2, a), same, twice),
+		"push: two players are never given the same spot");
+
+	// Driving a player with the steering velocity, 10 ms per command.
+	Spot at = { 0, 0 };
+	const Spot to = { -50, 30 };
+	float vx = 0, vy = 0, furthest = 0;
+	bool done = false;
+	for (int tick = 0; tick < 80 && !done; tick++)
+	{
+		done = Steer(at, to, 280.0f, vx, vy);
+		at.x += vx * 0.01f;
+		at.y += vy * 0.01f;
+		furthest = fminf(furthest, at.x);
+	}
+	Check(done && fabsf(at.x - to.x) < 4.0f && fabsf(at.y - to.y) < 4.0f &&
+		furthest > to.x - 4.0f && vx == 0.0f && vy == 0.0f,
+		"push: a pushed player moves to the spot and stops there");
+}
+
 int main(int argc, char **argv)
 {
+	RunWaterTests();
+	RunPushTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();

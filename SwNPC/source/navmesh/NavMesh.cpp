@@ -98,6 +98,20 @@ namespace
 			carvesWorldspawn(false) {}
 	};
 
+	// One convex piece of a liquid volume, in Recast coordinates.
+	struct WaterCell
+	{
+		std::vector<float> planes; // nx, ny, nz, d; inside is n.p <= d.
+		float top, surface, centre[3];
+	};
+
+	// Floor of one triangle that lies under deep water.
+	struct DeepRegion
+	{
+		std::vector<float> footprint; // Recast XZ pairs.
+		float minY, maxY, surface;
+	};
+
 	struct Geometry
 	{
 		std::vector<float> verts; // Recast coordinates (Y up)
@@ -105,6 +119,8 @@ namespace
 		std::vector<int> triOwners; // Brush-model owner for each triangle; zero is worldspawn.
 		std::vector<DirectObstacle> directObstacles;
 		std::unordered_set<int> buttonOwners;
+		std::vector<WaterCell> water;
+		std::vector<std::vector<DeepRegion> > deep; // Per triangle.
 		// World model's crouching-player collision hull. Invisible clip brushes
 		// have no faces, so they are only found here.
 		const ClipNode *clipNodes;
@@ -131,6 +147,294 @@ namespace
 	{
 		count = header.lumps[lump].length / static_cast<int>(sizeof(T));
 		return reinterpret_cast<const T *>(bsp + header.lumps[lump].offset);
+	}
+
+	const int CONTENTS_EMPTY_LEAF = -1;
+	const int CONTENTS_WATER_LEAF = -3;
+	// Deeper than a standing player's waist, where swimming starts.
+	const float DEEP_WATER_DEPTH = 36.0f;
+
+	// Turns the half-spaces around a liquid leaf into a cell, unless it is empty.
+	void AddWaterCell(const std::vector<float> &planes, Geometry &out)
+	{
+		const int count = static_cast<int>(planes.size() / 4);
+		WaterCell cell;
+		cell.top = -1.0e30f;
+		float sum[3] = { 0, 0, 0 };
+		int corners = 0;
+		for (int i = 0; i < count; i++)
+			for (int j = i + 1; j < count; j++)
+				for (int k = j + 1; k < count; k++)
+				{
+					const float *a = &planes[i * 4], *b = &planes[j * 4], *d = &planes[k * 4];
+					const float bd[3] = { b[1] * d[2] - b[2] * d[1], b[2] * d[0] - b[0] * d[2], b[0] * d[1] - b[1] * d[0] };
+					const float da[3] = { d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0] };
+					const float ab[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+					const float det = a[0] * bd[0] + a[1] * bd[1] + a[2] * bd[2];
+					if (fabsf(det) < 0.0001f)
+						continue;
+					float p[3];
+					for (int axis = 0; axis < 3; axis++)
+						p[axis] = (a[3] * bd[axis] + b[3] * da[axis] + d[3] * ab[axis]) / det;
+					bool inside = true;
+					for (int n = 0; inside && n < count; n++)
+						inside = planes[n * 4] * p[0] + planes[n * 4 + 1] * p[1] +
+							planes[n * 4 + 2] * p[2] <= planes[n * 4 + 3] + 0.05f;
+					if (!inside)
+						continue;
+					for (int axis = 0; axis < 3; axis++)
+						sum[axis] += p[axis];
+					corners++;
+					cell.top = fmaxf(cell.top, p[1]);
+				}
+		if (corners < 4)
+			return;
+		for (int axis = 0; axis < 3; axis++)
+			cell.centre[axis] = sum[axis] / corners;
+		cell.surface = cell.top;
+		cell.planes = planes;
+		out.water.push_back(cell);
+	}
+
+	// Walks a model's visible BSP tree collecting its liquid leaves. A water
+	// entity counts everything that is not empty, as the engine does.
+	void CollectWater(const unsigned char *bsp, const Header &header, int node, bool entity,
+		const float *offset, std::vector<float> &planes, Geometry &out, int depth)
+	{
+		int nodeCount, leafCount, planeCount;
+		const Node *nodes = LumpData<Node>(bsp, header, LUMP_NODES, nodeCount);
+		const Leaf *leaves = LumpData<Leaf>(bsp, header, LUMP_LEAFS, leafCount);
+		const Plane *bspPlanes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
+		if (node < 0)
+		{
+			const int leaf = -1 - node;
+			if (leaf < leafCount && (entity ? leaves[leaf].contents != CONTENTS_EMPTY_LEAF :
+				leaves[leaf].contents == CONTENTS_WATER_LEAF))
+				AddWaterCell(planes, out);
+			return;
+		}
+		if (node >= nodeCount || depth > 512 || nodes[node].plane < 0 || nodes[node].plane >= planeCount)
+			return;
+		const Plane &plane = bspPlanes[nodes[node].plane];
+		const float *n = plane.normal;
+		const float d = plane.dist + n[0] * offset[0] + n[1] * offset[1] + n[2] * offset[2];
+		for (int side = 0; side < 2; side++)
+		{
+			const float sign = side == 0 ? -1.0f : 1.0f; // Child 0 is in front.
+			const float half[4] = { sign * n[0], sign * n[2], -sign * n[1], sign * d };
+			planes.insert(planes.end(), half, half + 4);
+			CollectWater(bsp, header, nodes[node].children[side], entity, offset, planes, out, depth + 1);
+			planes.resize(planes.size() - 4);
+		}
+	}
+
+	void AddWaterModel(const unsigned char *bsp, const Header &header, int modelIndex,
+		const float *offset, bool entity, Geometry &out)
+	{
+		int modelCount, nodeCount;
+		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
+		LumpData<Node>(bsp, header, LUMP_NODES, nodeCount);
+		if (modelIndex < 0 || modelIndex >= modelCount || nodeCount <= 0)
+			return;
+		const Model &model = models[modelIndex];
+		// Bound the leaves at the edge of the model.
+		float mins[3], maxs[3];
+		for (int axis = 0; axis < 3; axis++)
+		{
+			const bool known = model.maxs[axis] > model.mins[axis];
+			mins[axis] = (known ? model.mins[axis] - 1.0f : -32768.0f) + offset[axis];
+			maxs[axis] = (known ? model.maxs[axis] + 1.0f : 32768.0f) + offset[axis];
+		}
+		const float box[24] = { 1, 0, 0, maxs[0], -1, 0, 0, -mins[0],
+			0, 1, 0, maxs[2], 0, -1, 0, -mins[2],
+			0, 0, 1, -mins[1], 0, 0, -1, maxs[1] };
+		std::vector<float> planes(box, box + 24);
+		CollectWater(bsp, header, model.headNode[0], entity, offset, planes, out, 0);
+	}
+
+	// Cuts a convex XZ polygon down to the side where a*x + b*z <= limit.
+	void ClipHalfPlane(std::vector<float> &polygon, float a, float b, float limit)
+	{
+		std::vector<float> kept;
+		const size_t count = polygon.size() / 2;
+		for (size_t i = 0; i < count; i++)
+		{
+			const float *p = &polygon[i * 2], *q = &polygon[(i + 1) % count * 2];
+			const float dp = a * p[0] + b * p[1] - limit, dq = a * q[0] + b * q[1] - limit;
+			if (dp <= 0.001f)
+				kept.insert(kept.end(), p, p + 2);
+			if ((dp < -0.001f && dq > 0.001f) || (dp > 0.001f && dq < -0.001f))
+			{
+				const float t = dp / (dp - dq);
+				kept.push_back(p[0] + (q[0] - p[0]) * t);
+				kept.push_back(p[1] + (q[1] - p[1]) * t);
+			}
+		}
+		polygon.swap(kept);
+	}
+
+	void FindDeepWaterFloor(Geometry &geometry)
+	{
+		if (geometry.water.empty())
+			return;
+		// Stacked cells take the height of the water above them.
+		for (size_t i = 0; i < geometry.water.size(); i++)
+		{
+			WaterCell &cell = geometry.water[i];
+			bool rose = true;
+			for (int climb = 0; rose && climb < 64; climb++)
+			{
+				rose = false;
+				const float probe[3] = { cell.centre[0], cell.surface + 1.5f, cell.centre[2] };
+				for (size_t j = 0; !rose && j < geometry.water.size(); j++)
+				{
+					const WaterCell &other = geometry.water[j];
+					if (other.top <= cell.surface + 1.5f)
+						continue;
+					bool inside = true;
+					for (size_t n = 0; inside && n < other.planes.size(); n += 4)
+						inside = other.planes[n] * probe[0] + other.planes[n + 1] * probe[1] +
+							other.planes[n + 2] * probe[2] <= other.planes[n + 3] + 0.05f;
+					if (inside)
+					{
+						cell.surface = other.top;
+						rose = true;
+					}
+				}
+			}
+		}
+
+		geometry.deep.resize(geometry.tris.size() / 3);
+		for (size_t t = 0; t < geometry.deep.size(); t++)
+		{
+			const float *p = &geometry.verts[geometry.tris[t * 3] * 3];
+			const float *q = &geometry.verts[geometry.tris[t * 3 + 1] * 3];
+			const float *r = &geometry.verts[geometry.tris[t * 3 + 2] * 3];
+			const float ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2];
+			const float vx = r[0] - p[0], vy = r[1] - p[1], vz = r[2] - p[2];
+			const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+			const float length = sqrtf(nx * nx + ny * ny + nz * nz);
+			if (length <= 0.001f || ny / length < 0.5f)
+				continue; // Not a floor.
+			const float heightX = -nx / ny, heightZ = -nz / ny;
+			const float base = p[1] - heightX * p[0] - heightZ * p[2];
+			for (size_t i = 0; i < geometry.water.size(); i++)
+			{
+				const WaterCell &cell = geometry.water[i];
+				const float corners[6] = { p[0], p[2], q[0], q[2], r[0], r[2] };
+				std::vector<float> polygon(corners, corners + 6);
+				// Where the floor is far enough under the surface...
+				ClipHalfPlane(polygon, heightX, heightZ, cell.surface - DEEP_WATER_DEPTH - 0.5f - base);
+				// ...and the space just above it is this water.
+				for (size_t n = 0; n < cell.planes.size() && polygon.size() >= 6; n += 4)
+				{
+					const float *plane = &cell.planes[n];
+					ClipHalfPlane(polygon, plane[0] + plane[1] * heightX,
+						plane[2] + plane[1] * heightZ, plane[3] - plane[1] * (base + 1.0f));
+				}
+				if (polygon.size() < 6)
+					continue;
+				float area = 0.0f;
+				for (size_t v = 0; v < polygon.size(); v += 2)
+				{
+					const size_t w = (v + 2) % polygon.size();
+					area += polygon[v] * polygon[w + 1] - polygon[w] * polygon[v + 1];
+				}
+				if (fabsf(area) < 2.0f)
+					continue;
+				DeepRegion region;
+				region.footprint = polygon;
+				region.surface = cell.surface;
+				region.minY = 1.0e30f;
+				region.maxY = -1.0e30f;
+				for (size_t v = 0; v < polygon.size(); v += 2)
+				{
+					const float y = base + heightX * polygon[v] + heightZ * polygon[v + 1];
+					region.minY = fminf(region.minY, y);
+					region.maxY = fmaxf(region.maxY, y);
+				}
+				geometry.deep[t].push_back(region);
+			}
+		}
+	}
+
+	bool InsideFootprint(const std::vector<float> &polygon, float x, float z)
+	{
+		bool positive = false, negative = false;
+		for (size_t i = 0; i < polygon.size(); i += 2)
+		{
+			const size_t j = (i + 2) % polygon.size();
+			const float side = (polygon[j] - polygon[i]) * (z - polygon[i + 1]) -
+				(polygon[j + 1] - polygon[i + 1]) * (x - polygon[i]);
+			positive = positive || side > 0.001f;
+			negative = negative || side < -0.001f;
+		}
+		return !(positive && negative);
+	}
+
+	// Outline of the union of the deep regions at each water surface, so the
+	// debug view shows pools rather than triangle pieces.
+	void BuildDeepWaterOutline(const Geometry &geometry, std::vector<swnav::Point> &out)
+	{
+		out.clear();
+		std::vector<const DeepRegion *> regions;
+		for (size_t t = 0; t < geometry.deep.size(); t++)
+			for (size_t i = 0; i < geometry.deep[t].size(); i++)
+				regions.push_back(&geometry.deep[t][i]);
+
+		for (size_t r = 0; r < regions.size() && out.size() < 65536; r++)
+		{
+			const std::vector<float> &polygon = regions[r]->footprint;
+			for (size_t i = 0; i < polygon.size(); i += 2)
+			{
+				const size_t j = (i + 2) % polygon.size();
+				const float ax = polygon[i], az = polygon[i + 1];
+				const float dx = polygon[j] - ax, dz = polygon[j + 1] - az;
+				const float length = sqrtf(dx * dx + dz * dz);
+				if (length < 0.5f)
+					continue;
+				// Split where other regions' corners touch this edge.
+				std::vector<float> splits(1, 0.0f);
+				splits.push_back(1.0f);
+				for (size_t o = 0; o < regions.size(); o++)
+					for (size_t v = 0; v < regions[o]->footprint.size(); v += 2)
+					{
+						const float px = regions[o]->footprint[v] - ax, pz = regions[o]->footprint[v + 1] - az;
+						const float t = (px * dx + pz * dz) / (length * length);
+						if (t > 0.001f && t < 0.999f && fabsf(px * dz - pz * dx) / length < 0.1f)
+							splits.push_back(t);
+					}
+				std::sort(splits.begin(), splits.end());
+				for (size_t k = 0; k + 1 < splits.size(); k++)
+				{
+					if ((splits[k + 1] - splits[k]) * length < 0.5f)
+						continue;
+					const float middle = (splits[k] + splits[k + 1]) * 0.5f;
+					// Deep water on both sides means an internal seam.
+					int covered = 0;
+					for (int side = -1; side <= 1; side += 2)
+					{
+						const float x = ax + dx * middle - dz / length * 0.25f * side;
+						const float z = az + dz * middle + dx / length * 0.25f * side;
+						for (size_t o = 0; o < regions.size(); o++)
+							if (fabsf(regions[o]->surface - regions[r]->surface) < 1.0f &&
+								InsideFootprint(regions[o]->footprint, x, z))
+							{
+								covered++;
+								break;
+							}
+					}
+					if (covered > 1)
+						continue;
+					for (int end = 0; end < 2; end++)
+					{
+						const float t = splits[k + end];
+						const float rc[3] = { ax + dx * t, regions[r]->surface, az + dz * t };
+						out.push_back(ToGold(rc));
+					}
+				}
+			}
+		}
 	}
 
 	bool SkipTexture(const unsigned char *bsp, const Header &header, int mipTex)
@@ -772,6 +1076,7 @@ namespace
 			float origin[3] = { 0.0f, 0.0f, 0.0f };
 			float angles[3] = { 0.0f, 0.0f, 0.0f };
 			int spawnFlags = 0;
+			int skin = 0;
 			bool hasAnglesKey = false;
 			while (NextQuoted(p, end, key) && NextQuoted(p, end, value))
 			{
@@ -806,6 +1111,8 @@ namespace
 					else if (angle == -2.0f) angles[0] = 90.0f;
 					else angles[1] = angle;
 				}
+				else if (key == "skin")
+					skin = atoi(value.c_str());
 				else if (key == "spawnflags")
 					spawnFlags = static_cast<int>(strtol(value.c_str(), 0, 10));
 			}
@@ -821,6 +1128,13 @@ namespace
 
 			if (!hasBrushModel)
 				continue;
+
+			if (className == "func_water" || skin == CONTENTS_WATER_LEAF)
+			{
+				AddWaterModel(bsp, header, modelIndex, origin, true, out);
+				if (skin == CONTENTS_WATER_LEAF || className == "func_water")
+					continue; // Swimmable, not solid.
+			}
 
 			// func_button is a moving interaction surface, not static ground. Ignore it in
 			// both generators so any worldspawn floor underneath remains walkable.
@@ -3719,6 +4033,16 @@ namespace
 				geometry.triOwners[tri / 3] : 0;
 			if (triangleOwner == 0)
 				CarveClipHull(geometry, settings.carveDebugVisitor, fragments);
+			if (tri / 3 < geometry.deep.size())
+				for (size_t i = 0; i < geometry.deep[tri / 3].size() && !fragments.empty(); i++)
+				{
+					DirectObstacle pool;
+					pool.footprint = geometry.deep[tri / 3][i].footprint;
+					std::vector<std::vector<float> > dry;
+					for (size_t f = 0; f < fragments.size(); f++)
+						SubtractDirectObstacle(fragments[f], pool, 0.0f, dry, 0);
+					fragments.swap(dry);
+				}
 			for (size_t obstacleIndex = 0;
 				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
 				obstacleIndex++)
@@ -5661,7 +5985,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 61;
+		const unsigned int version = 62;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 #if defined(_MSC_VER)
@@ -5686,6 +6010,9 @@ namespace swnav
 			ok = polygon.size() == 4 &&
 				fwrite(&polygon[0], sizeof(Point), polygon.size(), file) == polygon.size();
 		}
+		const unsigned int waterCount = static_cast<unsigned int>(m_deepWater.size());
+		ok = ok && fwrite(&waterCount, sizeof(waterCount), 1, file) == 1 &&
+			(!waterCount || fwrite(&m_deepWater[0], sizeof(Point), waterCount, file) == waterCount);
 		fclose(file);
 		return ok;
 	}
@@ -5712,7 +6039,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 61 &&
+			magic == 0x4D4E5753 && version == 62 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -5743,6 +6070,15 @@ namespace swnav
 			if (ok)
 				loadedRegions.push_back(polygon);
 		}
+		std::vector<Point> loadedWater;
+		unsigned int waterCount = 0;
+		ok = ok && fread(&waterCount, sizeof(waterCount), 1, file) == 1 &&
+			waterCount <= 131072 && waterCount % 2 == 0;
+		if (ok && waterCount)
+		{
+			loadedWater.resize(waterCount);
+			ok = fread(&loadedWater[0], sizeof(Point), waterCount, file) == waterCount;
+		}
 		fclose(file);
 
 		if (!ok)
@@ -5769,6 +6105,7 @@ namespace swnav
 			return false;
 		}
 		m_crouchPolygons.swap(loadedRegions);
+		m_deepWater.swap(loadedWater);
 		RebuildCrouchLookup();
 		RebuildJumpLinks();
 		return true;
@@ -5784,6 +6121,26 @@ namespace swnav
 		m_crouchPolygons.clear();
 		m_crouchCellRefs.clear();
 		m_jumpLinks.clear();
+		m_deepWater.clear();
+	}
+
+	void NavMesh::VisitDeepWaterNear(const Point &centre, float radius, int maxSegments,
+		SegmentVisitor visit) const
+	{
+		for (size_t i = 0; visit && i + 1 < m_deepWater.size() && maxSegments > 0; i += 2)
+		{
+			const Point &a = m_deepWater[i], &b = m_deepWater[i + 1];
+			// Distance to the nearest point of the segment, ignoring height.
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const float squared = dx * dx + dy * dy;
+			float t = squared > 0.0f ? ((centre.x - a.x) * dx + (centre.y - a.y) * dy) / squared : 0.0f;
+			t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+			const float x = a.x + dx * t - centre.x, y = a.y + dy * t - centre.y;
+			if (x * x + y * y > radius * radius)
+				continue;
+			visit(a, b);
+			maxSegments--;
+		}
 	}
 
 	bool NavMesh::Build(const unsigned char *bsp, int size, char *error, int errorSize)
@@ -5825,6 +6182,7 @@ namespace swnav
 		Geometry geometry;
 		const float noOffset[3] = { 0.0f, 0.0f, 0.0f };
 		AddModel(bsp, header, 0, noOffset, geometry);
+		AddWaterModel(bsp, header, 0, noOffset, false, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
 		if (settings.generatorMode == 2)
 		{
@@ -5844,6 +6202,8 @@ namespace swnav
 
 		m_buildStats.sourceVertexCount = static_cast<int>(geometry.verts.size() / 3);
 		m_buildStats.sourceTriangleCount = static_cast<int>(geometry.tris.size() / 3);
+		FindDeepWaterFloor(geometry);
+		BuildDeepWaterOutline(geometry, m_deepWater);
 
 		if (settings.generatorMode == 2)
 		{
@@ -5997,6 +6357,22 @@ namespace swnav
 			if (data.compact->areas[i] != RC_NULL_AREA)
 				data.compact->areas[i] = data.compact->spans[i].h * cellHeight < STAND_HEIGHT ? AREA_CROUCH : AREA_STAND;
 		}
+
+		// Deep water is swum, not walked.
+		for (size_t t = 0; t < geometry.deep.size(); t++)
+			for (size_t i = 0; i < geometry.deep[t].size(); i++)
+			{
+				const DeepRegion &region = geometry.deep[t][i];
+				std::vector<float> corners;
+				for (size_t v = 0; v < region.footprint.size(); v += 2)
+				{
+					corners.push_back(region.footprint[v]);
+					corners.push_back(0.0f);
+					corners.push_back(region.footprint[v + 1]);
+				}
+				rcMarkConvexPolyArea(&context, &corners[0], static_cast<int>(corners.size() / 3),
+					region.minY - 8.0f, region.maxY + 8.0f, RC_NULL_AREA, *data.compact);
+			}
 
 		// Keep Recast's ordinary distance field for region partitioning.
 		// Extra clearance is handled by a separate wall-only field below.

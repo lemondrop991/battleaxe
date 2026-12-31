@@ -449,6 +449,7 @@ extern Vector GetBottomOrigin(edict_t *entity);
 extern bool IsOnLadder(edict_t *entity);
 extern bool IsOnFloor(edict_t *entity);
 extern bool IsInWater(edict_t *entity);
+extern void PlayerPushThink(edict_t *player);
 
 extern bool IsFriendlyFireOn(void);
 
