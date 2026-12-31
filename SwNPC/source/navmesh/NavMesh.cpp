@@ -6622,12 +6622,17 @@ namespace swnav
 			drop->walkLength = -1.0f;
 		}
 		Route walk;
-		if (!drop || !landingTest || !IsLoaded() || !out || maxPoints < 3 ||
-			!MeasureRoute(start, goal, walk) || walk.truncated)
+		if (!drop || !IsLoaded() || !out || maxPoints < 3 ||
+			!MeasureRoute(start, goal, walk))
+			return walkCount;
+		if (walk.complete)
+			drop->walkLength = walk.length;
+		// Callers can request the ordinary route metric without enabling drop
+		// discovery. Jump-link selection uses this as its safe-route baseline.
+		if (!landingTest || walk.truncated)
 			return walkCount;
 		if (walk.complete)
 		{
-			drop->walkLength = walk.length;
 			// Nothing can beat a route that is already nearly a straight line.
 			if (walk.length - PointDistance(walk.start, walk.goal) < MIN_DROP_SAVING)
 				return walkCount;
