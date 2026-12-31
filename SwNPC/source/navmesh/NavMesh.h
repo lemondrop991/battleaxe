@@ -21,10 +21,36 @@ namespace swnav
 		Point pos;
 		bool crouch;
 		bool drop; // Runtime-only landing waypoint; the NPC must touch down before advancing.
+		bool jump; // Runtime-only landing waypoint; the NPC must complete the jump before advancing.
 	};
 
 	typedef bool (*DropLandingTest)(const Point &edge, const Point &outward,
 		Point &landing, void *context);
+	typedef bool (*JumpArcTest)(const Point &takeoff, const Point &landing,
+		float horizontalSpeed, void *context);
+
+	struct JumpLinkInfo
+	{
+		int sourcePolygonIndex;
+		int sourceEdgeIndex;
+		Point edgeA, edgeB;
+		Point takeoff, landing;
+		float horizontalDistance;
+	};
+
+	struct JumpInfo
+	{
+		bool used;
+		int sourcePolygonIndex;
+		int sourceEdgeIndex;
+		Point edgeA, edgeB, takeoff, landing;
+		float horizontalSpeed;
+		float flightTime;
+		float routeLength;
+	};
+
+	typedef void (*JumpLinkVisitor)(const Point &edgeA, const Point &edgeB,
+		const Point &landing);
 
 	struct PolygonDebugInfo
 	{
@@ -149,6 +175,12 @@ namespace swnav
 		int FindRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 			float cornerClearance, DropLandingTest landingTest, void *context,
 			bool *partial, DropInfo *drop) const;
+		// Jump links are a separate overlay: they never add Detour polygons or links.
+		int FindJumpRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
+			float cornerClearance, float maxSpeed, float jumpVelocity, float gravity,
+			float baselineRouteLength, JumpArcTest arcTest, void *context,
+			bool *partial, JumpInfo *jump) const;
+		int JumpLinkCount(void) const { return static_cast<int>(m_jumpLinks.size()); }
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 
@@ -175,9 +207,11 @@ namespace swnav
 			PolygonDebugInfo &info, EdgeVisitor visit) const;
 		// Detailed variants draw the complete selected outline and linked portals.
 		bool VisitPolygonAtPointDetailed(const Point &position, PolygonDebugInfo &info,
-			PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const;
+			PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit,
+			JumpLinkVisitor jumpVisit = 0) const;
 		bool VisitNearestPolygonDetailed(const Point &groundPosition, PolygonVisibilityTest visible,
-			PolygonDebugInfo &info, PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit) const;
+			PolygonDebugInfo &info, PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit,
+			JumpLinkVisitor jumpVisit = 0) const;
 
 	private:
 		struct Route { float length; bool complete, truncated; Point start, goal, end; };
@@ -193,12 +227,14 @@ namespace swnav
 		};
 
 		void RebuildCrouchLookup(void);
+		void RebuildJumpLinks(void);
 
 		dtNavMesh *m_mesh;
 		dtNavMeshQuery *m_query;
 		BuildStats m_buildStats;
 		std::vector<std::vector<Point> > m_crouchPolygons;
 		std::vector<CrouchCellRef> m_crouchCellRefs;
+		std::vector<JumpLinkInfo> m_jumpLinks;
 	};
 }
 
