@@ -899,7 +899,7 @@ namespace
 			{
 				float direction = otherCentreY >= selfCentreY ? 1.0f : -1.0f;
 				if (fabsf(otherCentreY - selfCentreY) < 0.01f)
-					direction = (i & 1) ? 1.0f : -1.0f;
+					direction = (ENTINDEX(other) & 1) ? 1.0f : -1.0f;
 				pushed.y += direction * (overlapY + 8.0f);
 				other->v.velocity.y += direction * 280.0f;
 			}
