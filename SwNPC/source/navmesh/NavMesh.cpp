@@ -59,7 +59,7 @@ namespace
 	// Direct BSP meshes retain many more polygons than Recast contours.
 	const int MAX_PATH_POLYS = 4096;
 	const int MAX_JUMP_LINKS = 8192;
-	const int MAX_JUMP_ROUTE_CANDIDATES = 64;
+	const int MAX_JUMP_ROUTE_CANDIDATES = 16;
 	const float JUMP_MIN_DISTANCE = 48.0f;
 	const float JUMP_MAX_DISCOVERY_DISTANCE = 320.0f;
 	const float JUMP_TAKEOFF_INSET = 18.0f;
