@@ -821,7 +821,7 @@ static void RunJumpTests()
 		const int count220 = built220 ? mesh220.FindJumpRoute(start220, goal220, route, 32,
 			0.0f, 220.0f, 270.0f, 800.0f, -1.0f, &partial, &jump220,
 			&diagnostics220) : 0;
-		Check(count220 >= 3 && jump220.used && !jump220.walk &&
+		Check(count220 >= 3 && jump220.used &&
 			jump220.horizontalSpeed * 1.05f <= 220.0f,
 			"jump route: a reachable gap is planned at the zombie's 220 speed");
 
@@ -910,11 +910,18 @@ static void RunJumpTests()
 		Check(swjump::Update(state, approachingTakeoff, true, 0.0f,
 			movedGoal, 1.0f) == swjump::KEEP,
 			"jump state: target movement does not cancel a committed pre-launch approach");
+		float horizontalSpeed = 0.0f, flightTime = 0.0f;
+		const Point actualTakeoff = { -16, 0, 0 };
+		Check(swjump::CalculateHorizontalSpeed(actualTakeoff, state.landing,
+			270.0f, 800.0f, 320.0f, horizontalSpeed, flightTime) &&
+			horizontalSpeed > 0.0f && flightTime > 0.0f,
+			"jump state: launch speed is recomputed from the actual takeoff position");
 	}
 	{ // The jump state is not cancelled by target changes during flight.
 		swjump::State state = swjump::State();
 		state.active = true;
 		state.launched = true;
+		state.launchTime = 0.0f;
 		state.takeoff = Point{ 0, 0, 0 };
 		state.landing = Point{ 160, 0, 0 };
 		state.goal = Point{ 200, 0, 0 };
@@ -924,9 +931,9 @@ static void RunJumpTests()
 		const Point movedGoal = { 900, 0, 0 };
 		Check(swjump::Update(state, airborne, false, -100.0f,
 			movedGoal, 10.0f) == swjump::KEEP &&
-			swjump::Update(state, landed, true, 0.0f,
+			swjump::Update(state, Point{ 220, 0, 0 }, true, 0.0f,
 				movedGoal, 10.0f) == swjump::LANDED,
-			"jump state: airborne traversal completes before route reset");
+			"jump state: touchdown at the actual position ends the committed jump");
 	}
 	{ // Two gaps are traversed as successive single-jump plans.
 		Map m;
@@ -1128,92 +1135,22 @@ static void RunPushTests()
 }
 
 static bool AcceptArc(const Point &, const Point &, float, void *) { return true; }
-static bool WalkNarrow(const Point &a, const Point &b, void *) { return fabsf(b.x - a.x) < 90.0f; }
-static bool WalkNothing(const Point &, const Point &, void *) { return false; }
-
 static void RunGapTests()
 {
-	{ // Two floors 24 units apart: walked over, never leapt.
-		Map m;
-		m.Floor(-512, -256, -12, 256, 0);
-		m.Floor(12, -256, 512, 256, 0);
-		NavMesh mesh;
-		const bool built = BuildDirect(m, mesh);
-		const Point from = { -400, 0, 0 }, goal = { 400, 0, 0 };
-		PathPoint path[32];
-		bool partial = false;
-		swnav::JumpInfo jump;
-		int walkable = built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0, WalkNarrow) : 0;
-		int count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 100.0f,
-			270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
-		Check(walkable > 0 && count >= 2 && jump.used && jump.walk && !partial,
-			"gap: a narrow gap is crossed on foot");
-
-		mesh.RebuildJumpLinks();
-		built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0, WalkNothing) : 0;
-		count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 1000.0f,
-			270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
-		Check(built && (!jump.used || hypotf(jump.landing.x - jump.takeoff.x,
-			jump.landing.y - jump.takeoff.y) >= 72.0f),
-			"gap: no jump is shorter than the minimum distance");
-	}
-	{ // A walked crossing is not abandoned for being on the ground.
-		swjump::State state = swjump::State();
-		state.active = state.launched = state.walk = true;
-		state.landing = Point{ 60, 0, 0 };
-		state.deadline = 5.0f;
-		const Point middle = { 20, 0, 0 }, end = { 58, 0, 0 };
-		Check(swjump::Update(state, middle, true, 0.0f, end, 1.0f) == swjump::KEEP &&
-			swjump::Update(state, end, true, 0.0f, end, 1.0f) == swjump::LANDED,
-			"gap: a walked crossing finishes on arrival");
-	}
-}
-
-// Two flat floors with an opening from x = 30 to x = 30 + width.
-struct GapFloor
-{
-	float width, farHeight;
-	bool operator()(float x, float, float z, float &found) const
-	{
-		if (x > 30.0f && x < 30.0f + width)
-			return false;
-		const float height = x <= 30.0f ? 0.0f : farHeight;
-		if (fabsf(height - z) > 19.0f)
-			return false;
-		found = height;
-		return true;
-	}
-};
-
-static void RunStrideTests()
-{
-	const Point from = { 0, 0, 0 }, to = { 300, 0, 0 };
-	const GapFloor none = { 0, 0 }, narrow = { 24, 0 }, hull = { 34, 0 },
-		configurable = { 44, 0 }, wide = { 100, 0 }, huge = { 1000, 0 },
-		ledge = { 0, -64 }, step = { 8, -16 };
-	Check(swjump::CanStride(from, to, none) && swjump::CanStride(from, to, narrow) &&
-		swjump::CanStride(from, to, step), "stride: floor, slits and steps are walked");
-	Check(!swjump::CanStride(from, to, hull) && !swjump::CanStride(from, to, wide),
-		"stride: a gap wider than the default 30-unit limit is not walked");
-	Check(swjump::CanStride(from, to, hull, 40.0f) &&
-		!swjump::CanStride(from, to, configurable, 40.0f),
-		"stride: configured 40-unit limit accepts 34 and rejects 44");
-	swnav::JumpSettings walkSettings;
-	Check(fabsf(walkSettings.maxWalkGap - 30.0f) < 0.01f,
-		"stride: jump settings default to a 30-unit walk-gap limit");
-	Check(!swjump::CanStride(from, to, huge) && !swjump::CanStride(from, to, ledge),
-		"stride: no far floor, or a drop, is not walked");
-	// The same openings crossed at an angle are wider along the way.
-	const Point slanted = { 200, 200, 0 };
-	Check(!swjump::CanStride(from, slanted, wide), "stride: a slanted wide gap is not walked");
-
-	swjump::State state = swjump::State();
-	state.active = state.launched = state.walk = true;
-	state.landing = Point{ 90, 0, 0 };
-	state.deadline = 99.0f;
-	const Point pit = { 40, 0, -80 };
-	Check(swjump::Update(state, pit, true, 0.0f, pit, 1.0f) == swjump::CANCEL,
-		"stride: an NPC that fell in gives up at once");
+	Map m;
+	m.Floor(-512, -256, -12, 256, 0);
+	m.Floor(12, -256, 512, 256, 0);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	const Point from = { -400, 0, 0 }, goal = { 400, 0, 0 };
+	PathPoint path[32];
+	bool partial = false;
+	swnav::JumpInfo jump;
+	const int safeLinks = built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0) : -1;
+	const int count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 320.0f,
+		270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
+	Check(built && safeLinks == 0 && count == 0 && !jump.used,
+		"jump overlay: short gaps are not walk links or jump links");
 }
 
 static void RunKeepOutTests()
@@ -1251,7 +1188,6 @@ int main(int argc, char **argv)
 	RunPushTests();
 	RunGapTests();
 	RunKeepOutTests();
-	RunStrideTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
 	RunStepMovementTests();
