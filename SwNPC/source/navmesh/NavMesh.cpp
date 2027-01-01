@@ -6543,8 +6543,8 @@ namespace swnav
 			}
 			polygonTotal += tile->header->polyCount;
 		}
-		// Union the ten-link Detour neighbourhood around every marked polygon.
-		const int neighborSteps = 10;
+		// Union the three-link Detour neighbourhood around every marked polygon.
+		const int neighborSteps = 3;
 		std::vector<unsigned char> selectedPolygons(polygonTotal, 0);
 		std::vector<int> polygonDepth(polygonTotal, -1);
 		std::vector<int> pendingPolygons;
