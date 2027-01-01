@@ -3300,6 +3300,8 @@ namespace
 				}
 			}
 		}
+			}
+		}
 
 		std::vector<DirectPolygon> result;
 		result.reserve(polygons.size());
