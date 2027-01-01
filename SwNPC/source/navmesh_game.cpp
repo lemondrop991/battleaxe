@@ -800,7 +800,12 @@ static void DumpNavMeshDebugCommand(void)
 		return;
 	}
 
-	FILE *file = fopen(outputPath, "ab");
+	FILE *file = 0;
+#if defined(_MSC_VER)
+	fopen_s(&file, outputPath, "ab");
+#else
+	file = fopen(outputPath, "ab");
+#endif
 	if (!file)
 	{
 		ALERT(at_console, "[NavMesh] Wrote geometry but could not append markers to %s.\n", outputPath);

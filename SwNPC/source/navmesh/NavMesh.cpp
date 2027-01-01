@@ -6468,7 +6468,12 @@ namespace swnav
 		const int walls = static_cast<int>(geometry.walls.size());
 		const int obstacles = static_cast<int>(geometry.directObstacles.size());
 
-		FILE *file = fopen(path, "wb");
+		FILE *file = 0;
+#if defined(_MSC_VER)
+		fopen_s(&file, path, "wb");
+#else
+		file = fopen(path, "wb");
+#endif
 		if (!file)
 			return Fail(error, errorSize, "debug export: cannot open output file");
 		bool ok = fprintf(file, "NVT2|%s|16|%d|%d|%d|%d|%d|%d\n",
