@@ -1541,7 +1541,9 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			m_navPathCount = 0;
 			m_navPathIndex = 1;
 			m_navPathTime = -1.0f;
-			m_jumpSearchTime = gpGlobals->time + 0.5f;
+			// Avoid immediately selecting the same failed off-mesh edge again.
+			// Use the ordinary route while the failed jump link is cooling down.
+			m_jumpSearchTime = gpGlobals->time + 5.0f;
 		}
 	}
 
