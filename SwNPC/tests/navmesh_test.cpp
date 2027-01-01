@@ -766,6 +766,55 @@ static void RunCornerClearanceTests()
 	}
 }
 
+
+static void RunDirectEdgeStitchTests()
+{
+	// A straight shared boundary on one BSP face meets two slightly skewed
+	// edges on its neighbour. The upper edge lands in a different quantized
+	// direction bucket and on the opposite canonical side of the vertical axis.
+	// The small offset is inside bspEdgeTolerance, so this is a valid seam.
+	for (int variant = 0; variant < 4; variant++)
+	{
+		const float topDrift = 0.04f + variant * 0.02f;
+		const float middleDrift = topDrift * 0.25f;
+		Map m;
+		const float left[4][3] = {
+			{ -512.0f, -128.0f, 0.0f }, { 0.0f, -128.0f, 0.0f },
+			{ 0.0f, 128.0f, 0.0f }, { -512.0f, 128.0f, 0.0f }
+		};
+		const float right[5][3] = {
+			{ 0.0f, -128.0f, 0.0f }, { 512.0f, -128.0f, 0.0f },
+			{ 512.0f, 128.0f, 0.0f }, { topDrift, 128.0f, 0.0f },
+			{ middleDrift, 0.0f, 0.0f }
+		};
+		m.Polygon(left, 4, 0.0f, 0.0f, 1.0f);
+		m.Polygon(right, 5, 0.0f, 0.0f, 1.0f);
+
+		NavMesh mesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspEdgeTolerance = 0.125f;
+		settings.bspMergePasses = 0;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = m.Bsp();
+		const bool built = mesh.Build(bsp.data(), static_cast<int>(bsp.size()),
+			settings, error, sizeof(error));
+		PathPoint route[32];
+		bool partial = true;
+		const Point start = { -400.0f, 0.0f, 0.0f };
+		const Point goal = { 400.0f, 0.0f, 0.0f };
+		const int count = built ? mesh.FindPath(start, goal, route, 32,
+			0.0f, &partial) : 0;
+		if (!built)
+			printf("      edge-stitch build error: %s\\n", error);
+		char label[128];
+		snprintf(label, sizeof(label),
+			"direct BSP edge stitching: near-vertical T-junction completes (variant %d)",
+			variant);
+		Check(built && count >= 2 && !partial, label);
+	}
+}
+
 static void RunStepMovementTests()
 {
 	swstep::Hit ramp;
@@ -1280,6 +1329,7 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
+	RunDirectEdgeStitchTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
