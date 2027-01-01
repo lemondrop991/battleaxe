@@ -690,7 +690,7 @@ static void RunCornerClearanceTests()
 			{ -512, 128, 0 }, { -512, -64, 0 }
 		};
 		irregular.Polygon(outline, 8, 0, 0, 1);
-		irregular.ClipBrush(-48, -80, 0, 48, 64, 128);
+		irregular.ClipBrush(-48, -80, 0, 48, 80, 128);
 
 		NavMesh irregularMesh;
 		swnav::BuildSettings settings;
@@ -709,6 +709,10 @@ static void RunCornerClearanceTests()
 			irregularMesh.VisitPolygonAtPoint(polygonProbe, polygonInfo, 0) &&
 			polygonInfo.vertexCount >= 5;
 
+		const Point obstacleCentre = { 0, 0, 0 };
+		Point obstacleProjection;
+		const bool obstacleCentreOnMesh = irregularBuilt &&
+			irregularMesh.ProjectPoint(obstacleCentre, obstacleProjection, 1.0f, 4.0f);
 		const Point irregularStart = { -320, 0, 0 };
 		const Point irregularGoal = { 400, 0, 0 };
 		PathPoint baselineRoute[32];
@@ -733,7 +737,7 @@ static void RunCornerClearanceTests()
 				const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
 				const float x = a.x + dx * t, y = a.y + dy * t;
 				const float outsideX = fmaxf(0.0f, fmaxf(-48.0f - x, x - 48.0f));
-				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 64.0f));
+				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 80.0f));
 				const float distance = sqrtf(outsideX * outsideX + outsideY * outsideY);
 				if (distance < minimumClearance)
 					minimumClearance = distance;
@@ -746,17 +750,17 @@ static void RunCornerClearanceTests()
 		bool wentAroundObstacle = false;
 		for (int point = 1; point + 1 < count; point++)
 			wentAroundObstacle = wentAroundObstacle ||
-				route[point].pos.y > 64.0f || route[point].pos.y < -80.0f;
+				route[point].pos.y > 80.0f || route[point].pos.y < -80.0f;
 
 		const bool irregularPass = irregularBuilt && foundLargePolygon && count > 2 && !partial &&
-			wentAroundObstacle && pointsRemainOnMesh && minimumClearance >= 24.0f;
+			wentAroundObstacle && pointsRemainOnMesh && !obstacleCentreOnMesh && minimumClearance >= 24.0f;
 		if (!irregularPass)
 		{
-			printf("      irregular corner debug: built=%d largePoly=%d verts=%d count=%d partial=%d wentAround=%d onMesh=%d clearance=%.2f\n",
+			printf("      irregular corner debug: built=%d largePoly=%d verts=%d count=%d partial=%d wentAround=%d onMesh=%d obstacleOpen=%d clearance=%.2f\n",
 				irregularBuilt ? 1 : 0, foundLargePolygon ? 1 : 0,
 				polygonInfo.vertexCount, count, partial ? 1 : 0,
 				wentAroundObstacle ? 1 : 0, pointsRemainOnMesh ? 1 : 0,
-				minimumClearance);
+				obstacleCentreOnMesh ? 1 : 0, minimumClearance);
 			printf("      baseline route: count=%d partial=%d\n", baselineCount,
 				baselinePartial ? 1 : 0);
 			for (int point = 0; point < baselineCount; point++)
