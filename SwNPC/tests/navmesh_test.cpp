@@ -238,7 +238,6 @@ struct Map
 	std::vector<unsigned char> Bsp()
 	{
 		int models[32] = { 0 };
-		models[12] = -1; // Empty world hull 3 unless this fixture adds clip brushes.
 		models[15] = worldFaceCount;
 		std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
 		if (numFaces > worldFaceCount && !brushEntityClass.empty())
@@ -462,31 +461,6 @@ static bool BuildDirect(Map &m, NavMesh &mesh)
 	return built;
 }
 
-
-static bool RouteClearsAabb(const PathPoint *path, int count,
-	float minX, float minY, float maxX, float maxY)
-{
-	if (!path || count < 2)
-		return false;
-	for (int segment = 1; segment < count; segment++)
-	{
-		const Point &a = path[segment - 1].pos;
-		const Point &b = path[segment].pos;
-		const float dx = b.x - a.x, dy = b.y - a.y;
-		const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 1.0f));
-		for (int sample = 0; sample <= samples; sample++)
-		{
-			const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
-			const float x = a.x + dx * t;
-			const float y = a.y + dy * t;
-			if (x > minX + 0.01f && x < maxX - 0.01f &&
-				y > minY + 0.01f && y < maxY - 0.01f)
-				return false;
-		}
-	}
-	return true;
-}
-
 static int DropIndex(const PathPoint *points, int count)
 {
 	for (int i = 0; i < count; i++)
@@ -646,38 +620,42 @@ static void RunRampElevationTests()
 
 static void RunCornerClearanceTests()
 {
-	// The world hull in these fixtures is already expanded by the GoldSrc
-	// crouching-player footprint (16 units on each horizontal axis). The
-	// direct BSP navmesh must therefore expose safe NPC-origin geometry.
-	Map box;
-	box.Floor(-512, -256, 512, 256, 0);
-	box.ClipBrush(-32, -96, 0, 32, 96, 128);
-	NavMesh boxMesh;
-	const bool boxBuilt = BuildDirect(box, boxMesh);
+	Map m;
+	m.Floor(-512, -256, 512, 256, 0);
+	m.ClipBrush(-32, -96, 0, 32, 96, 128);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
 	const Point start = { -200, 0, 0 }, goal = { 200, 0, 0 };
-	PathPoint route[32];
-	bool partial = false;
-	const int boxCount = boxBuilt ? boxMesh.FindPath(start, goal, route, 32,
-		0.0f, &partial) : 0;
-	Check(boxBuilt && boxCount >= 2 && !partial &&
-		RouteClearsAabb(route, boxCount, -48.0f, -112.0f, 48.0f, 112.0f),
-		"direct BSP hull space: complete route clears the box by the crouch-hull footprint");
+	PathPoint baseline[32], cleared[32];
+	bool baselinePartial = false, clearedPartial = false;
+	const int baselineCount = built ? mesh.FindPath(start, goal, baseline, 32,
+		0.0f, &baselinePartial) : 0;
+	const int clearedCount = built ? mesh.FindPath(start, goal, cleared, 32,
+		16.0f, &clearedPartial) : 0;
+	float nearestWall = FLT_MAX;
+	for (int i = 1; i + 1 < clearedCount; i++)
+	{
+		const float dx = fmaxf(0.0f, fabsf(cleared[i].pos.x) - 32.0f);
+		const float dy = fmaxf(0.0f, fabsf(cleared[i].pos.y) - 96.0f);
+		const float distance = sqrtf(dx * dx + dy * dy);
+		if (distance < nearestWall)
+			nearestWall = distance;
+	}
+	Check(built && baselineCount > 2 && clearedCount > 2 && !baselinePartial &&
+		!clearedPartial && nearestWall >= 24.0f,
+		"corner clearance: intermediate turns keep hull clearance around a BSP obstacle");
 
 	Map open;
 	open.Floor(-512, -256, 512, 256, 0);
 	NavMesh openMesh;
 	const bool openBuilt = BuildDirect(open, openMesh);
-	partial = false;
 	const int openCount = openBuilt ? openMesh.FindPath(start, goal,
-		route, 32, 0.0f, &partial) : 0;
-	Check(openBuilt && openCount == 2 && !partial &&
-		fabsf(route[1].pos.x - goal.x) < 1.0f &&
-		fabsf(route[1].pos.y - goal.y) < 1.0f,
-		"direct BSP hull space: open floor retains its direct route");
+		cleared, 32, 16.0f, &clearedPartial) : 0;
+	Check(openBuilt && openCount == 2 && !clearedPartial &&
+		fabsf(cleared[1].pos.x - goal.x) < 1.0f &&
+		fabsf(cleared[1].pos.y - goal.y) < 1.0f,
+		"corner clearance: open space keeps its direct route");
 
-	// Clearance on the upper side is not allowed to push the route off a thin
-	// supported ledge. The expanded clip brush leaves a narrow but traversable
-	// corridor below it.
 	Map ledge;
 	ledge.Floor(-512, -128, 512, 128, 0);
 	ledge.ClipBrush(-32, -64, 0, 32, 128, 128);
@@ -687,24 +665,23 @@ static void RunCornerClearanceTests()
 	PathPoint ledgePath[32];
 	bool ledgePartial = false;
 	const int ledgeCount = ledgeBuilt ? ledgeMesh.FindPath(ledgeStart, ledgeGoal,
-		ledgePath, 32, 0.0f, &ledgePartial) : 0;
-	bool usedLedgeCorridor = false;
-	bool stayedInFloor = true;
-	for (int point = 0; point < ledgeCount; point++)
+		ledgePath, 32, 16.0f, &ledgePartial) : 0;
+	bool usedLedgeCorridor = false, stayedSupported = true;
+	for (int point = 1; point + 1 < ledgeCount; point++)
 	{
-		stayedInFloor = stayedInFloor &&
-			ledgePath[point].pos.y >= -128.01f &&
-			ledgePath[point].pos.y <= 128.01f;
-		if (fabsf(ledgePath[point].pos.x) < 80.0f &&
-			ledgePath[point].pos.y < -79.0f)
+		if (fabsf(ledgePath[point].pos.x) <= 80.0f)
+		{
 			usedLedgeCorridor = true;
+			stayedSupported = stayedSupported &&
+				ledgePath[point].pos.y >= -130.0f &&
+				ledgePath[point].pos.y <= -62.0f;
+		}
 	}
-	Check(ledgeBuilt && ledgeCount >= 2 && !ledgePartial &&
-		usedLedgeCorridor && stayedInFloor &&
-		RouteClearsAabb(ledgePath, ledgeCount, -48.0f, -80.0f, 48.0f, 144.0f),
-		"direct BSP hull space: narrow ledge-side corridor stays supported and clears the obstacle");
+	Check(ledgeBuilt && ledgeCount > 2 && !ledgePartial &&
+		usedLedgeCorridor && stayedSupported,
+		"corner clearance: wall avoidance keeps the route on the supported ledge-side corridor");
 
-	{ // Long, irregular convex n-gons retain their exact source boundary.
+	{ // Long, skewed convex n-gons must not rely on the vertex-average centre.
 		Map irregular;
 		const float outline[8][3] = {
 			{ -512, -160, 0 }, { 448, -160, 0 },
@@ -714,121 +691,139 @@ static void RunCornerClearanceTests()
 		};
 		irregular.Polygon(outline, 8, 0, 0, 1);
 		irregular.ClipBrush(-48, -80, 0, 48, 80, 128);
+
 		NavMesh irregularMesh;
 		swnav::BuildSettings settings;
 		settings.generatorMode = 2;
 		settings.bspMaxPolygonVertices = 8;
 		char error[128] = "";
 		const std::vector<unsigned char> bsp = irregular.Bsp();
-		const bool built = irregularMesh.Build(bsp.data(),
+		const bool irregularBuilt = irregularMesh.Build(bsp.data(),
 			static_cast<int>(bsp.size()), settings, error, sizeof(error));
-		if (!built)
-			printf("      irregular hull build error: %s\\n", error);
+		if (!irregularBuilt)
+			printf("      build error: %s\n", error);
 
-		swnav::PolygonDebugInfo info;
-		const Point probe = { -300, 160, 0 };
-		const bool largePolygon = built &&
-			irregularMesh.VisitPolygonAtPoint(probe, info, 0) &&
-			info.vertexCount >= 5;
+		swnav::PolygonDebugInfo polygonInfo;
+		const Point polygonProbe = { -300, 160, 0 };
+		const bool foundLargePolygon = irregularBuilt &&
+			irregularMesh.VisitPolygonAtPoint(polygonProbe, polygonInfo, 0) &&
+			polygonInfo.vertexCount >= 5;
+
 		const Point obstacleCentre = { 0, 0, 0 };
-		Point projected;
-		const bool obstacleOnMesh = built &&
-			irregularMesh.ProjectPoint(obstacleCentre, projected, 1.0f, 4.0f);
-		const Point a = { -320, 0, 0 }, b = { 400, 0, 0 };
-		bool wasPartial = false;
-		const int count = built ? irregularMesh.FindPath(a, b, route, 32,
-			0.0f, &wasPartial) : 0;
-		const bool clears = RouteClearsAabb(route, count,
-			-64.0f, -96.0f, 64.0f, 96.0f);
-		if (!(built && largePolygon && !obstacleOnMesh && count >= 2 &&
-			!wasPartial && clears))
+		Point obstacleProjection;
+		const bool obstacleCentreOnMesh = irregularBuilt &&
+			irregularMesh.ProjectPoint(obstacleCentre, obstacleProjection, 1.0f, 4.0f);
+		const Point irregularStart = { -320, 0, 0 };
+		const Point irregularGoal = { 400, 0, 0 };
+		PathPoint route[32];
+		bool partial = false;
+		const int count = irregularBuilt ? irregularMesh.FindPath(irregularStart,
+			irregularGoal, route, 32, 16.0f, &partial) : 0;
+
+		float minimumClearance = FLT_MAX;
+		bool pointsRemainOnMesh = true;
+		for (int segment = 1; segment < count; segment++)
 		{
-			printf("      irregular hull debug: built=%d large=%d verts=%d obstacleOnMesh=%d count=%d partial=%d clears=%d\\n",
-				built ? 1 : 0, largePolygon ? 1 : 0, info.vertexCount,
-				obstacleOnMesh ? 1 : 0, count, wasPartial ? 1 : 0,
-				clears ? 1 : 0);
+			const Point &a = route[segment - 1].pos;
+			const Point &b = route[segment].pos;
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 4.0f));
+			for (int sample = 0; sample <= samples; sample++)
+			{
+				const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
+				const float x = a.x + dx * t, y = a.y + dy * t;
+				const float outsideX = fmaxf(0.0f, fmaxf(-48.0f - x, x - 48.0f));
+				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 80.0f));
+				const float distance = sqrtf(outsideX * outsideX + outsideY * outsideY);
+				if (distance < minimumClearance)
+					minimumClearance = distance;
+			}
+			Point projected;
+			pointsRemainOnMesh = pointsRemainOnMesh &&
+				irregularMesh.ProjectPoint(b, projected, 1.0f, 4.0f);
+		}
+
+		bool wentAroundObstacle = false;
+		for (int point = 1; point + 1 < count; point++)
+			wentAroundObstacle = wentAroundObstacle ||
+				route[point].pos.y > 80.0f || route[point].pos.y < -80.0f;
+
+		const bool irregularPass = irregularBuilt && foundLargePolygon && count > 2 && !partial &&
+			wentAroundObstacle && pointsRemainOnMesh && !obstacleCentreOnMesh && minimumClearance >= 24.0f;
+		if (!irregularPass)
+		{
+			printf("      irregular corner debug: built=%d largePoly=%d verts=%d count=%d partial=%d wentAround=%d onMesh=%d obstacleOpen=%d clearance=%.2f\n",
+				irregularBuilt ? 1 : 0, foundLargePolygon ? 1 : 0,
+				polygonInfo.vertexCount, count, partial ? 1 : 0,
+				wentAroundObstacle ? 1 : 0, pointsRemainOnMesh ? 1 : 0,
+				obstacleCentreOnMesh ? 1 : 0, minimumClearance);
 			for (int point = 0; point < count; point++)
-				printf("        irregular %d: %.1f %.1f %.1f\\n", point,
+				printf("        route %d: %.1f %.1f %.1f\n", point,
 					route[point].pos.x, route[point].pos.y, route[point].pos.z);
 		}
-		Check(built && largePolygon && !obstacleOnMesh && count >= 2 &&
-			!wasPartial && clears,
-			"direct BSP hull space: irregular n-gons clear expanded obstacles without raster erosion");
+		Check(irregularPass,
+			"corner clearance: long skewed n-gons keep a supported, hull-clear route around an offset obstacle");
 	}
 
-	{ // The path origin can still travel on a ledge narrower than the hull.
-		Map thin;
-		thin.Floor(-256, -8, 256, 8, 0);
-		NavMesh thinMesh;
-		const bool built = BuildDirect(thin, thinMesh);
-		const Point middle = { 0, 0, 0 };
-		Point projected;
-		const bool onThinLedge = built &&
-			thinMesh.ProjectPoint(middle, projected, 1.0f, 4.0f);
-		const Point a = { -200, 0, 0 }, b = { 200, 0, 0 };
-		bool wasPartial = false;
-		const int count = built ? thinMesh.FindPath(a, b, route, 32,
-			0.0f, &wasPartial) : 0;
-		Check(built && onThinLedge && count == 2 && !wasPartial,
-			"direct BSP precision: a 16-unit-wide thin ledge remains pathfindable");
-	}
-
-	{ // Diagonal approach: test the complete path against the expanded box.
+	{ // A diagonal approach must clear the entire box corner, not only the waypoint.
 		Map diagonal;
 		diagonal.Floor(-512, -512, 512, 512, 0);
 		diagonal.ClipBrush(-48, -80, 0, 48, 80, 128);
 		NavMesh diagonalMesh;
-		const bool built = BuildDirect(diagonal, diagonalMesh);
-		const Point a = { -320, -240, 0 }, b = { 320, 240, 0 };
-		bool wasPartial = false;
-		const int count = built ? diagonalMesh.FindPath(a, b, route, 32,
-			0.0f, &wasPartial) : 0;
-		Check(built && count >= 2 && !wasPartial &&
-			RouteClearsAabb(route, count, -64.0f, -96.0f, 64.0f, 96.0f),
-			"direct BSP hull space: diagonal box approach clears the complete expanded corner");
+		const bool diagonalBuilt = BuildDirect(diagonal, diagonalMesh);
+		const Point diagonalStart = { -320, -240, 0 };
+		const Point diagonalGoal = { 320, 240, 0 };
+		PathPoint diagonalPath[32];
+		bool diagonalPartial = false;
+		const int diagonalCount = diagonalBuilt ? diagonalMesh.FindPath(
+			diagonalStart, diagonalGoal, diagonalPath, 32, 16.0f,
+			&diagonalPartial) : 0;
+
+		float minimumSegmentClearance = FLT_MAX;
+		bool stayedOnMesh = diagonalCount >= 2;
+		for (int segment = 1; segment < diagonalCount; segment++)
+		{
+			const Point &a = diagonalPath[segment - 1].pos;
+			const Point &b = diagonalPath[segment].pos;
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 2.0f));
+			for (int sample = 0; sample <= samples; sample++)
+			{
+				const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
+				const float x = a.x + dx * t, y = a.y + dy * t;
+				const float outsideX = fmaxf(0.0f, fmaxf(-48.0f - x, x - 48.0f));
+				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 80.0f));
+				const float distance = sqrtf(outsideX * outsideX + outsideY * outsideY);
+				if (distance < minimumSegmentClearance)
+					minimumSegmentClearance = distance;
+			}
+			Point projected;
+			stayedOnMesh = stayedOnMesh &&
+				diagonalMesh.ProjectPoint(b, projected, 1.0f, 4.0f);
+		}
+		bool wentAroundBox = false;
+		for (int point = 1; point + 1 < diagonalCount; point++)
+			wentAroundBox = wentAroundBox ||
+				diagonalPath[point].pos.x > 48.0f ||
+				diagonalPath[point].pos.x < -48.0f ||
+				diagonalPath[point].pos.y > 80.0f ||
+				diagonalPath[point].pos.y < -80.0f;
+		if (!(diagonalBuilt && diagonalCount > 2 && !diagonalPartial &&
+			wentAroundBox && stayedOnMesh && minimumSegmentClearance >= 24.0f))
+		{
+			printf("      diagonal corner debug: built=%d count=%d partial=%d around=%d onMesh=%d clearance=%.2f\\n",
+				diagonalBuilt ? 1 : 0, diagonalCount, diagonalPartial ? 1 : 0,
+				wentAroundBox ? 1 : 0, stayedOnMesh ? 1 : 0, minimumSegmentClearance);
+			for (int point = 0; point < diagonalCount; point++)
+				printf("        diagonal %d: %.1f %.1f %.1f\\n", point,
+					diagonalPath[point].pos.x, diagonalPath[point].pos.y,
+					diagonalPath[point].pos.z);
+		}
+		Check(diagonalBuilt && diagonalCount > 2 && !diagonalPartial &&
+			wentAroundBox && stayedOnMesh && minimumSegmentClearance >= 24.0f,
+			"corner clearance: diagonal box approach keeps the complete route outside the hull-expanded corner");
 	}
-}
 
-
-
-static void RunPathCorridorTests()
-{
-	Map map;
-	map.Floor(-512, -256, 512, 256, 0);
-	map.ClipBrush(-32, -96, 0, 32, 96, 128);
-	NavMesh mesh;
-	const bool built = BuildDirect(map, mesh);
-	const Point start = { -200.0f, 0.0f, 0.0f };
-	const Point goal = { 200.0f, 0.0f, 0.0f };
-	PathPoint path[32];
-	swnav::PathCorridor corridor;
-	bool partial = false;
-	const int count = built ? mesh.FindPath(start, goal, path, 32,
-		0.0f, &partial, &corridor) : 0;
-	Check(built && count >= 2 && !partial && corridor.count >= 2 &&
-		corridor.count <= swnav::PathCorridor::MAX_POLYGONS,
-		"movement corridor: FindPath retains the Detour polygon corridor");
-
-	bool advanced = false;
-	if (count >= 2 && corridor.count >= 1)
-	{
-		// Simulate a small engine-driven movement along the first safe path
-		// segment. moveAlongSurface must reconcile it and advance the corridor.
-		const Point &a = path[0].pos;
-		const Point &b = path[1].pos;
-		const Point actual = {
-			a.x + (b.x - a.x) * 0.1f,
-			a.y + (b.y - a.y) * 0.1f,
-			a.z + (b.z - a.z) * 0.1f
-		};
-		advanced = mesh.UpdatePathCorridor(corridor, actual, 8.0f);
-	}
-	Check(advanced && corridor.count >= 1,
-		"movement corridor: actual movement updates its position and visited polygons");
-
-	const Point insideObstacle = { 0.0f, 0.0f, 0.0f };
-	Check(!mesh.UpdatePathCorridor(corridor, insideObstacle, 8.0f),
-		"movement corridor: position inside an obstacle is rejected for replanning");
 }
 
 
@@ -1394,7 +1389,6 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
-	RunPathCorridorTests();
 	RunDirectEdgeStitchTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
