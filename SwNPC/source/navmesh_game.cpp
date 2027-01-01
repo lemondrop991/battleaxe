@@ -433,7 +433,6 @@ struct StaticJumpArcContext
 	float maxHumanSpeed;
 	float sampleSpacing;
 	float hullOffset;
-	float maxWalkGap;
 };
 
 static bool TraceHumanJumpArc(const swnav::Point &takeoff,
@@ -523,35 +522,6 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 		TraceHumanJumpArc(landing, takeoff, distance / reverseTime, *settings);
 }
 
-// One vertical ray, so an opening cannot be hidden by the width of a hull.
-struct StrideFloor
-{
-	bool operator()(float x, float y, float z, float &found) const
-	{
-		TraceResult trace;
-		TraceLine(Vector(x, y, z + 19.0f), Vector(x, y, z - 19.0f),
-			ignore_monsters, ignore_glass, null, &trace);
-		if (trace.fStartSolid || trace.flFraction >= 1.0f || trace.vecPlaneNormal.z < 0.7f)
-			return false;
-		found = trace.vecEndPos.z;
-		return true;
-	}
-};
-
-// Gaps too narrow to fall into are walked instead of jumped.
-static bool CanWalkAcross(const swnav::Point &takeoff, const swnav::Point &landing, void *context)
-{
-	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
-	if (!settings || !swjump::CanStride(takeoff, landing, StrideFloor(), settings->maxWalkGap))
-		return false;
-	// Nothing in the way of a standing player at step height.
-	const float high = (takeoff.z > landing.z ? takeoff.z : landing.z) + 54.0f;
-	TraceResult trace;
-	TraceHull(Vector(takeoff.x, takeoff.y, high), Vector(landing.x, landing.y, high),
-		ignore_monsters, human_hull, null, &trace);
-	return !trace.fStartSolid && trace.flFraction >= 0.999f;
-}
-
 static int FilterStaticJumpLinks(void)
 {
 	const swnav::JumpSettings jump = ReadJumpSettings();
@@ -563,9 +533,8 @@ static int FilterStaticJumpLinks(void)
 		context.maxHumanSpeed = 320.0f;
 	context.sampleSpacing = jump.arcSampleSpacing;
 	context.hullOffset = jump.arcHullOffset;
-	context.maxWalkGap = jump.maxWalkGap;
 	if (context.gravity <= 1.0f) return 0;
-	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context, CanWalkAcross);
+	return g_navMesh.FilterJumpLinks(context.jumpVelocity, context.gravity, ValidateStaticJumpArc, &context);
 }
 
 static void BuildForCurrentMap(bool forceBuild = false)
