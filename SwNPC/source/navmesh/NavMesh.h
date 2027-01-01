@@ -30,9 +30,6 @@ namespace swnav
 		Point &landing, void *context);
 	typedef bool (*JumpArcTest)(const Point &takeoff, const Point &landing,
 		float horizontalSpeed, void *context);
-	// True if a standing player can simply walk from one point to the other.
-	typedef bool (*JumpWalkTest)(const Point &takeoff, const Point &landing, void *context);
-
 	struct JumpLinkInfo
 	{
 		int sourcePolygonIndex;
@@ -40,7 +37,6 @@ namespace swnav
 		Point edgeA, edgeB;
 		Point takeoff, landing;
 		float horizontalDistance;
-		bool walk; // Crossed on foot.
 	};
 
 	namespace jump_detail
@@ -118,17 +114,16 @@ namespace swnav
 		float horizontalSpeed;
 		float flightTime;
 		float routeLength;
-		bool walk;
 	};
 
 	struct JumpSearchDiagnostics
 	{
-		int totalLinks, walkableLinks, candidateLinks;
+		int totalLinks, candidateLinks;
 		int speedRejected, approachRejected, landingRejected;
 		int routeRejected, otherRejected, accepted;
 		float highestRequiredSpeed;
 		JumpSearchDiagnostics(void) :
-			totalLinks(0), walkableLinks(0), candidateLinks(0),
+			totalLinks(0), candidateLinks(0),
 			speedRejected(0), approachRejected(0), landingRejected(0),
 			routeRejected(0), otherRejected(0), accepted(0),
 			highestRequiredSpeed(0.0f) {}
@@ -136,7 +131,7 @@ namespace swnav
 
 	struct JumpSettings
 	{
-		float minEdgeLength, minDistance, maxDiscoveryDistance, maxWalkGap;
+		float minEdgeLength, minDistance, maxDiscoveryDistance;
 		float takeoffInset, landingInset, edgeSampleSpacing;
 		float probeStartDistance, probeStep, routeSaving;
 		float jumpVelocity, arcSampleSpacing, arcHullOffset;
@@ -147,7 +142,7 @@ namespace swnav
 		int maxLinks, maxRouteCandidates;
 		JumpSettings(void) :
 			minEdgeLength(24.0f), minDistance(72.0f), maxDiscoveryDistance(320.0f),
-			maxWalkGap(30.0f), takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
+			takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
 			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f),
 			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
 			takeoffEdgeClearance(12.0f), landingEdgeClearance(20.0f),
@@ -291,8 +286,7 @@ namespace swnav
 		int JumpLinkCount(void) const { return static_cast<int>(m_jumpLinks.size()); }
 		// Refresh after external polygon validation, then apply one-time static-world arc tests.
 		void RebuildJumpLinks(void);
-		int FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context,
-			JumpWalkTest walkTest = 0);
+		int FilterJumpLinks(float jumpVelocity, float gravity, JumpArcTest arcTest, void *context);
 		bool RandomPointAround(const Point &centre, float radius, Point &out) const;
 		bool ProjectPoint(const Point &position, Point &out, float horizontalRange, float verticalRange) const;
 
