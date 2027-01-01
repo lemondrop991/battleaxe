@@ -9,7 +9,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `0990602c`
+- Built from commit: `f39a57fe`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1117,7 +1117,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `Community 0` be split into smaller, more focused modules?**
   _Cohesion score 0.008388239050300408 - nodes in this community are weakly interconnected._
 - **Why does `BOOL` connect `Community 77` to `Community 5`, `Community 29`, `Community 30`, `Community 41`, `Community 53`, `Community 54`, `Community 67`, `Community 97`, `Community 105`, `Community 107`, `Community 131`, `Community 134`?**
-  _High betweenness centrality (0.067) - this node is a cross-community bridge._
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
 - **Are the 34 inferred relationships involving `dtNavMesh` (e.g. with `BuildConnectionDebugEndpoints()` and `.Build()`) actually correct?**
   _`dtNavMesh` has 34 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Community 1` be split into smaller, more focused modules?**
