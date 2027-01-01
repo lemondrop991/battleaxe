@@ -742,9 +742,21 @@ static void RunCornerClearanceTests()
 		for (int point = 1; point + 1 < count; point++)
 			wentAround = wentAround || route[point].pos.y > 96.0f ||
 				route[point].pos.y < -96.0f;
+		const bool clears = RouteClearsAabb(route, count,
+			-64.0f, -96.0f, 64.0f, 96.0f);
+		if (!(built && largePolygon && !obstacleOnMesh && count >= 2 &&
+			!wasPartial && wentAround && clears))
+		{
+			printf("      irregular hull debug: built=%d large=%d verts=%d obstacleOnMesh=%d count=%d partial=%d around=%d clears=%d\\n",
+				built ? 1 : 0, largePolygon ? 1 : 0, info.vertexCount,
+				obstacleOnMesh ? 1 : 0, count, wasPartial ? 1 : 0,
+				wentAround ? 1 : 0, clears ? 1 : 0);
+			for (int point = 0; point < count; point++)
+				printf("        irregular %d: %.1f %.1f %.1f\\n", point,
+					route[point].pos.x, route[point].pos.y, route[point].pos.z);
+		}
 		Check(built && largePolygon && !obstacleOnMesh && count >= 2 &&
-			!wasPartial && wentAround &&
-			RouteClearsAabb(route, count, -64.0f, -96.0f, 64.0f, 96.0f),
+			!wasPartial && wentAround && clears,
 			"direct BSP hull space: irregular n-gons clear expanded obstacles without raster erosion");
 	}
 
