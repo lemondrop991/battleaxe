@@ -1320,6 +1320,23 @@ bool NPC::BuildLocalDetour(const Vector &destination, const TraceResult &obstruc
 		obstruction.flFraction >= 0.999f)
 		return false;
 
+	// PUSHSTEP's separate StepUp helper can already handle low brush lips.
+	// Do not route around ordinary stairs or other valid step obstacles.
+	Vector wantedDirection = destination - pev->origin;
+	wantedDirection.z = 0.0f;
+	const float wantedLength = GetDistance2D(wantedDirection);
+	if (wantedLength > 0.01f)
+	{
+		wantedDirection.x /= wantedLength;
+		wantedDirection.y /= wantedLength;
+		NPCStepTrace stepTrace = { m_iEntity };
+		const float origin[3] = { pev->origin.x, pev->origin.y, pev->origin.z };
+		float stepped[3];
+		if (swstep::StepUp(stepTrace, origin, wantedDirection.x,
+			wantedDirection.y, stepped))
+			return false;
+	}
+
 	float normalX = obstruction.vecPlaneNormal.x;
 	float normalY = obstruction.vecPlaneNormal.y;
 	const float normalLength = sqrtf(normalX * normalX + normalY * normalY);
@@ -1343,7 +1360,7 @@ bool NPC::BuildLocalDetour(const Vector &destination, const TraceResult &obstruc
 	const float tangentStep = fmaxf(16.0f, fmaxf(halfX, halfY) + 8.0f);
 	const float tangentDistances[5] = {
 		tangentStep, tangentStep * 2.0f, tangentStep * 3.0f,
-		tangentStep * 4.0f, tangentStep * 5.0f
+		tangentStep * 5.0f, tangentStep * 8.0f
 	};
 	const Vector contact = obstruction.vecEndPos;
 	const float normalNudge = 3.0f;
