@@ -2042,6 +2042,8 @@ namespace
 		return point[0] * dirX + point[2] * dirZ;
 	}
 
+	float DirectLineOffset(const float *point, float dirX, float dirZ);
+
 	float DirectLineOffset(const float *point, float dirX, float dirZ)
 	{
 		return -dirZ * point[0] + dirX * point[2];
