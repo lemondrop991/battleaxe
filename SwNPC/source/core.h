@@ -119,6 +119,7 @@ private:
 	int m_localDetourIndex;
 	int m_localDetourPathIndex;
 	Vector m_localDetourGoal;
+	float m_localDetourUntil;
 	float m_navHullCheckTime;
 	float m_localDetourRetryTime;
 	swdrop::State m_drop;
