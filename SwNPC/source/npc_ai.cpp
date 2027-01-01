@@ -1448,7 +1448,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
 	{
 		m_navPathCount = 0;
-		m_navCorridor.Reset();
 		m_drop.active = false;
 		m_jump.active = false;
 		m_navMeshMove = false;
@@ -1468,7 +1467,6 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 		m_navPathTime = -1.0f;
 		m_navPathCount = 0;
 		m_navPathIndex = 1;
-		m_navCorridor.Reset();
 	}
 	if (NavigateByMesh(targetOrigin))
 		return true;
@@ -1488,25 +1486,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	const Vector foot = GetBottomOrigin(m_iEntity);
 	const bool grounded = (pev->flags & FL_ONGROUND) != 0;
 
-	// Feed the actual post-PUSHSTEP position back into the Detour corridor.
-	// A target that moved materially or a position no longer on the saved
-	// corridor invalidates only this walking plan; jump/drop states own their
-	// own movement and deliberately bypass this update.
-	if (!m_drop.active && !m_jump.active &&
-		m_navPathCount > 0 && m_navCorridor.count > 0)
-	{
-		const float targetDx = targetOrigin.x - m_navCorridor.target.x;
-		const float targetDy = targetOrigin.y - m_navCorridor.target.y;
-		const swnav::Point actual = { foot.x, foot.y, foot.z };
-		if (targetDx * targetDx + targetDy * targetDy > 48.0f * 48.0f ||
-			!g_navMesh.UpdatePathCorridor(m_navCorridor, actual, 24.0f))
-		{
-			m_navCorridor.Reset();
-			m_navPathCount = 0;
-			m_navPathIndex = 1;
-			m_navPathTime = gpGlobals->time;
-		}
-	}
 
 	if (m_drop.active && m_navPathCount == 0)
 		m_drop.active = false;
@@ -1552,7 +1531,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			m_jump.active = false;
 			m_navPathCount = 0;
 			m_navPathIndex = 1;
-			m_navCorridor.Reset();
 			m_navPathTime = gpGlobals->time + 0.1f;
 		}
 		else if (result == swjump::CANCEL)
@@ -1562,7 +1540,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			m_npcAS &= ~ASC_JUMP;
 			m_navPathCount = 0;
 			m_navPathIndex = 1;
-			m_navCorridor.Reset();
 			m_navPathTime = -1.0f;
 			// Avoid immediately selecting the same failed off-mesh edge again.
 			// Use the ordinary route while the failed jump link is cooling down.
@@ -1652,13 +1629,15 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			const bool searchDrop = m_dropSearchTime <= gpGlobals->time && grounded;
 			const bool searchJump = m_jumpSearchTime <= gpGlobals->time && grounded &&
 				!(pev->flags & FL_DUCKING) && !m_crouchAction;
-			// Direct BSP polygons are already restricted to collision-free
-			// crouched-player origin space. Do not add a second waypoint offset.
-			const float cornerClearance = 0.0f;
+			const float hullRadius = fmaxf(
+				fmaxf(fabsf(pev->mins.x), fabsf(pev->maxs.x)),
+				fmaxf(fabsf(pev->mins.y), fabsf(pev->maxs.y)));
+			const float cornerClearance = NavMeshCornerClearance() +
+				fmaxf(0.0f, hullRadius - 16.0f);
 			swnav::DropInfo drop;
 			const int count = g_navMesh.FindRoute(start, goal, m_navPath, 32,
 				cornerClearance, searchDrop ? FindNPCDropLanding : 0,
-				m_iEntity, 0, &drop, &m_navCorridor);
+				m_iEntity, 0, &drop);
 			if (count >= 2)
 				m_navPathCount = count;
 
@@ -1667,7 +1646,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				const float approach = GetDistance2D(foot,
 					Vector(drop.takeoff.x, drop.takeoff.y, foot.z));
 				const float speed = pev->maxspeed > 50.0f ? pev->maxspeed : 50.0f;
-				m_navCorridor.Reset(); // A committed fall is not a walking corridor.
 				m_drop.active = true;
 				m_drop.leaving = false;
 				m_drop.takeoff = drop.takeoff;
@@ -1707,7 +1685,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 					for (int point = 0; point < jumpCount; point++)
 						m_navPath[point] = jumpPath[point];
 					m_navPathCount = jumpCount;
-					m_navCorridor.Reset(); // Jump pathpoints are handled by the ballistic state.
 					m_drop.active = false;
 					m_jump.active = true;
 					m_jump.launched = false;
@@ -1869,7 +1846,6 @@ void NPC::CheckStuck(float oldSpeed)
 	// stuck recovery invalidates the current route and replans; walls are not gaps.
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
-	m_navCorridor.Reset();
 	m_navMeshMove = false;
 	if (m_directMove)
 	{
