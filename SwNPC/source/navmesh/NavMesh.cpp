@@ -7005,11 +7005,13 @@ namespace swnav
 
 	static float PointEdgeDistance2D(const Point &point, const Point &a, const Point &b);
 
-	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const
+	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial, PathCorridor *corridor) const
 	{
 		// Retained for source/API compatibility. Agent clearance is baked into
 		// the navmesh geometry; a post-funnel offset would leave its corridor.
 		(void)cornerClearance;
+		if (corridor)
+			corridor->Reset();
 		if (partial)
 			*partial = false;
 
@@ -7046,6 +7048,16 @@ namespace swnav
 				*partial = true;
 
 			m_query->closestPointOnPoly(polys[numPolys - 1], to, nearTo, 0);
+		}
+
+		if (corridor && numPolys <= PathCorridor::MAX_POLYGONS)
+		{
+			corridor->count = numPolys;
+			for (int i = 0; i < numPolys; i++)
+				corridor->polygons[i] = static_cast<unsigned long long>(polys[i]);
+			corridor->position = ToGold(nearFrom);
+			corridor->target = ToGold(nearTo);
+			corridor->partial = partial ? *partial : (polys[numPolys - 1] != goalRef);
 		}
 
 		float straight[64 * 3];
@@ -7156,6 +7168,124 @@ namespace swnav
 		if (truncated && partial)
 			*partial = true;
 		return written;
+	}
+
+	// Merge the polygons visited by moveAlongSurface into the front of a
+	// stored corridor. This is the start-moved operation used by Detour's
+	// dtPathCorridor, kept local because this project vendors Detour without
+	// the DetourCrowd helper class.
+	static int MergePathCorridorStartMoved(unsigned long long *path, int pathCount,
+		int maxPath, const unsigned long long *visited, int visitedCount)
+	{
+		if (!path || !visited || pathCount <= 0 || visitedCount <= 0 ||
+			maxPath <= 0 || visitedCount > maxPath)
+			return 0;
+
+		int furthestPath = -1;
+		int furthestVisited = -1;
+		for (int i = pathCount - 1; i >= 0; i--)
+		{
+			bool found = false;
+			for (int j = visitedCount - 1; j >= 0; j--)
+			{
+				if (path[i] == visited[j])
+				{
+					furthestPath = i;
+					furthestVisited = j;
+					found = true;
+					break;
+				}
+			}
+			if (found)
+				break;
+		}
+
+		if (furthestPath < 0 || furthestVisited < 0)
+			return 0;
+
+		const int required = visitedCount - furthestVisited;
+		const int original = furthestPath + 1 < pathCount ?
+			furthestPath + 1 : pathCount;
+		int remaining = pathCount - original;
+		if (required + remaining > maxPath)
+			remaining = maxPath - required;
+		if (remaining < 0)
+			return 0;
+
+		if (remaining > 0)
+			memmove(path + required, path + original,
+				static_cast<size_t>(remaining) * sizeof(unsigned long long));
+		for (int i = 0; i < required; i++)
+			path[i] = visited[visitedCount - 1 - i];
+		return required + remaining;
+	}
+
+	bool NavMesh::UpdatePathCorridor(PathCorridor &corridor,
+		const Point &actualPosition, float maxDeviation) const
+	{
+		if (!IsLoaded() || !m_query || corridor.count <= 0 ||
+			corridor.count > PathCorridor::MAX_POLYGONS ||
+			maxDeviation < 0.0f)
+			return false;
+
+		unsigned long long path[PathCorridor::MAX_POLYGONS];
+		memcpy(path, corridor.polygons,
+			static_cast<size_t>(corridor.count) * sizeof(unsigned long long));
+		const dtPolyRef startRef = static_cast<dtPolyRef>(path[0]);
+		const dtQueryFilter filter;
+		if (!startRef || !m_query->isValidPolyRef(startRef, &filter))
+			return false;
+
+		const float goldStart[3] = {
+			corridor.position.x, corridor.position.y, corridor.position.z
+		};
+		const float goldActual[3] = {
+			actualPosition.x, actualPosition.y, actualPosition.z
+		};
+		float start[3], desired[3], result[3];
+		ToRecast(goldStart, start);
+		ToRecast(goldActual, desired);
+
+		const int MAX_VISITED = 32;
+		dtPolyRef visited[MAX_VISITED];
+		int visitedCount = 0;
+		const dtStatus status = m_query->moveAlongSurface(startRef, start,
+			desired, &filter, result, visited, &visitedCount, MAX_VISITED);
+		if (dtStatusFailed(status) || (status & DT_BUFFER_TOO_SMALL) ||
+			visitedCount <= 0 || visitedCount > MAX_VISITED)
+			return false;
+
+		unsigned long long visitedRefs[MAX_VISITED];
+		for (int i = 0; i < visitedCount; i++)
+			visitedRefs[i] = static_cast<unsigned long long>(visited[i]);
+		const int newCount = MergePathCorridorStartMoved(path, corridor.count,
+			PathCorridor::MAX_POLYGONS, visitedRefs, visitedCount);
+		if (newCount <= 0)
+			return false;
+
+		// moveAlongSurface supplies the collision-constrained X/Z position.
+		// Re-sample height on the first polygon to keep sloped floors accurate.
+		const dtPolyRef newStartRef = static_cast<dtPolyRef>(path[0]);
+		if (!m_query->isValidPolyRef(newStartRef, &filter))
+			return false;
+		float height = result[1];
+		if (dtStatusSucceed(m_query->getPolyHeight(newStartRef, result, &height)))
+			result[1] = height;
+
+		const Point projected = ToGold(result);
+		const float dx = projected.x - actualPosition.x;
+		const float dy = projected.y - actualPosition.y;
+		const float dz = projected.z - actualPosition.z;
+		if (dx * dx + dy * dy + dz * dz > maxDeviation * maxDeviation)
+			return false;
+
+		memcpy(corridor.polygons, path,
+			static_cast<size_t>(newCount) * sizeof(unsigned long long));
+		for (int i = newCount; i < PathCorridor::MAX_POLYGONS; i++)
+			corridor.polygons[i] = 0;
+		corridor.count = newCount;
+		corridor.position = projected;
+		return true;
 	}
 
 	bool NavMesh::RandomPointAround(const Point &centre, float radius, Point &out) const
@@ -7282,10 +7412,13 @@ namespace swnav
 
 	int NavMesh::FindRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 		float cornerClearance, DropLandingTest landingTest, void *context,
-		bool *partial, DropInfo *drop) const
+		bool *partial, DropInfo *drop, PathCorridor *corridor) const
 	{
+		if (corridor)
+			corridor->Reset();
 		bool walkPartial = false;
-		const int walkCount = FindPath(start, goal, out, maxPoints, cornerClearance, &walkPartial);
+		const int walkCount = FindPath(start, goal, out, maxPoints,
+			cornerClearance, &walkPartial, corridor);
 		if (partial)
 			*partial = walkPartial;
 		if (drop)
@@ -7482,6 +7615,8 @@ namespace swnav
 			return walkCount;
 		for (size_t i = 0; i < best.size(); i++)
 			out[i] = best[i];
+		if (corridor)
+			corridor->Reset(); // A drop route is not an ordinary walking corridor.
 		*drop = chosen;
 		if (partial)
 			*partial = !bestComplete;
