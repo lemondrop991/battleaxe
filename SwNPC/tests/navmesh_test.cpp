@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <math.h>
+#include <cfloat>
 #include <stdio.h>
 #include <string.h>
 #include <string>

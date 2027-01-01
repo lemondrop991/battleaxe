@@ -6683,6 +6683,8 @@ namespace swnav
 		}
 	}
 
+	static float PointEdgeDistance2D(const Point &point, const Point &a, const Point &b);
+
 	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const
 	{
 		if (partial)
@@ -6731,7 +6733,6 @@ namespace swnav
 			maxPoints < 64 ? maxPoints : 64, 0);
 
 		PathPoint basePoints[64];
-		static float PointEdgeDistance2D(const Point &point, const Point &a, const Point &b);
 		const auto adjustCorner = [this, &filter, cornerClearance](const Point &base,
 			dtPolyRef primaryRef, dtPolyRef secondaryRef, Point &adjusted)
 		{
