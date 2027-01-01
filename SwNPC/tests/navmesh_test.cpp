@@ -5,6 +5,7 @@
 #include "../source/push_plan.h"
 #include "../source/jump_move.h"
 #include "../source/step_move.h"
+#include "../source/navmesh/LocalDetour.h"
 
 #include <algorithm>
 #include <math.h>
@@ -1382,6 +1383,39 @@ static void RunKeepOutTests()
 		"keep out: a player who crossed over gets a new spot");
 }
 
+static void RunLocalDetourTests(void)
+{
+	swlocal::Graph graph;
+	const int start = swlocal::AddNode(graph, swlocal::Node{ 0, 0, 0 });
+	const int goal = swlocal::AddNode(graph, swlocal::Node{ 10, 0, 0 });
+	const int upperA = swlocal::AddNode(graph, swlocal::Node{ 2, 5, 0 });
+	const int upperB = swlocal::AddNode(graph, swlocal::Node{ 8, 5, 0 });
+	const int lowerA = swlocal::AddNode(graph, swlocal::Node{ 2, -2, 0 });
+	const int lowerB = swlocal::AddNode(graph, swlocal::Node{ 8, -2, 0 });
+
+	// There is deliberately no direct start-to-goal connection.
+	swlocal::AddConnection(graph, start, upperA);
+	swlocal::AddConnection(graph, upperA, upperB);
+	swlocal::AddConnection(graph, upperB, goal);
+	swlocal::AddConnection(graph, start, lowerA);
+	swlocal::AddConnection(graph, lowerA, lowerB);
+	swlocal::AddConnection(graph, lowerB, goal);
+
+	int path[swlocal::MAX_NODES];
+	const int count = swlocal::FindShortestPath(graph, start, goal,
+		path, swlocal::MAX_NODES);
+	Check(count == 4 && path[0] == start && path[1] == lowerA &&
+		path[2] == lowerB && path[3] == goal,
+		"local detour graph: chooses the shortest collision-validated side");
+
+	swlocal::Graph disconnected;
+	const int isolatedStart = swlocal::AddNode(disconnected, swlocal::Node{ 0, 0, 0 });
+	const int isolatedGoal = swlocal::AddNode(disconnected, swlocal::Node{ 10, 0, 0 });
+	Check(swlocal::FindShortestPath(disconnected, isolatedStart, isolatedGoal,
+		path, swlocal::MAX_NODES) == 0,
+		"local detour graph: rejects an unconnected obstruction");
+}
+
 int main(int argc, char **argv)
 {
 	RunWaterTests();
@@ -1392,6 +1426,7 @@ int main(int argc, char **argv)
 	RunDirectEdgeStitchTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
+	RunLocalDetourTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();
