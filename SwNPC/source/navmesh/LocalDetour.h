@@ -8,7 +8,7 @@
 
 namespace swlocal
 {
-	enum { MAX_NODES = 12 };
+	enum { MAX_NODES = 8 };
 
 	struct Node
 	{
