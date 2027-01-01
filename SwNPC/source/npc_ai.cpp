@@ -292,7 +292,7 @@ namespace
 				continue;
 
 			int coverage = 0;
-			for (int sample = 0; sample < 5; sample++)
+			for (int sample = 0; sample < 3; sample++)
 			{
 				if (sampleX[sample] >= mins.x && sampleX[sample] <= maxs.x &&
 					sampleY[sample] >= mins.y && sampleY[sample] <= maxs.y)
@@ -1358,9 +1358,8 @@ bool NPC::BuildLocalDetour(const Vector &destination, const TraceResult &obstruc
 	const float halfX = fmaxf(fabsf(pev->mins.x), fabsf(pev->maxs.x));
 	const float halfY = fmaxf(fabsf(pev->mins.y), fabsf(pev->maxs.y));
 	const float tangentStep = fmaxf(16.0f, fmaxf(halfX, halfY) + 8.0f);
-	const float tangentDistances[5] = {
-		tangentStep, tangentStep * 2.0f, tangentStep * 3.0f,
-		tangentStep * 5.0f, tangentStep * 8.0f
+	const float tangentDistances[3] = {
+		tangentStep, tangentStep * 2.0f, tangentStep * 4.0f
 	};
 	const Vector contact = obstruction.vecEndPos;
 	const float normalNudge = 3.0f;
