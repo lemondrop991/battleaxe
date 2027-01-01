@@ -9,11 +9,9 @@ enum NPCJumpDiagnosticState
 	NPC_JUMP_DIAG_IDLE = 0,
 	NPC_JUMP_DIAG_NO_LINKS,
 	NPC_JUMP_DIAG_NO_ROUTE,
-	NPC_JUMP_DIAG_WALK_ROUTE,
 	NPC_JUMP_DIAG_ROUTE_READY,
 	NPC_JUMP_DIAG_COMMIT_BLOCKED,
 	NPC_JUMP_DIAG_LAUNCHED,
-	NPC_JUMP_DIAG_WALKING,
 	NPC_JUMP_DIAG_LANDED,
 	NPC_JUMP_DIAG_CANCELLED
 };
@@ -134,8 +132,6 @@ void NPC::ResetNPC(void)
 	m_destOrigin = nullvec;
 	m_moveSpeed = 0.0f;
 	m_jumpAction = false;
-	m_jumpGroundSpeedScale = 1.0f;
-	m_jumpSpeedSamples = 0;
 
 	m_deadActionTime = -1.0f;
 	m_changeActionTime = -1.0f;
@@ -806,14 +802,17 @@ void NPC::MoveAction(void)
 		return;
 	}
 
-	const Vector vecMove = m_destOrigin - pev->origin;
-	Vector vecAng;
-	VEC_TO_ANGLES(vecMove, vecAng);
-	vecAng = Vector(0.0f, vecAng.y, 0.0f);
-	Vector vecFwd;
-	UTIL_MakeVectorsPrivate(vecAng, vecFwd, null, null);
-	pev->velocity.x = vecFwd.x * m_moveSpeed;
-	pev->velocity.y = vecFwd.y * m_moveSpeed;
+	if (!(m_jump.active && m_jump.launched))
+	{
+		const Vector vecMove = m_destOrigin - pev->origin;
+		Vector vecAng;
+		VEC_TO_ANGLES(vecMove, vecAng);
+		vecAng = Vector(0.0f, vecAng.y, 0.0f);
+		Vector vecFwd;
+		UTIL_MakeVectorsPrivate(vecAng, vecFwd, null, null);
+		pev->velocity.x = vecFwd.x * m_moveSpeed;
+		pev->velocity.y = vecFwd.y * m_moveSpeed;
+	}
 
 	Vector crouchSize = m_npcSize[1];
 	const swnav::Point bboxMins = {
@@ -1476,24 +1475,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	const Vector foot = GetBottomOrigin(m_iEntity);
 	const bool grounded = (pev->flags & FL_ONGROUND) != 0;
 
-	// On every grounded navmesh think, read the engine's post-physics
-	// horizontal velocity against the last commanded speed. This is per-NPC
-	// and available before jump-route selection or takeoff.
-	if (grounded && !m_jump.launched && pev->speed >= 50.0f)
-	{
-		const float actualSpeed = GetDistance2D(pev->velocity);
-		const float ratio = actualSpeed / pev->speed;
-		if (ratio >= 0.35f && ratio <= 1.15f)
-		{
-			float scale = ratio > 1.0f ? 1.0f : ratio;
-			if (m_jumpSpeedSamples == 0)
-				m_jumpGroundSpeedScale = scale;
-			else
-				m_jumpGroundSpeedScale = m_jumpGroundSpeedScale * 0.65f + scale * 0.35f;
-			if (m_jumpSpeedSamples < 1000)
-				m_jumpSpeedSamples++;
-		}
-	}
 
 	if (m_drop.active && m_navPathCount == 0)
 		m_drop.active = false;
@@ -1530,24 +1511,30 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			grounded, pev->velocity.z, wanted, gpGlobals->time);
 		if (result == swjump::LANDED)
 		{
-			if (!m_jump.walk && !m_jump.landingPushed)
+			const float landingDistance = GetDistance2D(foot,
+				Vector(m_jump.landing.x, m_jump.landing.y, foot.z));
+			if (!m_jump.landingPushed && landingDistance <= 64.0f)
 				PushJumpLandingBlockers(m_iEntity, pev->origin);
 			m_jumpDiagnosticState = NPC_JUMP_DIAG_LANDED;
 			m_npcAS &= ~ASC_JUMP;
 			m_jump.active = false;
-			m_navPathTime = gpGlobals->time + 0.5f;
+			m_navPathCount = 0;
+			m_navPathIndex = 1;
+			m_navPathTime = gpGlobals->time + 0.1f;
 		}
 		else if (result == swjump::CANCEL)
 		{
 			m_jumpDiagnosticState = NPC_JUMP_DIAG_CANCELLED;
 			m_jump.active = false;
 			m_npcAS &= ~ASC_JUMP;
+			m_navPathCount = 0;
+			m_navPathIndex = 1;
 			m_navPathTime = -1.0f;
 			m_jumpSearchTime = gpGlobals->time + 0.5f;
 		}
 	}
 
-	if (m_jump.active && m_jump.launched && !m_jump.walk)
+	if (m_jump.active && m_jump.launched)
 		HoldZone(this, Vector(m_jump.landing.x, m_jump.landing.y, 0.0f),
 			pev->maxs.x + 8.0f, m_jump.landing.z);
 
@@ -1669,7 +1656,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				bool jumpPartial = false;
 				const int jumpCount = gravity > 1.0f ?
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
-						cornerClearance, m_jumpMaxSpeed * m_jumpGroundSpeedScale * NavMeshJumpMaxSpeedScale(),
+						cornerClearance, fminf(m_jumpMaxSpeed, pev->maxspeed) * NavMeshJumpMaxSpeedScale(),
 						NavMeshJumpVelocity(),
 						gravity, baselineLength, &jumpPartial, &jump, &m_jumpDiagnostics) : 0;
 				if (gravity <= 1.0f)
@@ -1677,21 +1664,18 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				// Don't select a jump landing on actors who have nowhere safe to move.
 				std::vector<Blocker> blockers;
 				const bool jumpRouteFound = jump.used && jumpCount >= 2;
-				bool landingSafe = jumpRouteFound && jump.walk;
-				if (jumpRouteFound && !jump.walk)
-					landingSafe = PlanLandingPush(m_iEntity,
-						Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers);
+				const bool landingSafe = jumpRouteFound && PlanLandingPush(m_iEntity,
+					Vector(jump.landing.x, jump.landing.y, jump.landing.z - pev->mins.z), blockers);
 				if (jumpRouteFound && landingSafe)
 				{
-					m_jumpDiagnosticState = jump.walk ? NPC_JUMP_DIAG_WALK_ROUTE : NPC_JUMP_DIAG_ROUTE_READY;
+					m_jumpDiagnosticState = NPC_JUMP_DIAG_ROUTE_READY;
 					for (int point = 0; point < jumpCount; point++)
 						m_navPath[point] = jumpPath[point];
 					m_navPathCount = jumpCount;
 					m_drop.active = false;
 					m_jump.active = true;
 					m_jump.launched = false;
-					m_jump.landingPushed = jump.walk;
-					m_jump.walk = jump.walk;
+					m_jump.landingPushed = false;
 					m_jump.takeoff = jump.takeoff;
 					m_jump.landing = jump.landing;
 					m_jump.goal.x = targetOrigin.x;
@@ -1741,80 +1725,64 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
 	float navigationSpeed = pev->maxspeed;
-	if (m_jump.active && !m_jump.launched && !m_jump.walk)
+	if (m_jump.active && !m_jump.launched)
 	{
+		// Approach at a speed the 10 Hz navigation update can reliably observe.
+		// Launch state, not the path index, owns the takeoff trigger.
+		destination = Vector(m_jump.takeoff.x, m_jump.takeoff.y, m_jump.takeoff.z + 36.0f);
 		const float distanceToTakeoff = GetDistance2D(foot,
 			Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z));
-		const float approachSpeed = fmaxf(24.0f, distanceToTakeoff * 2.0f);
-		navigationSpeed = fminf(navigationSpeed, approachSpeed);
-	}
-	if (m_jump.active && next.jump)
-	{
-		if (!m_jump.launched)
+		navigationSpeed = fminf(navigationSpeed, fmaxf(32.0f, distanceToTakeoff * 2.0f));
+
+		const swnav::Point actualTakeoff = { foot.x, foot.y, foot.z };
+		const float maxJumpSpeed = fminf(m_jumpMaxSpeed, pev->maxspeed) * NavMeshJumpMaxSpeedScale();
+		float launchSpeed = 0.0f, flightTime = 0.0f;
+		const bool atTakeoff = grounded && fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
+			distanceToTakeoff <= 48.0f;
+		const bool launchReachable = atTakeoff &&
+			swjump::CalculateHorizontalSpeed(actualTakeoff, m_jump.landing,
+				NavMeshJumpVelocity(), CVAR_GET_FLOAT("sv_gravity") * pev->gravity,
+				maxJumpSpeed, launchSpeed, flightTime);
+		if (launchReachable)
 		{
-			destination = Vector(m_jump.takeoff.x, m_jump.takeoff.y, m_jump.takeoff.z + 36.0f);
-			const bool atTakeoff = (pev->flags & FL_ONGROUND) &&
-				fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
-				GetDistance2D(foot, Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z)) < 12.0f;
-			if (atTakeoff && !m_jump.walk)
-			{
-				const float frictionScale = m_jumpGroundSpeedScale < 0.35f ?
-					0.35f : m_jumpGroundSpeedScale;
-				const float requiredCommandSpeed = m_jump.horizontalSpeed / frictionScale;
-				const float commandSpeedLimit = m_jumpMaxSpeed * NavMeshJumpMaxSpeedScale();
-				if (requiredCommandSpeed * 1.05f > commandSpeedLimit)
-				{
-					// Ground friction changed the available speed while approaching.
-					// Do not walk off the ledge; recalculate with the measured limit.
-					m_jump.active = false;
-					m_jumpDiagnosticState = NPC_JUMP_DIAG_COMMIT_BLOCKED;
-					m_npcAS &= ~ASC_JUMP;
-					m_jumpSearchTime = gpGlobals->time + 0.1f;
-					m_navPathTime = -1.0f;
-					m_navPathCount = 0;
-					m_destOrigin = pev->origin;
-					m_moveSpeed = 0.0f;
-					return true;
-				}
-			}
 			std::vector<Blocker> blockers;
-			bool launchReady = atTakeoff;
-			if (atTakeoff && !m_jump.walk && !PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
+			if (!PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
 				m_jump.landing.z - pev->mins.z), blockers))
 			{
-				// Keep the committed route and wait for transient landing blockers
-				// to move. The state deadline remains the final timeout.
 				m_jumpDiagnosticState = NPC_JUMP_DIAG_COMMIT_BLOCKED;
 				destination = pev->origin;
 				navigationSpeed = 0.0f;
-				launchReady = false;
 			}
-			if (launchReady)
+			else
 			{
-				m_jump.launched = true;
-				m_jumpDiagnosticState = m_jump.walk ? NPC_JUMP_DIAG_WALKING : NPC_JUMP_DIAG_LAUNCHED;
-				if (!m_jump.walk)
+				const float dx = m_jump.landing.x - foot.x;
+				const float dy = m_jump.landing.y - foot.y;
+				const float distance = sqrtf(dx * dx + dy * dy);
+				if (distance > 0.01f)
 				{
+					m_jump.horizontalSpeed = launchSpeed;
+					m_jump.launched = true;
+					m_jump.launchTime = gpGlobals->time;
+					m_jump.deadline = gpGlobals->time + flightTime + 3.0f;
+					m_jumpDiagnosticState = NPC_JUMP_DIAG_LAUNCHED;
 					StartPlayerPushes(blockers);
 					HoldZone(this, Vector(m_jump.landing.x, m_jump.landing.y, 0.0f),
 						pev->maxs.x + 8.0f, m_jump.landing.z);
+					pev->velocity.x = dx / distance * launchSpeed;
+					pev->velocity.y = dy / distance * launchSpeed;
 					pev->velocity.z = NavMeshJumpVelocity();
 					pev->flags &= ~FL_ONGROUND;
 					pev->groundentity = null;
+					m_npcAS |= ASC_JUMP;
 				}
 			}
 		}
-		if (m_jump.launched)
-		{
-			destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
-			if (!m_jump.walk)
-			{
-				const float frictionScale = m_jumpGroundSpeedScale < 0.35f ?
-					0.35f : m_jumpGroundSpeedScale;
-				navigationSpeed = m_jump.horizontalSpeed / frictionScale;
-				m_npcAS |= ASC_JUMP;
-			}
-		}
+	}
+	else if (m_jump.active && m_jump.launched)
+	{
+		// Apply horizontal velocity once at takeoff, then keep the arc ballistic.
+		destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
+		navigationSpeed = m_jump.horizontalSpeed;
 	}
 
 	if (!m_navMeshMove)
@@ -1826,7 +1794,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
-	if (m_jump.active && next.jump)
+	if (m_jump.active)
 		m_crouchAction = false;
 
 	const bool arrived = !m_drop.active && !m_jump.active &&
@@ -1858,16 +1826,7 @@ void NPC::CheckStuck(float oldSpeed)
 		m_dropSearchTime = gpGlobals->time + 5.0f;
 	}
 	if (m_jump.active)
-	{
-		if (m_jump.launched)
-			return; // A committed jump must finish before stuck recovery can reset it.
-		const float takeoffDistance = GetDistance2D(pev->origin,
-			Vector(m_jump.takeoff.x, m_jump.takeoff.y, pev->origin.z));
-		if (takeoffDistance < 64.0f)
-			return; // Preserve the slowed final approach; the jump deadline still applies.
-		m_jump.active = false;
-		m_jumpSearchTime = gpGlobals->time + 5.0f;
-	}
+		return; // Let the jump-state deadline expire a committed approach or flight.
 
 	// BSP walls are resolved with step-up and axis sliding. If fully blocked,
 	// stuck recovery invalidates the current route and replans; walls are not gaps.
@@ -2271,23 +2230,21 @@ void NPC::DebugModeMsg(void)
 	{
 	case NPC_JUMP_DIAG_NO_LINKS: jumpState = "no links"; break;
 	case NPC_JUMP_DIAG_NO_ROUTE: jumpState = "route rejected"; break;
-	case NPC_JUMP_DIAG_WALK_ROUTE: jumpState = "walk route"; break;
 	case NPC_JUMP_DIAG_ROUTE_READY: jumpState = "jump planned"; break;
 	case NPC_JUMP_DIAG_COMMIT_BLOCKED: jumpState = "commit blocked"; break;
 	case NPC_JUMP_DIAG_LAUNCHED: jumpState = "jump launched"; break;
-	case NPC_JUMP_DIAG_WALKING: jumpState = "walking gap"; break;
 	case NPC_JUMP_DIAG_LANDED: jumpState = "landed"; break;
 	case NPC_JUMP_DIAG_CANCELLED: jumpState = "cancelled"; break;
 	default: break;
 	}
 	_snprintf(panel[3], sizeof(panel[3]) - 1,
-		"Enemy vis: %s | Pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f\nNav: %s %d polys | Path %d/%d | Jump %s L%d W%d S%d A%d D%d R%.0f",
+		"Enemy vis: %s | Pos: %.0f %.0f %.0f | Memory: %.0f %.0f %.0f\nNav: %s %d polys | Path %d/%d | Jump %s L%d S%d A%d D%d R%.0f",
 		!FNullEnt(m_enemy) && IsEnemyViewable(m_enemy) ? "yes" : "no",
 		enemyOrigin.x, enemyOrigin.y, enemyOrigin.z,
 		m_lastEnemyOrigin.x, m_lastEnemyOrigin.y, m_lastEnemyOrigin.z,
 		g_navMesh.IsLoaded() ? "ready" : "missing", g_navMesh.PolyCount(),
 		m_navPathIndex, m_navPathCount, jumpState, m_jumpDiagnostics.totalLinks,
-		m_jumpDiagnostics.walkableLinks, m_jumpDiagnostics.speedRejected,
+		m_jumpDiagnostics.speedRejected,
 		m_jumpDiagnostics.approachRejected, m_jumpDiagnostics.landingRejected,
 		m_jumpDiagnostics.highestRequiredSpeed);
 
