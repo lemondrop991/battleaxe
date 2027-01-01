@@ -6744,6 +6744,7 @@ namespace swnav
 			{
 				Point a, b;
 				float inwardX, inwardY;
+				dtPolyRef polygon;
 			};
 			std::vector<BoundarySegment> boundaries;
 			std::vector<BoundarySegment> walls;
@@ -6776,6 +6777,7 @@ namespace swnav
 					BoundarySegment edge;
 					edge.a = ToGold(&segments[segment * 6]);
 					edge.b = ToGold(&segments[segment * 6 + 3]);
+					edge.polygon = ref;
 					const float middleX = (edge.a.x + edge.b.x) * 0.5f;
 					const float middleY = (edge.a.y + edge.b.y) * 0.5f;
 					float inwardX = centre.x - middleX;
@@ -6824,7 +6826,7 @@ namespace swnav
 
 			const float requiredClearance = 16.0f +
 				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
-			const float searchRadius = fminf(96.0f, fmaxf(48.0f, requiredClearance * 1.5f));
+			const float searchRadius = fminf(64.0f, fmaxf(32.0f, requiredClearance));
 			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
 			float baseMinimum = FLT_MAX;
 			for (size_t wall = 0; wall < walls.size(); wall++)
@@ -6840,7 +6842,7 @@ namespace swnav
 				return;
 
 			bool selected = false;
-			float bestMinimum = -1.0f;
+			float bestDeficit = FLT_MAX;
 			float bestMoveSquared = FLT_MAX;
 			Point best = base;
 			for (int y = -searchSteps; y <= searchSteps; y++)
@@ -6854,52 +6856,63 @@ namespace swnav
 						continue;
 
 					const float requested[3] = { base.x + offsetX, base.y + offsetY, base.z };
-					float recast[3], projected[3];
-					ToRecast(requested, recast);
-					bool overPolygon = false;
-					if (dtStatusFailed(m_query->closestPointOnPoly(primaryRef,
-						recast, projected, &overPolygon)) || !overPolygon)
-						continue;
-					const Point candidate = ToGold(projected);
-					if (fabsf(candidate.x - requested[0]) > 1.0f ||
-						fabsf(candidate.y - requested[1]) > 1.0f)
-						continue;
-
-					// Keep the NPC origin just inside every support edge. The hull
-					// itself may still overhang an open ledge.
-					float boundaryMargin = FLT_MAX;
-					for (size_t edge = 0; edge < boundaries.size(); edge++)
+					for (int polygon = 0; polygon < 2; polygon++)
 					{
-						const float distance = PointEdgeDistance2D(candidate,
-							boundaries[edge].a, boundaries[edge].b);
-						if (distance < boundaryMargin)
-							boundaryMargin = distance;
-					}
-					if (boundaryMargin < 1.0f)
-						continue;
+						const dtPolyRef candidateRef = inspect[polygon];
+						if (!candidateRef)
+							continue;
+						float recast[3], projected[3];
+						ToRecast(requested, recast);
+						bool overPolygon = false;
+						if (dtStatusFailed(m_query->closestPointOnPoly(candidateRef,
+							recast, projected, &overPolygon)) || !overPolygon)
+							continue;
+						const Point candidate = ToGold(projected);
+						if (fabsf(candidate.x - requested[0]) > 1.0f ||
+							fabsf(candidate.y - requested[1]) > 1.0f)
+							continue;
 
-					float minimumWallDistance = FLT_MAX;
-					for (size_t wall = 0; wall < walls.size(); wall++)
-					{
-						const float distance = PointEdgeDistance2D(candidate,
-							walls[wall].a, walls[wall].b);
-						if (distance < minimumWallDistance)
-							minimumWallDistance = distance;
-					}
+						// Stay on the support side of the polygon the candidate
+						// actually occupies. Sitting on a ledge edge is valid.
+						bool supported = true;
+						for (size_t edge = 0; edge < boundaries.size(); edge++)
+						{
+							if (boundaries[edge].polygon != candidateRef)
+								continue;
+							const float middleX = (boundaries[edge].a.x + boundaries[edge].b.x) * 0.5f;
+							const float middleY = (boundaries[edge].a.y + boundaries[edge].b.y) * 0.5f;
+							const float inward = (candidate.x - middleX) * boundaries[edge].inwardX +
+								(candidate.y - middleY) * boundaries[edge].inwardY;
+							if (inward < -0.5f)
+							{
+								supported = false;
+								break;
+							}
+						}
+						if (!supported)
+							continue;
 
-					// Change the funnel point only when this candidate reaches
-					// the requested hull clearance. Among safe points, take the
-					// smallest displacement; do not optimize toward the middle
-					// of a multi-wall corner.
-					const bool safe = minimumWallDistance + 0.01f >= requiredClearance;
-					if (safe && (!selected || moveSquared < bestMoveSquared ||
-						(fabsf(moveSquared - bestMoveSquared) <= 0.01f &&
-						minimumWallDistance > bestMinimum)))
-					{
-						selected = true;
-						bestMinimum = minimumWallDistance;
-						bestMoveSquared = moveSquared;
-						best = candidate;
+						float minimumWallDistance = FLT_MAX;
+						for (size_t wall = 0; wall < walls.size(); wall++)
+						{
+							const float distance = PointEdgeDistance2D(candidate,
+								walls[wall].a, walls[wall].b);
+							if (distance < minimumWallDistance)
+								minimumWallDistance = distance;
+						}
+						const float deficit = fmaxf(0.0f, requiredClearance - minimumWallDistance);
+						// Minimize movement once clearance is achieved. If the
+						// corridor cannot fit the requested clearance, improve the
+						// nearest wall distance with minimal movement instead of centering.
+						if (!selected || deficit < bestDeficit - 0.01f ||
+							(fabsf(deficit - bestDeficit) <= 0.01f &&
+							moveSquared < bestMoveSquared))
+						{
+							selected = true;
+							bestDeficit = deficit;
+							bestMoveSquared = moveSquared;
+							best = candidate;
+						}
 					}
 				}
 			}
@@ -6918,9 +6931,8 @@ namespace swnav
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
 
-			// Keep the funnel point unless a nearby candidate can meet the
-			// hull clearance with the smallest possible displacement. Ledge
-			// edges constrain support but are not treated as walls.
+			// Make only the smallest wall-clearance correction in either adjacent
+			// polygon. Ledge support remains one-sided so the path can hug its edge.
 			if (i > 0 && i < count - 1 && refs[i])
 			{
 				Point adjusted;
