@@ -114,6 +114,13 @@ private:
 	int m_navPathCount;
 	int m_navPathIndex;
 	float m_navPathTime;
+	Vector m_localDetour[6];
+	int m_localDetourCount;
+	int m_localDetourIndex;
+	int m_localDetourPathIndex;
+	Vector m_localDetourGoal;
+	float m_navHullCheckTime;
+	float m_localDetourRetryTime;
 	swdrop::State m_drop;
 	float m_dropSearchTime;
 	swjump::State m_jump;
@@ -172,6 +179,8 @@ private:
 	bool IsDirectPathClear(Vector destination);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
+	bool BuildLocalDetour(const Vector &destination, const TraceResult &obstruction);
+	void ClearLocalDetour(void);
 	void DebugDrawPath(void);
 
 
