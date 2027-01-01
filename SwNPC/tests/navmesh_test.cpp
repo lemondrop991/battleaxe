@@ -764,6 +764,66 @@ static void RunCornerClearanceTests()
 		Check(irregularPass,
 			"corner clearance: long skewed n-gons keep a supported, hull-clear route around an offset obstacle");
 	}
+
+	{ // A diagonal approach must clear the entire box corner, not only the waypoint.
+		Map diagonal;
+		diagonal.Floor(-512, -512, 512, 512, 0);
+		diagonal.ClipBrush(-48, -80, 0, 48, 80, 128);
+		NavMesh diagonalMesh;
+		const bool diagonalBuilt = BuildDirect(diagonal, diagonalMesh);
+		const Point diagonalStart = { -320, -240, 0 };
+		const Point diagonalGoal = { 320, 240, 0 };
+		PathPoint diagonalPath[32];
+		bool diagonalPartial = false;
+		const int diagonalCount = diagonalBuilt ? diagonalMesh.FindPath(
+			diagonalStart, diagonalGoal, diagonalPath, 32, 16.0f,
+			&diagonalPartial) : 0;
+
+		float minimumSegmentClearance = FLT_MAX;
+		bool stayedOnMesh = diagonalCount >= 2;
+		for (int segment = 1; segment < diagonalCount; segment++)
+		{
+			const Point &a = diagonalPath[segment - 1].pos;
+			const Point &b = diagonalPath[segment].pos;
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 2.0f));
+			for (int sample = 0; sample <= samples; sample++)
+			{
+				const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
+				const float x = a.x + dx * t, y = a.y + dy * t;
+				const float outsideX = fmaxf(0.0f, fmaxf(-48.0f - x, x - 48.0f));
+				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 80.0f));
+				const float distance = sqrtf(outsideX * outsideX + outsideY * outsideY);
+				if (distance < minimumSegmentClearance)
+					minimumSegmentClearance = distance;
+			}
+			Point projected;
+			stayedOnMesh = stayedOnMesh &&
+				diagonalMesh.ProjectPoint(b, projected, 1.0f, 4.0f);
+		}
+		bool wentAroundBox = false;
+		for (int point = 1; point + 1 < diagonalCount; point++)
+			wentAroundBox = wentAroundBox ||
+				diagonalPath[point].pos.x > 48.0f ||
+				diagonalPath[point].pos.x < -48.0f ||
+				diagonalPath[point].pos.y > 80.0f ||
+				diagonalPath[point].pos.y < -80.0f;
+		if (!(diagonalBuilt && diagonalCount > 2 && !diagonalPartial &&
+			wentAroundBox && stayedOnMesh && minimumSegmentClearance >= 24.0f))
+		{
+			printf("      diagonal corner debug: built=%d count=%d partial=%d around=%d onMesh=%d clearance=%.2f\\n",
+				diagonalBuilt ? 1 : 0, diagonalCount, diagonalPartial ? 1 : 0,
+				wentAroundBox ? 1 : 0, stayedOnMesh ? 1 : 0, minimumSegmentClearance);
+			for (int point = 0; point < diagonalCount; point++)
+				printf("        diagonal %d: %.1f %.1f %.1f\\n", point,
+					diagonalPath[point].pos.x, diagonalPath[point].pos.y,
+					diagonalPath[point].pos.z);
+		}
+		Check(diagonalBuilt && diagonalCount > 2 && !diagonalPartial &&
+			wentAroundBox && stayedOnMesh && minimumSegmentClearance >= 24.0f,
+			"corner clearance: diagonal box approach keeps the complete route outside the hull-expanded corner");
+	}
+
 }
 
 
