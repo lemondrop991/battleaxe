@@ -1749,7 +1749,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		const float maxJumpSpeed = fminf(m_jumpMaxSpeed, pev->maxspeed) * NavMeshJumpMaxSpeedScale();
 		float launchSpeed = 0.0f, flightTime = 0.0f;
 		const bool atTakeoff = grounded && fabsf(foot.z - m_jump.takeoff.z) <= 8.0f &&
-			distanceToTakeoff <= 48.0f;
+			distanceToTakeoff <= 16.0f;
 		const bool launchReachable = atTakeoff &&
 			swjump::CalculateHorizontalSpeed(actualTakeoff, m_jump.landing,
 				NavMeshJumpVelocity(), CVAR_GET_FLOAT("sv_gravity") * pev->gravity,
