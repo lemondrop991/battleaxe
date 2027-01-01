@@ -715,10 +715,6 @@ static void RunCornerClearanceTests()
 			irregularMesh.ProjectPoint(obstacleCentre, obstacleProjection, 1.0f, 4.0f);
 		const Point irregularStart = { -320, 0, 0 };
 		const Point irregularGoal = { 400, 0, 0 };
-		PathPoint baselineRoute[32];
-		bool baselinePartial = false;
-		const int baselineCount = irregularBuilt ? irregularMesh.FindPath(irregularStart,
-			irregularGoal, baselineRoute, 32, 0.0f, &baselinePartial) : 0;
 		PathPoint route[32];
 		bool partial = false;
 		const int count = irregularBuilt ? irregularMesh.FindPath(irregularStart,
@@ -761,14 +757,8 @@ static void RunCornerClearanceTests()
 				polygonInfo.vertexCount, count, partial ? 1 : 0,
 				wentAroundObstacle ? 1 : 0, pointsRemainOnMesh ? 1 : 0,
 				obstacleCentreOnMesh ? 1 : 0, minimumClearance);
-			printf("      baseline route: count=%d partial=%d\n", baselineCount,
-				baselinePartial ? 1 : 0);
-			for (int point = 0; point < baselineCount; point++)
-				printf("        baseline %d: %.1f %.1f %.1f\n", point,
-					baselineRoute[point].pos.x, baselineRoute[point].pos.y,
-					baselineRoute[point].pos.z);
 			for (int point = 0; point < count; point++)
-				printf("        cleared %d: %.1f %.1f %.1f\n", point,
+				printf("        route %d: %.1f %.1f %.1f\n", point,
 					route[point].pos.x, route[point].pos.y, route[point].pos.z);
 		}
 		Check(irregularPass,
