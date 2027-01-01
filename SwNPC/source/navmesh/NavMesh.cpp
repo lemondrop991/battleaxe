@@ -4137,99 +4137,156 @@ namespace
 	// on the brush face instead of 16 units outside it, and leaves floor beside
 	// ordinary walls alone. The second pass at step height keeps stairs under a
 	// clip ramp, and low obstacles that can be stepped over.
-	void CarveClipHull(const Geometry &geometry,
+	// Convert one exact BSP floor triangle into the set of valid NPC-origin
+	// positions on that same floor plane. The collision hull is the GoldSrc
+	// world hull (headNode[3]); unlike the old support-only pass, this keeps
+	// only origins for which the complete crouched hull is collision-free.
+	// The source triangle is deliberately NOT rasterized or expanded: thin
+	// ledges retain their original support footprint, while their NPC hull may
+	// overhang the exposed edge into empty space.
+	bool BuildDirectAgentOriginRegions(const Geometry &geometry,
 		swnav::CarveDebugVisitor carveDebugVisitor,
 		std::vector<std::vector<float> > &fragments)
 	{
-		if (!geometry.clipNodes || geometry.clipRoot < 0 ||
-			geometry.clipRoot >= geometry.clipNodeCount || fragments.size() != 1)
-			return;
+		if (fragments.size() != 1 || fragments[0].size() < 9)
+			return false;
+		if (geometry.clipRoot >= 0 &&
+			(!geometry.clipNodes || geometry.clipRoot >= geometry.clipNodeCount ||
+				geometry.clipPlaneCount <= 0))
+			return false;
 
 		const std::vector<float> triangle = fragments[0];
 		const float *p = &triangle[0], *q = &triangle[3], *r = &triangle[6];
-		const float ux = q[0] - p[0], uz = q[2] - p[2], vx = r[0] - p[0], vz = r[2] - p[2];
+		const float ux = q[0] - p[0], uz = q[2] - p[2];
+		const float vx = r[0] - p[0], vz = r[2] - p[2];
 		const float determinant = ux * vz - vx * uz;
 		if (fabsf(determinant) <= 0.000001f)
-			return;
+			return false;
 		const float heightX = ((q[1] - p[1]) * vz - (r[1] - p[1]) * uz) / determinant;
 		const float heightZ = (ux * (r[1] - p[1]) - vx * (q[1] - p[1])) / determinant;
 		const float heightOffset = p[1] - heightX * p[0] - heightZ * p[2];
 
-		// Free origins just outside the triangle also keep its edges usable.
-		const float x0 = fminf(p[0], fminf(q[0], r[0])) - PLAYER_HALF_WIDTH;
-		const float x1 = fmaxf(p[0], fmaxf(q[0], r[0])) + PLAYER_HALF_WIDTH;
-		const float z0 = fminf(p[2], fminf(q[2], r[2])) - PLAYER_HALF_WIDTH;
-		const float z1 = fmaxf(p[2], fmaxf(q[2], r[2])) + PLAYER_HALF_WIDTH;
-		const float corners[4][2] = { { x0, z0 }, { x1, z0 }, { x1, z1 }, { x0, z1 } };
-		std::vector<float> area;
-		for (int i = 0; i < 4; i++)
+		// The floor triangle itself is the support domain. Intersect it with
+		// free origin space rather than growing free regions back over the
+		// triangle: growing them was what admitted origins whose own hull still
+		// overlapped a wall. The GoldSrc clip hull already contains the exact
+		// 16-unit horizontal body footprint, so exposed ledges are not eroded.
+		std::vector<std::vector<float> > safeAreas;
+		if (!FindFreeHullOrigins(triangle, heightX, heightZ, heightOffset,
+			0.0f, geometry, safeAreas))
+			return false;
+
+		// Keep the existing step-up contract. A floor location is also usable
+		// when the hull is free after the engine's ordinary step lift. Add only
+		// the part not already covered by the grounded free-origin regions so
+		// the resulting direct polygons never overlap.
+		std::vector<std::vector<float> > stepAreas;
+		if (!FindFreeHullOrigins(triangle, heightX, heightZ, heightOffset,
+			STEP_HEIGHT, geometry, stepAreas))
+			return false;
+
+		for (size_t candidate = 0; candidate < stepAreas.size(); candidate++)
 		{
-			area.push_back(corners[i][0]);
-			area.push_back(heightOffset + heightX * corners[i][0] + heightZ * corners[i][1]);
-			area.push_back(corners[i][1]);
+			std::vector<std::vector<float> > remaining(1, stepAreas[candidate]);
+			for (size_t covered = 0; covered < safeAreas.size() && !remaining.empty(); covered++)
+			{
+				DirectObstacle existing;
+				const std::vector<float> &polygon = safeAreas[covered];
+				for (size_t vertex = 0; vertex + 2 < polygon.size(); vertex += 3)
+				{
+					existing.footprint.push_back(polygon[vertex]);
+					existing.footprint.push_back(polygon[vertex + 2]);
+				}
+				std::vector<std::vector<float> > next;
+				for (size_t piece = 0; piece < remaining.size(); piece++)
+					SubtractDirectObstacle(remaining[piece], existing, 0.0f, next, 0);
+				remaining.swap(next);
+			}
+			for (size_t piece = 0; piece < remaining.size(); piece++)
+				if (remaining[piece].size() >= 9 && DirectClipAreaXZ(remaining[piece]) >= 1.0f)
+					safeAreas.push_back(remaining[piece]);
 		}
 
-		std::vector<std::vector<float> > blocked(1, triangle);
-		const float lifts[2] = { 0.0f, STEP_HEIGHT };
-		for (int pass = 0; pass < 2 && !blocked.empty(); pass++)
+		// Preserve the optional carve visualization, but report the floor
+		// portions removed from origin space rather than the old support halo.
+		if (carveDebugVisitor)
 		{
-			std::vector<std::vector<float> > freeAreas;
-			if (!FindFreeHullOrigins(area, heightX, heightZ, heightOffset, lifts[pass],
-				geometry, freeAreas))
-				return; // Malformed hull: keep the floor.
-
-			// Visible wall boundaries were inset when BSP faces were collected.
-			// This pass now handles only collision-only clip geometry.
-			const float square[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
-			std::vector<float> footprint;
-			for (int corner = 0; corner < 4; corner++)
+			std::vector<std::vector<float> > blocked(1, triangle);
+			for (size_t area = 0; area < safeAreas.size() && !blocked.empty(); area++)
 			{
-				const float point[3] = { square[corner][0] * PLAYER_HALF_WIDTH, 0.0f,
-					square[corner][1] * PLAYER_HALF_WIDTH };
-				footprint.insert(footprint.end(), point, point + 3);
-			}
-
-			for (size_t i = 0; i < freeAreas.size() && !blocked.empty(); i++)
-			{
-				// Convex hull of the free area grown by the player's footprint.
-				std::vector<ObstaclePoint> points;
-				for (size_t v = 0; v < freeAreas[i].size(); v += 3)
-					for (size_t corner = 0; corner < footprint.size(); corner += 3)
-					{
-						const ObstaclePoint point = {
-							freeAreas[i][v] + footprint[corner],
-							freeAreas[i][v + 2] + footprint[corner + 2] };
-						points.push_back(point);
-					}
-				std::vector<ObstaclePoint> hull;
-				BuildConvexHull(points, hull);
-				DirectObstacle reach;
-				for (size_t v = 0; v < hull.size(); v++)
+				DirectObstacle safe;
+				for (size_t vertex = 0; vertex + 2 < safeAreas[area].size(); vertex += 3)
 				{
-					reach.footprint.push_back(hull[v].x);
-					reach.footprint.push_back(hull[v].y);
+					safe.footprint.push_back(safeAreas[area][vertex]);
+					safe.footprint.push_back(safeAreas[area][vertex + 2]);
 				}
 				std::vector<std::vector<float> > remaining;
-				for (size_t b = 0; b < blocked.size(); b++)
-					SubtractDirectObstacle(blocked[b], reach, 0.0f, remaining, 0);
+				for (size_t piece = 0; piece < blocked.size(); piece++)
+					SubtractDirectObstacle(blocked[piece], safe, 0.0f, remaining, 0);
 				blocked.swap(remaining);
+			}
+			for (size_t piece = 0; piece < blocked.size(); piece++)
+			{
+				const std::vector<float> &polygon = blocked[piece];
+				if (polygon.size() < 9 || DirectClipAreaXZ(polygon) < 1.0f)
+					continue;
+				swnav::Point centre = { 0.0f, 0.0f, 0.0f };
+				const size_t count = polygon.size() / 3;
+				for (size_t vertex = 0; vertex < count; vertex++)
+				{
+					const swnav::Point point = ToGold(&polygon[vertex * 3]);
+					centre.x += point.x;
+					centre.y += point.y;
+					centre.z += point.z;
+				}
+				const float inverse = 1.0f / static_cast<float>(count);
+				centre.x *= inverse;
+				centre.y *= inverse;
+				centre.z *= inverse;
+				carveDebugVisitor(centre);
 			}
 		}
 
-		for (size_t b = 0; b < blocked.size(); b++)
+		fragments.swap(safeAreas);
+		return true;
+	}
+
+	// Brush entities are not part of the world model's clip hull. Expand their
+	// convex footprints by the exact axis-aligned GoldSrc player footprint
+	// (Minkowski sum with a rectangle), rather than a circular edge offset.
+	void ExpandDirectObstacleForPlayer(DirectObstacle &obstacle)
+	{
+		const size_t count = obstacle.footprint.size() / 2;
+		if (count < 3)
+			return;
+
+		std::vector<ObstaclePoint> points;
+		points.reserve(count * 4);
+		for (size_t vertex = 0; vertex < count; vertex++)
 		{
-			if (DirectClipAreaXZ(blocked[b]) < 1.0f)
-				continue; // Numerical sliver.
-			DirectObstacle hole;
-			for (size_t v = 0; v < blocked[b].size(); v += 3)
-			{
-				hole.footprint.push_back(blocked[b][v]);
-				hole.footprint.push_back(blocked[b][v + 2]);
-			}
-			std::vector<std::vector<float> > trimmed;
-			for (size_t f = 0; f < fragments.size(); f++)
-				SubtractDirectObstacle(fragments[f], hole, 0.0f, trimmed, carveDebugVisitor);
-			fragments.swap(trimmed);
+			const float x = obstacle.footprint[vertex * 2];
+			const float z = obstacle.footprint[vertex * 2 + 1];
+			for (int sx = -1; sx <= 1; sx += 2)
+				for (int sz = -1; sz <= 1; sz += 2)
+				{
+					const ObstaclePoint point = {
+						x + static_cast<float>(sx) * PLAYER_HALF_WIDTH,
+						z + static_cast<float>(sz) * PLAYER_HALF_WIDTH
+					};
+					points.push_back(point);
+				}
+		}
+		std::vector<ObstaclePoint> hull;
+		BuildConvexHull(points, hull);
+		if (hull.size() < 3)
+			return;
+
+		obstacle.footprint.clear();
+		obstacle.footprint.reserve(hull.size() * 2);
+		for (size_t vertex = 0; vertex < hull.size(); vertex++)
+		{
+			obstacle.footprint.push_back(hull[vertex].x);
+			obstacle.footprint.push_back(hull[vertex].y);
 		}
 	}
 
@@ -4241,6 +4298,14 @@ namespace
 		if (navSizeOut) *navSizeOut = 0;
 		if (!navDataOut || !navSizeOut || geometry.verts.empty() || geometry.tris.empty())
 			return Fail(error, errorSize, "direct generator: no BSP geometry");
+
+		// Worldspawn collision is evaluated with the exact GoldSrc crouch hull.
+		// Solid brush entities are separate models, so prepare their footprints
+		// in the same NPC-origin configuration space once for the whole build.
+		std::vector<DirectObstacle> agentObstacles = geometry.directObstacles;
+		for (size_t obstacle = 0; obstacle < agentObstacles.size(); obstacle++)
+			if (agentObstacles[obstacle].ownerId > 0)
+				ExpandDirectObstacleForPlayer(agentObstacles[obstacle]);
 
 		const float slopeCosine = cosf(settings.maxSlope * 0.01745329251994329577f);
 		std::vector<float> vertices;
@@ -4284,8 +4349,10 @@ namespace
 			const float floorHeight = (a[1] + b[1] + c[1]) / 3.0f;
 			const int triangleOwner = tri / 3 < geometry.triOwners.size() ?
 				geometry.triOwners[tri / 3] : 0;
-			if (triangleOwner == 0)
-				CarveClipHull(geometry, settings.carveDebugVisitor, fragments);
+			if (triangleOwner == 0 &&
+				!BuildDirectAgentOriginRegions(geometry, settings.carveDebugVisitor, fragments))
+				return Fail(error, errorSize,
+					"direct generator: could not construct safe NPC-origin polygons from the BSP clip hull");
 			if (tri / 3 < geometry.deep.size())
 				for (size_t i = 0; i < geometry.deep[tri / 3].size() && !fragments.empty(); i++)
 				{
@@ -4297,10 +4364,10 @@ namespace
 					fragments.swap(dry);
 				}
 			for (size_t obstacleIndex = 0;
-				obstacleIndex < geometry.directObstacles.size() && !fragments.empty();
+				obstacleIndex < agentObstacles.size() && !fragments.empty();
 				obstacleIndex++)
 			{
-				const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
+				const DirectObstacle &obstacle = agentObstacles[obstacleIndex];
 				const bool floatingWorldspawnCutter = obstacle.ownerId == -1 && obstacle.hasBottomPlane;
 				if ((!obstacle.carvesWorldspawn && !floatingWorldspawnCutter) || triangleOwner != 0)
 					continue;
@@ -6940,6 +7007,9 @@ namespace swnav
 
 	int NavMesh::FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const
 	{
+		// Retained for source/API compatibility. Agent clearance is baked into
+		// the navmesh geometry; a post-funnel offset would leave its corridor.
+		(void)cornerClearance;
 		if (partial)
 			*partial = false;
 
@@ -6986,297 +7056,18 @@ namespace swnav
 			maxPoints < 64 ? maxPoints : 64, 0);
 
 		PathPoint basePoints[64];
-		const auto adjustCorner = [this, &filter, cornerClearance](const Point &base,
-			dtPolyRef primaryRef, dtPolyRef secondaryRef,
-			const Point &previous, const Point &next, Point &adjusted)
-		{
-			adjusted = base;
-			if (!primaryRef)
-				return;
-
-			// The funnel already gives the shortest path through the Detour
-			// corridor. This pass only adds the missing runtime hull clearance.
-			// Boundary normals come from the polygon ring winding, never from a
-			// polygon centre (which is especially misleading on long n-gons).
-			const float requiredClearance = PLAYER_HALF_WIDTH +
-				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
-			const float searchRadius = fminf(96.0f,
-				fmaxf(32.0f, requiredClearance * 1.5f));
-
-			struct WallSegment
-			{
-				Point a, b;
-			};
-			std::vector<WallSegment> walls;
-			const dtPolyRef inspect[2] = { primaryRef, secondaryRef };
-
-			for (int source = 0; source < 2; source++)
-			{
-				const dtPolyRef ref = inspect[source];
-				if (!ref || (source == 1 && ref == inspect[0]))
-					continue;
-
-				const dtMeshTile *tile = 0;
-				const dtPoly *poly = 0;
-				if (dtStatusFailed(m_mesh->getTileAndPolyByRef(ref, &tile, &poly)) ||
-					!tile || !poly || poly->vertCount < 3)
-					continue;
-
-				// Detour ground polygons are convex rings. Their signed area
-				// gives the exact inside side of every directed edge regardless
-				// of vertex count, aspect ratio, or where the vertex average lies.
-				const Point origin = ToGold(&tile->verts[poly->verts[0] * 3]);
-				double twiceArea = 0.0;
-				for (int vertex = 0; vertex < poly->vertCount; vertex++)
-				{
-					const Point a = ToGold(&tile->verts[poly->verts[vertex] * 3]);
-					const Point b = ToGold(&tile->verts[
-						poly->verts[(vertex + 1) % poly->vertCount] * 3]);
-					twiceArea += static_cast<double>(a.x - origin.x) * (b.y - origin.y) -
-						static_cast<double>(b.x - origin.x) * (a.y - origin.y);
-				}
-				if (fabs(twiceArea) <= 0.01)
-					continue;
-				const float winding = twiceArea > 0.0 ? 1.0f : -1.0f;
-
-				// A polygon edge can be split into portal and wall intervals.
-				// Leave ample room for every interval from every edge.
-				const int maxSegments = poly->vertCount * 32;
-				std::vector<float> segments(maxSegments * 6);
-				std::vector<dtPolyRef> segmentRefs(maxSegments);
-				int segmentCount = 0;
-				const dtStatus segmentStatus = m_query->getPolyWallSegments(ref, &filter,
-					&segments[0], &segmentRefs[0], &segmentCount, maxSegments);
-				if (dtStatusFailed(segmentStatus))
-					continue;
-
-				for (int segment = 0; segment < segmentCount; segment++)
-				{
-					// Non-zero refs are open portals, not collision boundaries.
-					if (segmentRefs[segment] != 0)
-						continue;
-
-					WallSegment edge;
-					edge.a = ToGold(&segments[segment * 6]);
-					edge.b = ToGold(&segments[segment * 6 + 3]);
-					const float dx = edge.b.x - edge.a.x;
-					const float dy = edge.b.y - edge.a.y;
-					const float length = sqrtf(dx * dx + dy * dy);
-					if (length <= 0.01f)
-						continue;
-
-					// getPolyWallSegments preserves the polygon-ring edge
-					// direction. For a CCW ring the interior is to its left;
-					// for a CW ring it is to its right.
-					const float inwardX = -dy / length * winding;
-					const float inwardY = dx / length * winding;
-					const Point midpoint = {
-						(edge.a.x + edge.b.x) * 0.5f,
-						(edge.a.y + edge.b.y) * 0.5f,
-						(edge.a.z + edge.b.z) * 0.5f
-					};
-					const Point outward = { -inwardX, -inwardY, 0.0f };
-
-					// A lower floor beyond this boundary means it is a traversable
-					// support/drop edge, not a wall to steer away from.
-					if (HasFloorBelow(midpoint, outward))
-						continue;
-
-					// A wall farther away than this cannot constrain any candidate
-					// in the search disc (triangle inequality).
-					if (PointEdgeDistance2D(base, edge.a, edge.b) <=
-						requiredClearance + searchRadius + 0.01f)
-						walls.push_back(edge);
-				}
-			}
-
-			if (walls.empty())
-				return;
-
-			// Clearance belongs to the whole movement segment, not only its
-			// endpoint. Two individually valid funnel corners can still be joined
-			// by a straight segment that cuts inside the NPC's expanded hull.
-			const auto segmentWallDistance = [](const Point &a, const Point &b,
-				const Point &c, const Point &d) -> float
-			{
-				const float abx = b.x - a.x, aby = b.y - a.y;
-				const float cdx = d.x - c.x, cdy = d.y - c.y;
-				const float acx = c.x - a.x, acy = c.y - a.y;
-				const float adx = d.x - a.x, ady = d.y - a.y;
-				const float cax = a.x - c.x, cay = a.y - c.y;
-				const float cbx = b.x - c.x, cby = b.y - c.y;
-				const float o1 = abx * acy - aby * acx;
-				const float o2 = abx * ady - aby * adx;
-				const float o3 = cdx * cay - cdy * cax;
-				const float o4 = cdx * cby - cdy * cbx;
-				const float epsilon = 0.001f;
-				const bool boundsOverlap =
-					fmaxf(fminf(a.x, b.x), fminf(c.x, d.x)) <=
-						fminf(fmaxf(a.x, b.x), fmaxf(c.x, d.x)) + epsilon &&
-					fmaxf(fminf(a.y, b.y), fminf(c.y, d.y)) <=
-						fminf(fmaxf(a.y, b.y), fmaxf(c.y, d.y)) + epsilon;
-				if (boundsOverlap &&
-					((o1 <= epsilon && o2 >= -epsilon) ||
-						(o1 >= -epsilon && o2 <= epsilon)) &&
-					((o3 <= epsilon && o4 >= -epsilon) ||
-						(o3 >= -epsilon && o4 <= epsilon)))
-					return 0.0f;
-
-				return fminf(
-					fminf(PointEdgeDistance2D(a, c, d), PointEdgeDistance2D(b, c, d)),
-					fminf(PointEdgeDistance2D(c, a, b), PointEdgeDistance2D(d, a, b)));
-			};
-
-			const auto pathClearance = [&](const Point &corner) -> float
-			{
-				float minimum = FLT_MAX;
-				for (size_t wall = 0; wall < walls.size(); wall++)
-				{
-					const WallSegment &edge = walls[wall];
-					const float pointDistance = PointEdgeDistance2D(corner, edge.a, edge.b);
-					const float previousDistance = PointEdgeDistance2D(previous, edge.a, edge.b);
-					const float nextDistance = PointEdgeDistance2D(next, edge.a, edge.b);
-					// When both neighbouring funnel corners sit on this same wall,
-					// don't let the untouched endpoint pin every candidate to zero
-					// clearance. The first pass moves each endpoint away; later passes
-					// validate the segment once its other endpoint is also clear.
-					const float incomingDistance = previousDistance >= requiredClearance ?
-						segmentWallDistance(previous, corner, edge.a, edge.b) : FLT_MAX;
-					const float outgoingDistance = nextDistance >= requiredClearance ?
-						segmentWallDistance(corner, next, edge.a, edge.b) : FLT_MAX;
-					minimum = fminf(minimum, fminf(pointDistance,
-						fminf(incomingDistance, outgoingDistance)));
-				}
-				return minimum;
-			};
-
-			// A funnel point stays untouched only when both adjacent segments
-			// and the point itself clear the complete horizontal hull radius.
-			if (pathClearance(base) >= requiredClearance)
-				return;
-
-			bool selected = false;
-			float bestDeficit = FLT_MAX;
-			float bestMoveSquared = FLT_MAX;
-			Point best = base;
-
-			// Keep candidate generation independent from polygon shape: a
-			// candidate is valid only when Detour says its X/Y lies inside one
-			// of the two actual polygons adjacent to this funnel corner.
-			const auto consider = [&](const Point &requested)
-			{
-				const float moveX = requested.x - base.x;
-				const float moveY = requested.y - base.y;
-				const float moveSquared = moveX * moveX + moveY * moveY;
-				if (moveSquared > searchRadius * searchRadius + 0.01f)
-					return;
-
-				const float gold[3] = { requested.x, requested.y, requested.z };
-				float recast[3];
-				ToRecast(gold, recast);
-
-				for (int polygon = 0; polygon < 2; polygon++)
-				{
-					const dtPolyRef candidateRef = inspect[polygon];
-					if (!candidateRef)
-						continue;
-
-					float projected[3];
-					bool overPolygon = false;
-					if (dtStatusFailed(m_query->closestPointOnPoly(candidateRef,
-						recast, projected, &overPolygon)) || !overPolygon)
-						continue;
-
-					const Point candidate = ToGold(projected);
-					if (fabsf(candidate.x - requested.x) > 0.5f ||
-						fabsf(candidate.y - requested.y) > 0.5f)
-						continue;
-
-					const float minimumPathDistance = pathClearance(candidate);
-					const float deficit = fmaxf(0.0f,
-						requiredClearance - minimumPathDistance);
-					if (!selected || deficit < bestDeficit - 0.01f ||
-						(fabsf(deficit - bestDeficit) <= 0.01f &&
-						moveSquared < bestMoveSquared))
-					{
-						selected = true;
-						bestDeficit = deficit;
-						bestMoveSquared = moveSquared;
-						best = candidate;
-					}
-				}
-			};
-
-			// Coarse pass finds the best basin cheaply; a local 2-unit pass then
-			// resolves the final position without a large per-corner grid scan.
-			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
-			for (int y = -searchSteps; y <= searchSteps; y++)
-			{
-				for (int x = -searchSteps; x <= searchSteps; x++)
-				{
-					const float offsetX = static_cast<float>(x) * 8.0f;
-					const float offsetY = static_cast<float>(y) * 8.0f;
-					if (offsetX * offsetX + offsetY * offsetY >
-						searchRadius * searchRadius + 0.01f)
-						continue;
-					consider(Point{ base.x + offsetX, base.y + offsetY, base.z });
-				}
-			}
-
-			if (selected)
-			{
-				const Point coarseBest = best;
-				for (int y = -4; y <= 4; y++)
-				{
-					for (int x = -4; x <= 4; x++)
-					{
-						consider(Point{
-							coarseBest.x + static_cast<float>(x) * 2.0f,
-							coarseBest.y + static_cast<float>(y) * 2.0f,
-							base.z
-						});
-					}
-				}
-			}
-
-			if (selected)
-				adjusted = best;
-		};
-
+		// Both direct BSP meshes and standard Recast meshes now describe
+		// collision-safe agent-origin space. The ordinary funnel is the route;
+		// moving its corners after the query can leave the polygon corridor.
 		for (int i = 0; i < count; i++)
 		{
 			basePoints[i].pos = ToGold(&straight[i * 3]);
 			unsigned char area = 0;
 			if (refs[i])
 				m_mesh->getPolyArea(refs[i], &area);
-
 			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
-		}
-
-		// Adjust after the full funnel polyline is populated. Neighbouring
-		// corners can constrain the same obstacle edge, so revisit the polyline
-		// until a pass makes no meaningful movement.
-		for (int pass = 0; pass < 4; pass++)
-		{
-			bool moved = false;
-			for (int i = 1; i < count - 1; i++)
-			{
-				if (!refs[i])
-					continue;
-				const Point previous = basePoints[i - 1].pos;
-				const Point next = basePoints[i + 1].pos;
-				Point adjusted;
-				adjustCorner(basePoints[i].pos, refs[i], refs[i - 1],
-					previous, next, adjusted);
-				const float dx = adjusted.x - basePoints[i].pos.x;
-				const float dy = adjusted.y - basePoints[i].pos.y;
-				moved = moved || dx * dx + dy * dy > 0.25f;
-				basePoints[i].pos = adjusted;
-			}
-			if (!moved)
-				break;
 		}
 
 		if (m_crouchPolygons.empty())
