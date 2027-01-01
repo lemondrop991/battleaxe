@@ -6987,7 +6987,8 @@ namespace swnav
 
 		PathPoint basePoints[64];
 		const auto adjustCorner = [this, &filter, cornerClearance](const Point &base,
-			dtPolyRef primaryRef, dtPolyRef secondaryRef, Point &adjusted)
+			dtPolyRef primaryRef, dtPolyRef secondaryRef,
+			const Point &previous, const Point &next, Point &adjusted)
 		{
 			adjusted = base;
 			if (!primaryRef)
@@ -7092,17 +7093,60 @@ namespace swnav
 			if (walls.empty())
 				return;
 
-			float baseMinimum = FLT_MAX;
-			for (size_t wall = 0; wall < walls.size(); wall++)
+			// Clearance belongs to the whole movement segment, not only its
+			// endpoint. Two individually valid funnel corners can still be joined
+			// by a straight segment that cuts inside the NPC's expanded hull.
+			const auto segmentWallDistance = [](const Point &a, const Point &b,
+				const Point &c, const Point &d) -> float
 			{
-				const float distance = PointEdgeDistance2D(base,
-					walls[wall].a, walls[wall].b);
-				if (distance < baseMinimum)
-					baseMinimum = distance;
-			}
+				const float abx = b.x - a.x, aby = b.y - a.y;
+				const float cdx = d.x - c.x, cdy = d.y - c.y;
+				const float acx = c.x - a.x, acy = c.y - a.y;
+				const float adx = d.x - a.x, ady = d.y - a.y;
+				const float cax = a.x - c.x, cay = a.y - c.y;
+				const float cbx = b.x - c.x, cby = b.y - c.y;
+				const float o1 = abx * acy - aby * acx;
+				const float o2 = abx * ady - aby * adx;
+				const float o3 = cdx * cay - cdy * cax;
+				const float o4 = cdx * cby - cdy * cbx;
+				const float epsilon = 0.001f;
+				const bool boundsOverlap =
+					fmaxf(fminf(a.x, b.x), fminf(c.x, d.x)) <=
+						fminf(fmaxf(a.x, b.x), fmaxf(c.x, d.x)) + epsilon &&
+					fmaxf(fminf(a.y, b.y), fminf(c.y, d.y)) <=
+						fminf(fmaxf(a.y, b.y), fmaxf(c.y, d.y)) + epsilon;
+				if (boundsOverlap &&
+					((o1 <= epsilon && o2 >= -epsilon) ||
+						(o1 >= -epsilon && o2 <= epsilon)) &&
+					((o3 <= epsilon && o4 >= -epsilon) ||
+						(o3 >= -epsilon && o4 <= epsilon)))
+					return 0.0f;
 
-			// A funnel point that already clears the full hull stays untouched.
-			if (baseMinimum >= requiredClearance)
+				return fminf(
+					fminf(PointEdgeDistance2D(a, c, d), PointEdgeDistance2D(b, c, d)),
+					fminf(PointEdgeDistance2D(c, a, b), PointEdgeDistance2D(d, a, b)));
+			};
+
+			const auto pathClearance = [&](const Point &corner) -> float
+			{
+				float minimum = FLT_MAX;
+				for (size_t wall = 0; wall < walls.size(); wall++)
+				{
+					const WallSegment &edge = walls[wall];
+					const float pointDistance = PointEdgeDistance2D(corner, edge.a, edge.b);
+					const float incomingDistance = segmentWallDistance(previous, corner,
+						edge.a, edge.b);
+					const float outgoingDistance = segmentWallDistance(corner, next,
+						edge.a, edge.b);
+					minimum = fminf(minimum, fminf(pointDistance,
+						fminf(incomingDistance, outgoingDistance)));
+				}
+				return minimum;
+			};
+
+			// A funnel point stays untouched only when both adjacent segments
+			// and the point itself clear the complete horizontal hull radius.
+			if (pathClearance(base) >= requiredClearance)
 				return;
 
 			bool selected = false;
@@ -7142,17 +7186,9 @@ namespace swnav
 						fabsf(candidate.y - requested.y) > 0.5f)
 						continue;
 
-					float minimumWallDistance = FLT_MAX;
-					for (size_t wall = 0; wall < walls.size(); wall++)
-					{
-						const float distance = PointEdgeDistance2D(candidate,
-							walls[wall].a, walls[wall].b);
-						if (distance < minimumWallDistance)
-							minimumWallDistance = distance;
-					}
-
+					const float minimumPathDistance = pathClearance(candidate);
 					const float deficit = fmaxf(0.0f,
-						requiredClearance - minimumWallDistance);
+						requiredClearance - minimumPathDistance);
 					if (!selected || deficit < bestDeficit - 0.01f ||
 						(fabsf(deficit - bestDeficit) <= 0.01f &&
 						moveSquared < bestMoveSquared))
@@ -7211,15 +7247,20 @@ namespace swnav
 			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
+		}
 
-			// Make only the smallest wall-clearance correction in either adjacent
-			// polygon. Ledge support remains one-sided so the path can hug its edge.
-			if (i > 0 && i < count - 1 && refs[i])
-			{
-				Point adjusted;
-				adjustCorner(basePoints[i].pos, refs[i], refs[i - 1], adjusted);
-				basePoints[i].pos = adjusted;
-			}
+		// Adjust after the full funnel polyline is populated so each candidate
+		// can be scored against both of its original neighbouring path segments.
+		for (int i = 1; i < count - 1; i++)
+		{
+			if (!refs[i])
+				continue;
+			const Point previous = ToGold(&straight[(i - 1) * 3]);
+			const Point next = ToGold(&straight[(i + 1) * 3]);
+			Point adjusted;
+			adjustCorner(basePoints[i].pos, refs[i], refs[i - 1],
+				previous, next, adjusted);
+			basePoints[i].pos = adjusted;
 		}
 
 		if (m_crouchPolygons.empty())
