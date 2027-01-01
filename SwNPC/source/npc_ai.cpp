@@ -1736,7 +1736,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
 	float navigationSpeed = pev->maxspeed;
-	if (m_jump.active && !m_jump.launched)
+	if (m_jump.active && next.jump && !m_jump.launched)
 	{
 		// Approach at a speed the 10 Hz navigation update can reliably observe.
 		// Launch state, not the path index, owns the takeoff trigger.
