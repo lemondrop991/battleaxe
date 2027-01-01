@@ -190,7 +190,7 @@ namespace swnav
 		// Direct BSP generator controls. All distances are GoldSrc units.
 		float bspVertexTolerance; // Quantization width for welding near-coincident source vertices.
 		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
-		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear
+		float bspObstaclePadding; // Extra clearance beyond the exact NPC-hull expansion for brush-model obstacles
 		float bspFloatDistance; // Vertical projection reach for raised faces and nearby worldspawn undersides.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..8; lower values keep the mesh more finely divided.
