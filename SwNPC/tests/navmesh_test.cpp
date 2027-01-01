@@ -238,7 +238,7 @@ struct Map
 	std::vector<unsigned char> Bsp()
 	{
 		int models[32] = { 0 };
-		models[12] = -1; // Hull 3 is empty unless this fixture adds clip brushes.
+		models[12] = -1; // Empty world hull 3 unless this fixture adds clip brushes.
 		models[15] = worldFaceCount;
 		std::string entities = "{\n\"classname\" \"worldspawn\"\n}\n";
 		if (numFaces > worldFaceCount && !brushEntityClass.empty())
@@ -614,7 +614,37 @@ static bool RejectSyntheticJump(const Point &takeoff, const Point &landing,
 {
 	(void)takeoff;
 	(void)landing;
-	(void)horizontastatic void RunCornerClearanceTests()
+	(void)horizontalSpeed;
+	(void)context;
+	return false;
+}
+
+static int g_jumpLinkVisitCount = 0;
+static void CountJumpLinkVisit(const Point &edgeA, const Point &edgeB, const Point &landing)
+{
+	(void)edgeA;
+	(void)edgeB;
+	(void)landing;
+	g_jumpLinkVisitCount++;
+}
+
+static void RunRampElevationTests()
+{
+	Map m;
+	m.RampX(-512, -256, 512, 256, 0, 120);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	const Point start = { -400, 0, 13.125f };
+	const Point goal = { 400, 0, 106.875f };
+	PathPoint route[32];
+	bool partial = false;
+	const int count = built ? mesh.FindPath(start, goal, route, 32,
+		0.0f, &partial) : 0;
+	Check(built && count >= 2 && !partial,
+		"direct BSP: a connected ramp remains pathfindable when the target is over 40 units higher");
+}
+
+static void RunCornerClearanceTests()
 {
 	// The world hull in these fixtures is already expanded by the GoldSrc
 	// crouching-player footprint (16 units on each horizontal axis). The
@@ -751,24 +781,6 @@ static bool RejectSyntheticJump(const Point &takeoff, const Point &landing,
 	}
 }
 
-
-
-mumSegmentClearance >= 24.0f))
-		{
-			printf("      diagonal corner debug: built=%d count=%d partial=%d around=%d onMesh=%d clearance=%.2f\\n",
-				diagonalBuilt ? 1 : 0, diagonalCount, diagonalPartial ? 1 : 0,
-				wentAroundBox ? 1 : 0, stayedOnMesh ? 1 : 0, minimumSegmentClearance);
-			for (int point = 0; point < diagonalCount; point++)
-				printf("        diagonal %d: %.1f %.1f %.1f\\n", point,
-					diagonalPath[point].pos.x, diagonalPath[point].pos.y,
-					diagonalPath[point].pos.z);
-		}
-		Check(diagonalBuilt && diagonalCount > 2 && !diagonalPartial &&
-			wentAroundBox && stayedOnMesh && minimumSegmentClearance >= 24.0f,
-			"corner clearance: diagonal box approach keeps the complete route outside the hull-expanded corner");
-	}
-
-}
 
 
 static void RunDirectEdgeStitchTests()
