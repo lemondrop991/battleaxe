@@ -1741,6 +1741,13 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	Vector destination(next.pos.x, next.pos.y, next.pos.z + 36.0f);
 	float navigationSpeed = pev->maxspeed;
+	if (m_jump.active && !m_jump.launched && !m_jump.walk)
+	{
+		const float distanceToTakeoff = GetDistance2D(foot,
+			Vector(m_jump.takeoff.x, m_jump.takeoff.y, foot.z));
+		const float approachSpeed = fmaxf(24.0f, distanceToTakeoff * 2.0f);
+		navigationSpeed = fminf(navigationSpeed, approachSpeed);
+	}
 	if (m_jump.active && next.jump)
 	{
 		if (!m_jump.launched)
@@ -1771,19 +1778,18 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				}
 			}
 			std::vector<Blocker> blockers;
+			bool launchReady = atTakeoff;
 			if (atTakeoff && !m_jump.walk && !PlanLandingPush(m_iEntity, Vector(m_jump.landing.x, m_jump.landing.y,
 				m_jump.landing.z - pev->mins.z), blockers))
 			{
-				// No safe room: walk another way, or wait here and look again.
-				m_jump.active = false;
+				// Keep the committed route and wait for transient landing blockers
+				// to move. The state deadline remains the final timeout.
 				m_jumpDiagnosticState = NPC_JUMP_DIAG_COMMIT_BLOCKED;
-				m_jumpSearchTime = gpGlobals->time + 4.0f;
-				m_navPathTime = -1.0f;
-				m_destOrigin = pev->origin;
-				m_moveSpeed = 0.0f;
-				return true;
+				destination = pev->origin;
+				navigationSpeed = 0.0f;
+				launchReady = false;
 			}
-			if (atTakeoff)
+			if (launchReady)
 			{
 				m_jump.launched = true;
 				m_jumpDiagnosticState = m_jump.walk ? NPC_JUMP_DIAG_WALKING : NPC_JUMP_DIAG_LAUNCHED;
@@ -1855,6 +1861,10 @@ void NPC::CheckStuck(float oldSpeed)
 	{
 		if (m_jump.launched)
 			return; // A committed jump must finish before stuck recovery can reset it.
+		const float takeoffDistance = GetDistance2D(pev->origin,
+			Vector(m_jump.takeoff.x, m_jump.takeoff.y, pev->origin.z));
+		if (takeoffDistance < 64.0f)
+			return; // Preserve the slowed final approach; the jump deadline still applies.
 		m_jump.active = false;
 		m_jumpSearchTime = gpGlobals->time + 5.0f;
 	}
