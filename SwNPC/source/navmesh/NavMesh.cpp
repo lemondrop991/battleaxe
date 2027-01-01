@@ -7134,10 +7134,16 @@ namespace swnav
 				{
 					const WallSegment &edge = walls[wall];
 					const float pointDistance = PointEdgeDistance2D(corner, edge.a, edge.b);
-					const float incomingDistance = segmentWallDistance(previous, corner,
-						edge.a, edge.b);
-					const float outgoingDistance = segmentWallDistance(corner, next,
-						edge.a, edge.b);
+					const float previousDistance = PointEdgeDistance2D(previous, edge.a, edge.b);
+					const float nextDistance = PointEdgeDistance2D(next, edge.a, edge.b);
+					// When both neighbouring funnel corners sit on this same wall,
+					// don't let the untouched endpoint pin every candidate to zero
+					// clearance. The first pass moves each endpoint away; later passes
+					// validate the segment once its other endpoint is also clear.
+					const float incomingDistance = previousDistance >= requiredClearance ?
+						segmentWallDistance(previous, corner, edge.a, edge.b) : FLT_MAX;
+					const float outgoingDistance = nextDistance >= requiredClearance ?
+						segmentWallDistance(corner, next, edge.a, edge.b) : FLT_MAX;
 					minimum = fminf(minimum, fminf(pointDistance,
 						fminf(incomingDistance, outgoingDistance)));
 				}
