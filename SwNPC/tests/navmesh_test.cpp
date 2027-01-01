@@ -701,8 +701,8 @@ static void RunJumpNeighborhoodTests()
 		"jump overlay: polygons within three ordinary connections are neighbours, the fourth is not");
 	Check(swnav::jump_detail::IsHumanJumpReachable(0.0f, 160.0f, 270.0f, 800.0f, 250.0f) &&
 		!swnav::jump_detail::IsHumanJumpReachable(0.0f, 200.0f, 270.0f, 800.0f, 250.0f) &&
-		swnav::jump_detail::IsHumanJumpReachable(40.0f, 80.0f, 270.0f, 800.0f, 250.0f) &&
-		!swnav::jump_detail::IsHumanJumpReachable(-40.0f, 80.0f, 270.0f, 800.0f, 250.0f) &&
+		swnav::jump_detail::IsHumanJumpReachable(-40.0f, 120.0f, 270.0f, 800.0f, 250.0f) &&
+		!swnav::jump_detail::IsHumanJumpReachable(40.0f, 120.0f, 270.0f, 800.0f, 250.0f) &&
 		!swnav::jump_detail::IsHumanJumpReachable(50.0f, 32.0f, 270.0f, 800.0f, 320.0f),
 		"jump overlay: links respect human speed, jump height and ability to escape");
 }
