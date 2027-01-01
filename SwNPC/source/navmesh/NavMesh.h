@@ -26,35 +26,6 @@ namespace swnav
 		bool jump; // Runtime-only landing waypoint; the NPC must complete the jump before advancing.
 	};
 
-	// Lightweight Detour-style corridor state. Polygon references are stored
-	// as 64-bit values so this public header does not depend on Detour typedefs.
-	// The NPC feeds actual engine positions back through UpdatePathCorridor().
-	struct PathCorridor
-	{
-		enum { MAX_POLYGONS = 256 };
-		unsigned long long polygons[MAX_POLYGONS];
-		int count;
-		bool partial;
-		Point position;
-		Point target;
-
-		PathCorridor(void) : count(0), partial(false)
-		{
-			for (int i = 0; i < MAX_POLYGONS; i++)
-				polygons[i] = 0;
-			position.x = position.y = position.z = 0.0f;
-			target.x = target.y = target.z = 0.0f;
-		}
-
-		void Reset(void)
-		{
-			count = 0;
-			partial = false;
-			position.x = position.y = position.z = 0.0f;
-			target.x = target.y = target.z = 0.0f;
-		}
-	};
-
 	typedef bool (*DropLandingTest)(const Point &edge, const Point &outward,
 		Point &landing, void *context);
 	typedef bool (*JumpArcTest)(const Point &takeoff, const Point &landing,
@@ -219,7 +190,7 @@ namespace swnav
 		// Direct BSP generator controls. All distances are GoldSrc units.
 		float bspVertexTolerance; // Quantization width for welding near-coincident source vertices.
 		float bspEdgeTolerance; // Maximum perpendicular separation when matching partial edges.
-		float bspObstaclePadding; // Extra clearance beyond the exact NPC-hull expansion for brush-model obstacles
+		float bspObstaclePadding; // Expand trigger-only breakable footprints to keep NPC origins clear
 		float bspFloatDistance; // Vertical projection reach for raised faces and nearby worldspawn undersides.
 		int bspMergePasses; // More passes produce fewer, larger coplanar polygons.
 		int bspMaxPolygonVertices; // 3..8; lower values keep the mesh more finely divided.
@@ -238,7 +209,7 @@ namespace swnav
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
-			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(0.0f), bspFloatDistance(5.0f),
+			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f), bspFloatDistance(5.0f),
 			bspMergePasses(12), bspMaxPolygonVertices(8),
 			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
 			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
@@ -299,19 +270,14 @@ namespace swnav
 
 		// Returns the number of points written, 0 if there is no path. partial is
 		// set when the path stops short of the goal.
-		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
-			float cornerClearance, bool *partial, PathCorridor *corridor = 0) const;
-		// Reconcile the actual GoldSrc position with the retained Detour corridor.
-		// Returns false when the movement left the corridor and a new A* search is needed.
-		bool UpdatePathCorridor(PathCorridor &corridor, const Point &actualPosition,
-			float maxDeviation = 24.0f) const;
+		int FindPath(const Point &start, const Point &goal, PathPoint *out, int maxPoints, float cornerClearance, bool *partial) const;
 		// FindPath that also looks for a shortcut off a ledge. landingTest
 		// validates the real fall; without it only walking is considered. A drop
 		// route has its takeoff followed by a waypoint flagged 'drop' at the
 		// landing. No connection is stored in the mesh.
 		int FindRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 			float cornerClearance, DropLandingTest landingTest, void *context,
-			bool *partial, DropInfo *drop, PathCorridor *corridor = 0) const;
+			bool *partial, DropInfo *drop) const;
 		// Jump links are a separate overlay: they never add Detour polygons or links.
 		int FindJumpRoute(const Point &start, const Point &goal, PathPoint *out, int maxPoints,
 			float cornerClearance, float maxSpeed, float jumpVelocity, float gravity,
