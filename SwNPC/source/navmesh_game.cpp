@@ -33,7 +33,8 @@ static char s_crouchClearanceValue[] = "0";
 static cvar_t s_crouchClearanceCvar = { s_crouchClearanceName, s_crouchClearanceValue };
 
 static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
-static char s_cornerClearanceValue[] = "16";
+// Legacy compatibility cvar; direct BSP walkable polygons now encode the player hull clearance.
+static char s_cornerClearanceValue[] = "0";
 static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearanceValue };
 
 // Recast generation effort controls. A zero cell size/detail distance means
