@@ -655,6 +655,31 @@ static void RunCornerClearanceTests()
 		fabsf(cleared[1].pos.x - goal.x) < 1.0f &&
 		fabsf(cleared[1].pos.y - goal.y) < 1.0f,
 		"corner clearance: open space keeps its direct route");
+
+	Map ledge;
+	ledge.Floor(-512, -128, 512, 128, 0);
+	ledge.ClipBrush(-32, -64, 0, 32, 128, 128);
+	NavMesh ledgeMesh;
+	const bool ledgeBuilt = BuildDirect(ledge, ledgeMesh);
+	const Point ledgeStart = { -200, 0, 0 }, ledgeGoal = { 200, 0, 0 };
+	PathPoint ledgePath[32];
+	bool ledgePartial = false;
+	const int ledgeCount = ledgeBuilt ? ledgeMesh.FindPath(ledgeStart, ledgeGoal,
+		ledgePath, 32, 16.0f, &ledgePartial) : 0;
+	bool usedLedgeCorridor = false, stayedSupported = true;
+	for (int point = 1; point + 1 < ledgeCount; point++)
+	{
+		if (fabsf(ledgePath[point].pos.x) <= 80.0f)
+		{
+			usedLedgeCorridor = true;
+			stayedSupported = stayedSupported &&
+				ledgePath[point].pos.y >= -130.0f &&
+				ledgePath[point].pos.y <= -62.0f;
+		}
+	}
+	Check(ledgeBuilt && ledgeCount > 2 && !ledgePartial &&
+		usedLedgeCorridor && stayedSupported,
+		"corner clearance: wall avoidance keeps the route on the supported ledge-side corridor");
 }
 
 static void RunStepMovementTests()
