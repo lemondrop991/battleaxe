@@ -155,7 +155,7 @@ static swnav::JumpSettings ReadJumpSettings(void)
 	// These two values are the only exposed jump-physics controls. All
 	// geometry sampling and route-search tolerances use the safe defaults.
 	s.maxDiscoveryDistance = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpMaxDiscoveryDistanceName), 32.0f, 1024.0f);
-	s.jumpVelocity = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpVelocityName), 50.0f, 1000.0f);
+	s.jumpVelocity = ClampNavMeshFloat(CVAR_GET_FLOAT(s_jumpVelocityName), 50.0f, 270.0f);
 	return s;
 }
 
@@ -436,39 +436,30 @@ struct StaticJumpArcContext
 	float maxWalkGap;
 };
 
-static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
-	const swnav::Point &landing, float horizontalSpeed, void *context)
+static bool TraceHumanJumpArc(const swnav::Point &takeoff,
+	const swnav::Point &landing, float horizontalSpeed,
+	const StaticJumpArcContext &settings)
 {
-	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
-	if (!settings || settings->gravity <= 1.0f || settings->jumpVelocity <= 0.0f ||
-		horizontalSpeed <= 0.0f || settings->sampleSpacing <= 0.0f)
-		return false;
-
-	const float jumpVelocity = settings->jumpVelocity;
-	const float gravity = settings->gravity;
-	const float height = landing.z - takeoff.z;
-	const float discriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
-	if (discriminant < 0.0f)
-		return false;
-	const float flightTime = (jumpVelocity + sqrtf(discriminant)) / gravity;
-	if (flightTime <= 0.0f)
-		return false;
-
 	const float dx = landing.x - takeoff.x;
 	const float dy = landing.y - takeoff.y;
 	const float distance = sqrtf(dx * dx + dy * dy);
-	if (distance <= 0.01f || fabsf(horizontalSpeed * flightTime - distance) > 2.0f ||
-		!swnav::jump_detail::IsHumanJumpReachable(height, distance,
-			jumpVelocity, gravity, settings->maxHumanSpeed))
+	const float height = landing.z - takeoff.z;
+	const float discriminant = settings.jumpVelocity * settings.jumpVelocity -
+		2.0f * settings.gravity * height;
+	if (distance <= 0.01f || discriminant < 0.0f ||
+		horizontalSpeed <= 0.0f || settings.sampleSpacing <= 0.0f)
 		return false;
 
-	// Use the standing player hull against static world/BSP geometry. The
-	// ignore-monsters trace flag deliberately excludes players and NPCs: an
-	// occupied landing is a runtime shove, not a reason to erase a jump link.
+	const float flightTime = (settings.jumpVelocity + sqrtf(discriminant)) /
+		settings.gravity;
+	if (flightTime <= 0.0f ||
+		fabsf(horizontalSpeed * flightTime - distance) > 2.0f)
+		return false;
+
 	const float directionX = dx / distance;
 	const float directionY = dy / distance;
-	const int steps = static_cast<int>(ceilf(distance / settings->sampleSpacing));
-	Vector previous(takeoff.x, takeoff.y, takeoff.z + settings->hullOffset);
+	const int steps = static_cast<int>(ceilf(distance / settings.sampleSpacing));
+	Vector previous(takeoff.x, takeoff.y, takeoff.z + settings.hullOffset);
 	TraceResult trace;
 	TraceHull(previous, previous, ignore_monsters, human_hull, null, &trace);
 	if (trace.fStartSolid || trace.fAllSolid)
@@ -480,18 +471,56 @@ static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
 		const Vector current(
 			takeoff.x + directionX * horizontalSpeed * time,
 			takeoff.y + directionY * horizontalSpeed * time,
-			takeoff.z + jumpVelocity * time - 0.5f * gravity * time * time + settings->hullOffset);
+			takeoff.z + settings.jumpVelocity * time -
+				0.5f * settings.gravity * time * time + settings.hullOffset);
 		TraceHull(previous, current, ignore_monsters, human_hull, null, &trace);
 		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f)
 			return false;
 		previous = current;
 	}
 
-	// The endpoint itself must remain a valid standing location for a human.
+	// The landing must leave a standing-human hull free of static geometry.
 	TraceHull(previous, previous, ignore_monsters, human_hull, null, &trace);
-	if (trace.fStartSolid || trace.fAllSolid)
+	return !trace.fStartSolid && !trace.fAllSolid;
+}
+
+static bool ValidateStaticJumpArc(const swnav::Point &takeoff,
+	const swnav::Point &landing, float horizontalSpeed, void *context)
+{
+	const StaticJumpArcContext *settings = static_cast<const StaticJumpArcContext *>(context);
+	if (!settings || settings->gravity <= 1.0f || settings->jumpVelocity <= 0.0f ||
+		horizontalSpeed <= 0.0f || settings->sampleSpacing <= 0.0f)
 		return false;
-	return true;
+
+	const float height = landing.z - takeoff.z;
+	const float dx = landing.x - takeoff.x;
+	const float dy = landing.y - takeoff.y;
+	const float distance = sqrtf(dx * dx + dy * dy);
+	const float jumpVelocity = settings->jumpVelocity;
+	const float gravity = settings->gravity;
+	if (distance <= 0.01f ||
+		!swnav::jump_detail::IsHumanJumpReachable(height, distance,
+			jumpVelocity, gravity, settings->maxHumanSpeed) ||
+		// A landing must also be reachable back to the takeoff area. This
+		// removes one-way drops into pockets a normal player cannot leave.
+		!swnav::jump_detail::IsHumanJumpReachable(-height, distance,
+			jumpVelocity, gravity, settings->maxHumanSpeed))
+		return false;
+
+	const float forwardDiscriminant = jumpVelocity * jumpVelocity - 2.0f * gravity * height;
+	const float reverseDiscriminant = jumpVelocity * jumpVelocity + 2.0f * gravity * height;
+	if (forwardDiscriminant < 0.0f || reverseDiscriminant < 0.0f)
+		return false;
+	const float forwardTime = (jumpVelocity + sqrtf(forwardDiscriminant)) / gravity;
+	const float reverseTime = (jumpVelocity + sqrtf(reverseDiscriminant)) / gravity;
+	if (forwardTime <= 0.0f || reverseTime <= 0.0f ||
+		fabsf(horizontalSpeed * forwardTime - distance) > 2.0f)
+		return false;
+
+	// Check the standing-human hull in both directions. A route that can be
+	// entered but not escaped is not a valid generated human jump.
+	return TraceHumanJumpArc(takeoff, landing, distance / forwardTime, *settings) &&
+		TraceHumanJumpArc(landing, takeoff, distance / reverseTime, *settings);
 }
 
 // One vertical ray, so an opening cannot be hidden by the width of a hull.
