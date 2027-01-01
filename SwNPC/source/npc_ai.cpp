@@ -996,12 +996,10 @@ namespace
 	void SafeSpots(edict_t *other, const swpush::Box &area, float areaFootZ, edict_t *jumper,
 		const std::vector<Blocker> &blockers, std::vector<swpush::Spot> &out)
 	{
-		const float clearance = fmaxf(0.0f, fminf(64.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_clearance")));
-		const float radius = fmaxf(0.0f, fminf(256.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_radius")));
-		const float step = fmaxf(1.0f, fminf(32.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_search_step")));
-		int attempts = static_cast<int>(CVAR_GET_FLOAT("npc_navmesh_jump_push_attempts") + 0.5f);
-		if (attempts < 1) attempts = 1;
-		if (attempts > 32) attempts = 32;
+		const float clearance = 16.0f;
+		const float radius = 64.0f;
+		const float step = 8.0f;
+		const int attempts = 16;
 
 		const swpush::Box body = BodyBox(other);
 		std::vector<swpush::Spot> spots;
@@ -1024,8 +1022,6 @@ namespace
 		blockers.clear();
 		if (FNullEnt(self)) return false;
 		if (CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") < 0.5f) return true;
-		const bool pushPlayers = CVAR_GET_FLOAT("npc_navmesh_jump_push_players") >= 0.5f;
-		const bool pushNPCs = CVAR_GET_FLOAT("npc_navmesh_jump_push_npcs") >= 0.5f;
 
 		const Vector mins = origin + self->v.mins;
 		const Vector maxs = origin + self->v.maxs;
@@ -1041,7 +1037,7 @@ namespace
 				maxs.z <= other->v.absmin.z || mins.z >= other->v.absmax.z) continue;
 			const bool player = (other->v.flags & FL_CLIENT) != 0;
 			NPC *npc = (!player && g_npcManager != null) ? g_npcManager->IsSwNPC(other) : null;
-			if (!IsAlive(other) || (player && !pushPlayers) || (!player && (!npc || !pushNPCs)))
+			if (!IsAlive(other) || (!player && !npc))
 				return false;
 			const Blocker blocker = { other, npc, other->v.origin };
 			blockers.push_back(blocker);
@@ -1072,8 +1068,8 @@ namespace
 	// ordinary player movement can walk them clear before it lands.
 	void StartPlayerPushes(const std::vector<Blocker> &blockers)
 	{
-		const float strength = fmaxf(0.0f, fminf(1000.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_strength")));
-		const float upward = fmaxf(0.0f, fminf(500.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_player_upward")));
+		const float strength = 280.0f;
+		const float upward = 96.0f;
 		if (strength < 1.0f) return;
 		for (size_t i = 0; i < blockers.size(); i++)
 		{
@@ -1096,7 +1092,7 @@ namespace
 	{
 		std::vector<Blocker> blockers;
 		if (!PlanLandingPush(self, origin, blockers)) return;
-		const float npcUpward = fmaxf(0.0f, fminf(500.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_npc_upward")));
+		const float npcUpward = 96.0f;
 		for (size_t i = 0; i < blockers.size(); i++)
 		{
 			if (blockers[i].npc == null) continue;
@@ -1562,9 +1558,9 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		m_navPathCount = 0;
 		m_navPathIndex = 1;
 
-		// Resolve support from the target's bbox footprint, not a single ray
-		// through its origin. A player can be held by a ledge while the origin
-		// itself is already horizontally over the drop.
+		// Keep the target's horizontal origin. A short footprint probe may
+		// recover floor height while the hull overhangs a ledge, but must never
+		// snap a hanging player to an unrelated lower floor.
 		TraceResult tr;
 		bool foundSupport = false;
 		Vector support = targetOrigin;
@@ -1574,63 +1570,55 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		{
 			const Vector mins = targetEntity->v.absmin;
 			const Vector maxs = targetEntity->v.absmax;
-			const float sampleX[5] = { (mins.x + maxs.x) * 0.5f, mins.x + 2.0f, maxs.x - 2.0f,
+			const float sampleX[5] = { targetOrigin.x, mins.x + 2.0f, maxs.x - 2.0f,
 				mins.x + 2.0f, maxs.x - 2.0f };
-			const float sampleY[5] = { (mins.y + maxs.y) * 0.5f, mins.y + 2.0f, mins.y + 2.0f,
+			const float sampleY[5] = { targetOrigin.y, mins.y + 2.0f, mins.y + 2.0f,
 				maxs.y - 2.0f, maxs.y - 2.0f };
-			swnav::Point footprintFloors[5];
-			int supportCount = 0;
 			bool centreSupported = false;
-			swnav::Point centreFloor = { 0.0f, 0.0f, 0.0f };
+			float centreFloorZ = targetOrigin.z;
+			float highestSupportZ = -FLT_MAX;
+			int supportCount = 0;
 			for (int sample = 0; sample < 5; sample++)
 			{
 				const Vector rayStart(sampleX[sample], sampleY[sample], maxs.z + 2.0f);
-				const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 256.0f);
+				const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 8.0f);
 				TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, m_iEntity, &tr);
 				if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
 					tr.vecEndPos.z > maxs.z + 2.0f || tr.vecPlaneNormal.z <= 0.5f)
 					continue;
-
-				const swnav::Point floor = {
-					tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z
-				};
 				if (sample == 0)
 				{
-					centreFloor = floor;
+					centreFloorZ = tr.vecEndPos.z;
 					centreSupported = true;
 				}
-
-				int insert = supportCount;
-				while (insert > 0 && footprintFloors[insert - 1].z > floor.z)
-				{
-					footprintFloors[insert] = footprintFloors[insert - 1];
-					insert--;
-				}
-				footprintFloors[insert] = floor;
+				if (tr.vecEndPos.z > highestSupportZ)
+					highestSupportZ = tr.vecEndPos.z;
 				supportCount++;
 			}
 
-			if (centreSupported)
+			if (centreSupported || supportCount > 0)
 			{
-				support.x = centreFloor.x;
-				support.y = centreFloor.y;
-				support.z = centreFloor.z;
-				foundSupport = true;
-			}
-			else if (supportCount > 0)
-			{
-				const swnav::Point &medianFloor = footprintFloors[(supportCount - 1) / 2];
-				support = Vector(medianFloor.x, medianFloor.y, medianFloor.z);
+				// If the origin is just beyond the edge, use the highest nearby
+				// support plane but retain X/Y at the player's actual origin.
+				support.x = targetOrigin.x;
+				support.y = targetOrigin.y;
+				support.z = centreSupported ? centreFloorZ : highestSupportZ;
 				foundSupport = true;
 			}
 		}
-		if (!foundSupport)
+		else
 		{
 			TraceLine(targetOrigin + Vector(0.0f, 0.0f, 8.0f),
-				targetOrigin - Vector(0.0f, 0.0f, 256.0f),
+				targetOrigin - Vector(0.0f, 0.0f, 48.0f),
 				ignore_monsters, ignore_glass, m_iEntity, &tr);
-			foundSupport = tr.flFraction < 1.0f;
-			support = tr.vecEndPos;
+			if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction < 1.0f &&
+				tr.vecPlaneNormal.z > 0.5f)
+			{
+				support.x = targetOrigin.x;
+				support.y = targetOrigin.y;
+				support.z = tr.vecEndPos.z;
+				foundSupport = true;
+			}
 		}
 
 		const swnav::Point start = { foot.x, foot.y, foot.z };
@@ -1641,9 +1629,14 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			const bool searchDrop = m_dropSearchTime <= gpGlobals->time && grounded;
 			const bool searchJump = m_jumpSearchTime <= gpGlobals->time && grounded &&
 				!(pev->flags & FL_DUCKING) && !m_crouchAction;
+			const float hullRadius = fmaxf(
+				fmaxf(fabsf(pev->mins.x), fabsf(pev->maxs.x)),
+				fmaxf(fabsf(pev->mins.y), fabsf(pev->maxs.y)));
+			const float cornerClearance = NavMeshCornerClearance() +
+				fmaxf(0.0f, hullRadius - 16.0f);
 			swnav::DropInfo drop;
 			const int count = g_navMesh.FindRoute(start, goal, m_navPath, 32,
-				NavMeshCornerClearance(), searchDrop ? FindNPCDropLanding : 0,
+				cornerClearance, searchDrop ? FindNPCDropLanding : 0,
 				m_iEntity, 0, &drop);
 			if (count >= 2)
 				m_navPathCount = count;
@@ -1676,7 +1669,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				bool jumpPartial = false;
 				const int jumpCount = gravity > 1.0f ?
 					g_navMesh.FindJumpRoute(start, goal, jumpPath, 32,
-						NavMeshCornerClearance(), m_jumpMaxSpeed * m_jumpGroundSpeedScale * NavMeshJumpMaxSpeedScale(),
+						cornerClearance, m_jumpMaxSpeed * m_jumpGroundSpeedScale * NavMeshJumpMaxSpeedScale(),
 						NavMeshJumpVelocity(),
 						gravity, baselineLength, &jumpPartial, &jump, &m_jumpDiagnostics) : 0;
 				if (gravity <= 1.0f)
@@ -2349,9 +2342,8 @@ void PlayerPushThink(edict_t *player)
 		push.active = false;
 	if (!IsAlive(player)) return;
 
-	const bool enabled = CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") >= 0.5f &&
-		CVAR_GET_FLOAT("npc_navmesh_jump_push_players") >= 0.5f;
-	const float strength = fmaxf(0.0f, fminf(1000.0f, CVAR_GET_FLOAT("npc_navmesh_jump_push_strength")));
+	const bool enabled = CVAR_GET_FLOAT("npc_navmesh_jump_push_enabled") >= 0.5f;
+	const float strength = 280.0f;
 	const swpush::Box body = BodyBox(player);
 	const float foot = player->v.origin.z + player->v.mins.z;
 	float vx = player->v.velocity.x, vy = player->v.velocity.y;

@@ -6690,8 +6690,6 @@ namespace swnav
 
 		if (!IsLoaded() || out == 0 || maxPoints < 2)
 			return 0;
-		(void)cornerClearance;
-
 		const float goldStart[3] = { start.x, start.y, start.z };
 		const float goldGoal[3] = { goal.x, goal.y, goal.z };
 		float from[3], to[3], nearFrom[3], nearTo[3];
@@ -6733,6 +6731,197 @@ namespace swnav
 			maxPoints < 64 ? maxPoints : 64, 0);
 
 		PathPoint basePoints[64];
+		static float PointEdgeDistance2D(const Point &point, const Point &a, const Point &b);
+		const auto adjustCorner = [this, &filter, cornerClearance](const Point &base,
+			dtPolyRef primaryRef, dtPolyRef secondaryRef, Point &adjusted)
+		{
+			adjusted = base;
+			if (!primaryRef)
+				return;
+
+			struct BoundarySegment
+			{
+				Point a, b;
+				float inwardX, inwardY;
+			};
+			std::vector<BoundarySegment> boundaries;
+			std::vector<BoundarySegment> walls;
+			const dtPolyRef inspect[2] = { primaryRef, secondaryRef };
+			for (int source = 0; source < 2; source++)
+			{
+				const dtPolyRef ref = inspect[source];
+				if (!ref || (source == 1 && ref == inspect[0]))
+					continue;
+				const dtMeshTile *tile = 0;
+				const dtPoly *poly = 0;
+				if (dtStatusFailed(m_mesh->getTileAndPolyByRef(ref, &tile, &poly)) ||
+					!tile || !poly || poly->vertCount < 3)
+					continue;
+
+				float centreRecast[3];
+				PolyCentre(tile, poly, centreRecast);
+				const Point centre = ToGold(centreRecast);
+				float segments[64 * 6];
+				dtPolyRef segmentRefs[64];
+				int segmentCount = 0;
+				if (dtStatusFailed(m_query->getPolyWallSegments(ref, &filter,
+					segments, segmentRefs, &segmentCount, 64)))
+					continue;
+
+				for (int segment = 0; segment < segmentCount; segment++)
+				{
+					if (segmentRefs[segment] != 0)
+						continue;
+					BoundarySegment edge;
+					edge.a = ToGold(&segments[segment * 6]);
+					edge.b = ToGold(&segments[segment * 6 + 3]);
+					const float middleX = (edge.a.x + edge.b.x) * 0.5f;
+					const float middleY = (edge.a.y + edge.b.y) * 0.5f;
+					float inwardX = centre.x - middleX;
+					float inwardY = centre.y - middleY;
+					const float inwardLength = sqrtf(inwardX * inwardX + inwardY * inwardY);
+					if (inwardLength <= 0.01f)
+						continue;
+					inwardX /= inwardLength;
+					inwardY /= inwardLength;
+					edge.inwardX = inwardX;
+					edge.inwardY = inwardY;
+					boundaries.push_back(edge);
+
+					// A lower floor beyond this edge makes it a ledge/support edge,
+					// not a wall to steer away from.
+					const Point midpoint = { middleX, middleY,
+						(edge.a.z + edge.b.z) * 0.5f };
+					const Point outward = { -inwardX, -inwardY, 0.0f };
+					if (HasFloorBelow(midpoint, outward))
+						continue;
+
+					// Merge collinear pieces of one wall so split edges do not
+					// count as multiple opposing constraints.
+					bool duplicateWall = false;
+					for (size_t existing = 0; existing < walls.size(); existing++)
+					{
+						const BoundarySegment &other = walls[existing];
+						const float alignment = fabsf(other.inwardX * inwardX +
+							other.inwardY * inwardY);
+						const float lineOffset = fabsf((middleX - other.a.x) * other.inwardX +
+							(middleY - other.a.y) * other.inwardY);
+						if (alignment > 0.95f && lineOffset < 4.0f)
+						{
+							duplicateWall = true;
+							break;
+						}
+					}
+					if (!duplicateWall &&
+						PointEdgeDistance2D(base, edge.a, edge.b) <= 112.0f)
+						walls.push_back(edge);
+				}
+			}
+
+			if (walls.empty())
+				return;
+
+			const float requiredClearance = 16.0f +
+				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
+			const float searchRadius = fminf(96.0f, fmaxf(48.0f, requiredClearance * 1.5f));
+			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
+			const bool multipleWalls = walls.size() >= 2;
+			float baseMinimum = FLT_MAX;
+			for (size_t wall = 0; wall < walls.size(); wall++)
+			{
+				const float distance = PointEdgeDistance2D(base, walls[wall].a, walls[wall].b);
+				if (distance < baseMinimum)
+					baseMinimum = distance;
+			}
+			if (!multipleWalls && baseMinimum >= requiredClearance)
+				return;
+
+			bool selected = false;
+			bool selectedSafe = false;
+			float bestMinimum = -1.0f;
+			float bestMoveSquared = FLT_MAX;
+			Point best = base;
+			for (int y = -searchSteps; y <= searchSteps; y++)
+			{
+				for (int x = -searchSteps; x <= searchSteps; x++)
+				{
+					const float offsetX = static_cast<float>(x) * 8.0f;
+					const float offsetY = static_cast<float>(y) * 8.0f;
+					const float moveSquared = offsetX * offsetX + offsetY * offsetY;
+					if (moveSquared > searchRadius * searchRadius + 0.01f)
+						continue;
+
+					const float requested[3] = { base.x + offsetX, base.y + offsetY, base.z };
+					float recast[3], projected[3];
+					ToRecast(requested, recast);
+					bool overPolygon = false;
+					if (dtStatusFailed(m_query->closestPointOnPoly(primaryRef,
+						recast, projected, &overPolygon)) || !overPolygon)
+						continue;
+					const Point candidate = ToGold(projected);
+					if (fabsf(candidate.x - requested[0]) > 1.0f ||
+						fabsf(candidate.y - requested[1]) > 1.0f)
+						continue;
+
+					// Keep the NPC origin just inside every support edge. The hull
+					// itself may still overhang an open ledge.
+					float boundaryMargin = FLT_MAX;
+					for (size_t edge = 0; edge < boundaries.size(); edge++)
+					{
+						const float distance = PointEdgeDistance2D(candidate,
+							boundaries[edge].a, boundaries[edge].b);
+						if (distance < boundaryMargin)
+							boundaryMargin = distance;
+					}
+					if (boundaryMargin < 1.0f)
+						continue;
+
+					float minimumWallDistance = FLT_MAX;
+					for (size_t wall = 0; wall < walls.size(); wall++)
+					{
+						const float distance = PointEdgeDistance2D(candidate,
+							walls[wall].a, walls[wall].b);
+						if (distance < minimumWallDistance)
+							minimumWallDistance = distance;
+					}
+
+					if (multipleWalls)
+					{
+						if (!selected || minimumWallDistance > bestMinimum + 0.01f ||
+							(fabsf(minimumWallDistance - bestMinimum) <= 0.01f &&
+							moveSquared < bestMoveSquared))
+						{
+							selected = true;
+							bestMinimum = minimumWallDistance;
+							bestMoveSquared = moveSquared;
+							best = candidate;
+						}
+					}
+					else
+					{
+						const bool safe = minimumWallDistance + 0.01f >= requiredClearance;
+						if (safe && (!selectedSafe || moveSquared < bestMoveSquared))
+						{
+							selected = true;
+							selectedSafe = true;
+							bestMinimum = minimumWallDistance;
+							bestMoveSquared = moveSquared;
+							best = candidate;
+						}
+						else if (!selectedSafe && (!selected || minimumWallDistance > bestMinimum))
+						{
+							selected = true;
+							bestMinimum = minimumWallDistance;
+							bestMoveSquared = moveSquared;
+							best = candidate;
+						}
+					}
+				}
+			}
+			if (selected)
+				adjusted = best;
+		};
+
 		for (int i = 0; i < count; i++)
 		{
 			basePoints[i].pos = ToGold(&straight[i * 3]);
@@ -6744,28 +6933,14 @@ namespace swnav
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
 
-			// Keep the generated mesh permissive, but pull intermediate funnel
-			// corners into the centre of their corridor polygon. This gives the
-			// NPC hull turning room without deleting narrow walkable regions.
-			if (cornerClearance > 0.0f && i > 0 && i < count - 1 && refs[i])
+			// Single-wall corners move only far enough for the hull plus clearance.
+			// Where two or more walls constrain the turn, choose a more central
+			// point. Ledge edges constrain support but are not treated as walls.
+			if (i > 0 && i < count - 1 && refs[i])
 			{
-				const dtMeshTile *tile = 0;
-				const dtPoly *poly = 0;
-				if (dtStatusSucceed(m_mesh->getTileAndPolyByRef(refs[i], &tile, &poly)))
-				{
-					float centre[3];
-					PolyCentre(tile, poly, centre);
-					const swnav::Point middle = ToGold(centre);
-					const float dx = middle.x - basePoints[i].pos.x;
-					const float dy = middle.y - basePoints[i].pos.y;
-					const float distance = sqrtf(dx * dx + dy * dy);
-					if (distance > 0.01f)
-					{
-						const float inset = cornerClearance < distance * 0.5f ? cornerClearance : distance * 0.5f;
-						basePoints[i].pos.x += dx / distance * inset;
-						basePoints[i].pos.y += dy / distance * inset;
-					}
-				}
+				Point adjusted;
+				adjustCorner(basePoints[i].pos, refs[i], refs[i - 1], adjusted);
+				basePoints[i].pos = adjusted;
 			}
 		}
 
@@ -7399,8 +7574,6 @@ namespace swnav
 								recastLanding, projectedLanding, 0)))
 								continue;
 							const Point landing = ToGold(projectedLanding);
-							if (fabsf(landing.z - takeoff.z) > m_jumpSettings.maxHeightDifference)
-								continue;
 							const Point landingMins = { landing.x - 16.0f, landing.y - 16.0f, landing.z - 2.0f };
 							const Point landingMaxs = { landing.x + 16.0f, landing.y + 16.0f, landing.z + 2.0f };
 							if (IsCrouchOverlappingBounds(landingMins, landingMaxs))
@@ -7541,12 +7714,6 @@ namespace swnav
 		for (size_t i = 0; i < m_jumpLinks.size(); i++)
 		{
 			const JumpLinkInfo &link = m_jumpLinks[i];
-			if (fabsf(link.landing.z - link.takeoff.z) > m_jumpSettings.maxHeightDifference)
-			{
-				if (diagnostics) diagnostics->otherRejected++;
-				continue;
-			}
-
 			const float flightTime = JumpFlightTime(link.takeoff.z, link.landing.z,
 				jumpVelocity, gravity);
 			if (flightTime <= 0.0f)

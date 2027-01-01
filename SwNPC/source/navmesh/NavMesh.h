@@ -5,6 +5,7 @@
 #define SWNPC_NAVMESH_H
 
 #include <algorithm>
+#include <math.h>
 #include <vector>
 
 class dtNavMesh;
@@ -88,6 +89,24 @@ namespace swnav
 				}
 			}
 		}
+
+		// A link is human-reachable only when its ballistic flight and horizontal
+		// speed fit the server's normal player movement cap.
+		inline bool IsHumanJumpReachable(float heightDelta, float horizontalDistance,
+			float jumpVelocity, float gravity, float maxHumanSpeed)
+		{
+			if (horizontalDistance <= 0.0f || jumpVelocity <= 0.0f ||
+				gravity <= 0.0f || maxHumanSpeed <= 0.0f)
+				return false;
+			const float discriminant = jumpVelocity * jumpVelocity -
+				2.0f * gravity * heightDelta;
+			if (discriminant < 0.0f)
+				return false;
+			const float flightTime = (jumpVelocity + sqrtf(discriminant)) / gravity;
+			if (flightTime <= 0.0f)
+				return false;
+			return horizontalDistance / flightTime * 1.05f <= maxHumanSpeed;
+		}
 	}
 
 	struct JumpInfo
@@ -119,7 +138,7 @@ namespace swnav
 	{
 		float minEdgeLength, minDistance, maxDiscoveryDistance, maxWalkGap;
 		float takeoffInset, landingInset, edgeSampleSpacing;
-		float probeStartDistance, probeStep, routeSaving, maxHeightDifference;
+		float probeStartDistance, probeStep, routeSaving;
 		float jumpVelocity, arcSampleSpacing, arcHullOffset;
 		float takeoffEdgeClearance, landingEdgeClearance;
 		float takeoffProbeHorizontal, takeoffProbeVertical;
@@ -129,11 +148,11 @@ namespace swnav
 		JumpSettings(void) :
 			minEdgeLength(24.0f), minDistance(72.0f), maxDiscoveryDistance(320.0f),
 			maxWalkGap(30.0f), takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
-			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f), maxHeightDifference(5.0f),
+			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f),
 			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
-			takeoffEdgeClearance(12.0f), landingEdgeClearance(8.0f),
+			takeoffEdgeClearance(12.0f), landingEdgeClearance(20.0f),
 			takeoffProbeHorizontal(8.0f), takeoffProbeVertical(6.0f),
-			landingProbeHorizontal(12.0f), landingProbeVertical(8.0f),
+			landingProbeHorizontal(12.0f), landingProbeVertical(48.0f),
 			minHorizontalSpeed(0.0f), speedScale(1.0f), maxLinks(16384), maxRouteCandidates(16) {}
 	};
 

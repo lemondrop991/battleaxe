@@ -579,7 +579,7 @@ static bool AcceptSyntheticJump(const Point &takeoff, const Point &landing,
 	float horizontalSpeed, void *context)
 {
 	(void)context;
-	return horizontalSpeed > 0.0f && fabsf(landing.z - takeoff.z) <= 5.0f;
+	return horizontalSpeed > 0.0f && fabsf(landing.z - takeoff.z) <= 48.0f;
 }
 
 static bool RejectSyntheticJump(const Point &takeoff, const Point &landing,
@@ -615,6 +615,45 @@ static void RunRampElevationTests()
 		0.0f, &partial) : 0;
 	Check(built && count >= 2 && !partial,
 		"direct BSP: a connected ramp remains pathfindable when the target is over 40 units higher");
+}
+
+static void RunCornerClearanceTests()
+{
+	Map m;
+	m.Floor(-512, -256, 512, 256, 0);
+	m.ClipBrush(-32, -96, 0, 32, 96, 128);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	const Point start = { -200, 0, 0 }, goal = { 200, 0, 0 };
+	PathPoint baseline[32], cleared[32];
+	bool baselinePartial = false, clearedPartial = false;
+	const int baselineCount = built ? mesh.FindPath(start, goal, baseline, 32,
+		0.0f, &baselinePartial) : 0;
+	const int clearedCount = built ? mesh.FindPath(start, goal, cleared, 32,
+		16.0f, &clearedPartial) : 0;
+	float nearestWall = FLT_MAX;
+	for (int i = 1; i + 1 < clearedCount; i++)
+	{
+		const float dx = fmaxf(0.0f, fabsf(cleared[i].pos.x) - 32.0f);
+		const float dy = fmaxf(0.0f, fabsf(cleared[i].pos.y) - 96.0f);
+		const float distance = sqrtf(dx * dx + dy * dy);
+		if (distance < nearestWall)
+			nearestWall = distance;
+	}
+	Check(built && baselineCount > 2 && clearedCount > 2 && !baselinePartial &&
+		!clearedPartial && nearestWall >= 24.0f,
+		"corner clearance: intermediate turns keep hull clearance around a BSP obstacle");
+
+	Map open;
+	open.Floor(-512, -256, 512, 256, 0);
+	NavMesh openMesh;
+	const bool openBuilt = BuildDirect(open, openMesh);
+	const int openCount = openBuilt ? openMesh.FindPath(start, goal,
+		cleared, 32, 16.0f, &clearedPartial) : 0;
+	Check(openBuilt && openCount == 2 && !clearedPartial &&
+		fabsf(cleared[1].pos.x - goal.x) < 1.0f &&
+		fabsf(cleared[1].pos.y - goal.y) < 1.0f,
+		"corner clearance: open space keeps its direct route");
 }
 
 static void RunStepMovementTests()
@@ -659,6 +698,11 @@ static void RunJumpNeighborhoodTests()
 	Check(std::find(nearby.begin(), nearby.end(), 3) != nearby.end() &&
 		std::find(nearby.begin(), nearby.end(), 4) == nearby.end(),
 		"jump overlay: polygons within three ordinary connections are neighbours, the fourth is not");
+	Check(swnav::jump_detail::IsHumanJumpReachable(0.0f, 160.0f, 270.0f, 800.0f, 250.0f) &&
+		!swnav::jump_detail::IsHumanJumpReachable(0.0f, 200.0f, 270.0f, 800.0f, 250.0f) &&
+		swnav::jump_detail::IsHumanJumpReachable(40.0f, 80.0f, 270.0f, 800.0f, 250.0f) &&
+		!swnav::jump_detail::IsHumanJumpReachable(50.0f, 32.0f, 270.0f, 800.0f, 320.0f),
+		"jump overlay: links respect normal human speed and ballistic height");
 }
 
 static void RunJumpTests()
@@ -825,20 +869,22 @@ static void RunJumpTests()
 			"jump overlay: a landing five units higher is accepted");
 	}
 
-	{ // Six units is outside the allowed height difference.
+	{ // Small rises are accepted when the ballistic trajectory allows them.
 		Map m;
 		m.Floor(-256, -128, -64, 128, 0);
 		m.Floor(64, -128, 256, 128, 6);
 		NavMesh mesh;
 		const bool built = BuildDirect(m, mesh);
+		if (built)
+			mesh.FilterJumpLinks(270.0f, 800.0f, AcceptSyntheticJump, 0);
 		const Point start = { -180, 0, 0 }, goal = { 180, 0, 6 };
 		PathPoint route[32];
 		bool partial = false;
 		swnav::JumpInfo jump;
 		const int count = built ? mesh.FindJumpRoute(start, goal, route, 32,
 			0.0f, 320.0f, 270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
-		Check(built && mesh.JumpLinkCount() == 0 && count == 0 && !jump.used,
-			"jump overlay: a six-unit height difference is rejected");
+		Check(built && mesh.JumpLinkCount() > 0 && count >= 3 && jump.used,
+			"jump overlay: a six-unit rise is accepted by the jump trajectory");
 	}
 
 	{ // Connected floors do not create jump overlays.
@@ -1192,6 +1238,7 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunStrideTests();
 	RunRampElevationTests();
+	RunCornerClearanceTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
