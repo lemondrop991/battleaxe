@@ -33,8 +33,7 @@ static char s_crouchClearanceValue[] = "0";
 static cvar_t s_crouchClearanceCvar = { s_crouchClearanceName, s_crouchClearanceValue };
 
 static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
-// Legacy compatibility cvar; direct BSP walkable polygons now encode the player hull clearance.
-static char s_cornerClearanceValue[] = "0";
+static char s_cornerClearanceValue[] = "16";
 static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearanceValue };
 
 // Recast generation effort controls. A zero cell size/detail distance means
@@ -63,7 +62,7 @@ NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCe
 NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
-NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "0", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "8", s_bspMaxPolygonVertices);
@@ -333,7 +332,7 @@ static void ApplyBspPrecisePreset(void)
 	SetNavMeshPresetValue(s_bspMaxSlopeName, 46.0f);
 	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.03125f);
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
-	SetNavMeshPresetValue(s_bspObstaclePaddingName, 0.0f);
+	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
 	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 8.0f);
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
