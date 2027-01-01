@@ -3581,6 +3581,7 @@ namespace
 			}
 		}
 
+		}
 		std::sort(candidates.begin(), candidates.end(),
 			[](const NearDirectEdgeCandidate &a, const NearDirectEdgeCandidate &b)
 			{ return a.error < b.error; });
