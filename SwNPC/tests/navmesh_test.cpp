@@ -898,6 +898,19 @@ static void RunJumpTests()
 			"jump overlay: continuous floor has no jump edges");
 	}
 
+	{ // A committed pre-launch jump survives target movement during approach.
+		swjump::State state = swjump::State();
+		state.active = true;
+		state.takeoff = Point{ 0, 0, 0 };
+		state.landing = Point{ 160, 0, 0 };
+		state.goal = Point{ 200, 0, 0 };
+		state.deadline = 10.0f;
+		const Point approachingTakeoff = { 24, 0, 0 };
+		const Point movedGoal = { 900, 0, 0 };
+		Check(swjump::Update(state, approachingTakeoff, true, 0.0f,
+			movedGoal, 1.0f) == swjump::KEEP,
+			"jump state: target movement does not cancel a committed pre-launch approach");
+	}
 	{ // The jump state is not cancelled by target changes during flight.
 		swjump::State state = swjump::State();
 		state.active = true;
