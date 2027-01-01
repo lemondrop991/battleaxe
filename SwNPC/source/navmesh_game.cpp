@@ -758,6 +758,11 @@ static void DumpNavMeshDebugCommand(void)
 		ALERT(at_console, "[NavMesh] No navmesh is loaded; cannot export debug geometry.\n");
 		return;
 	}
+	if (s_navMeshMarkers.empty())
+	{
+		ALERT(at_console, "[NavMesh] Mark one or more polygons with npc_navmesh_mark before dumping.\n");
+		return;
+	}
 	char gameDir[MAX_PATH] = "";
 	(*g_engfuncs.pfnGetGameDir)(gameDir);
 	if (!gameDir[0])
@@ -791,8 +796,13 @@ static void DumpNavMeshDebugCommand(void)
 	int wallCount = 0, obstacleCount = 0;
 	char error[160] = "";
 	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
+	std::vector<int> markerPolygons;
+	markerPolygons.reserve(s_navMeshMarkers.size());
+	for (size_t i = 0; i < s_navMeshMarkers.size(); i++)
+		markerPolygons.push_back(s_navMeshMarkers[i].polygonIndex);
 	const bool saved = g_navMesh.SaveDebugText(outputPath, STRING(gpGlobals->mapname),
-		bsp, bspSize, settings, &wallCount, &obstacleCount, error, sizeof(error));
+		bsp, bspSize, settings, &markerPolygons[0], static_cast<int>(markerPolygons.size()),
+		&wallCount, &obstacleCount, error, sizeof(error));
 	FREE_FILE(bsp);
 	if (!saved)
 	{

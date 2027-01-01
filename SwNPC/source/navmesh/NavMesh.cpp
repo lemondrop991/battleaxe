@@ -6400,14 +6400,90 @@ namespace swnav
 		return static_cast<int>(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
 	}
 
+	struct NavDebugBounds
+	{
+		float minimum[3], maximum[3];
+	};
+
+	static bool NavDebugBoundsOverlap(const NavDebugBounds &a, const NavDebugBounds &b)
+	{
+		for (int axis = 0; axis < 3; axis++)
+			if (a.maximum[axis] < b.minimum[axis] || a.minimum[axis] > b.maximum[axis])
+				return false;
+		return true;
+	}
+
+	// Clip an axis-aligned region to one side of a GoldSrc BSP plane.
+	// Child zero is the front half-space (normal dot point >= dist).
+	static bool ClipNavDebugBounds(const NavDebugBounds &input, const Plane &plane,
+		bool front, NavDebugBounds &output)
+	{
+		static const int edges[12][2] = {
+			{ 0, 1 }, { 0, 2 }, { 0, 4 }, { 1, 3 }, { 1, 5 }, { 2, 3 },
+			{ 2, 6 }, { 3, 7 }, { 4, 5 }, { 4, 6 }, { 5, 7 }, { 6, 7 }
+		};
+		float corners[8][3], distances[8];
+		for (int corner = 0; corner < 8; corner++)
+		{
+			for (int axis = 0; axis < 3; axis++)
+				corners[corner][axis] = (corner & (1 << axis)) ?
+					input.maximum[axis] : input.minimum[axis];
+			distances[corner] = plane.normal[0] * corners[corner][0] +
+				plane.normal[1] * corners[corner][1] +
+				plane.normal[2] * corners[corner][2] - plane.dist;
+		}
+		int pointCount = 0;
+		float pointMinimum[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
+		float pointMaximum[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+		for (int corner = 0; corner < 8; corner++)
+		{
+			const bool inside = front ? distances[corner] >= -0.001f :
+				distances[corner] <= 0.001f;
+			if (!inside) continue;
+			pointCount++;
+			for (int axis = 0; axis < 3; axis++)
+			{
+				pointMinimum[axis] = fminf(pointMinimum[axis], corners[corner][axis]);
+				pointMaximum[axis] = fmaxf(pointMaximum[axis], corners[corner][axis]);
+			}
+		}
+		for (int edge = 0; edge < 12; edge++)
+		{
+			const int a = edges[edge][0], b = edges[edge][1];
+			const float da = distances[a], db = distances[b];
+			if (!((da < -0.001f && db > 0.001f) ||
+				(da > 0.001f && db < -0.001f)))
+				continue;
+			const float t = da / (da - db);
+			pointCount++;
+			for (int axis = 0; axis < 3; axis++)
+			{
+				const float value = corners[a][axis] +
+					(corners[b][axis] - corners[a][axis]) * t;
+				pointMinimum[axis] = fminf(pointMinimum[axis], value);
+				pointMaximum[axis] = fmaxf(pointMaximum[axis], value);
+			}
+		}
+		if (!pointCount) return false;
+		for (int axis = 0; axis < 3; axis++)
+		{
+			output.minimum[axis] = pointMinimum[axis];
+			output.maximum[axis] = pointMaximum[axis];
+		}
+		return true;
+	}
+
 	bool NavMesh::SaveDebugText(const char *path, const char *mapName,
 		const unsigned char *bsp, int size, const BuildSettings &settings,
+		const int *markedPolygonIndices, int markerCount,
 		int *wallCount, int *obstacleCount, char *error, int errorSize) const
 	{
 		if (wallCount) *wallCount = 0;
 		if (obstacleCount) *obstacleCount = 0;
 		if (!IsLoaded() || !path || !path[0] || !bsp || size < static_cast<int>(sizeof(Header)))
 			return Fail(error, errorSize, "debug export: navmesh or BSP unavailable");
+		if (!markedPolygonIndices || markerCount <= 0)
+			return Fail(error, errorSize, "debug export: mark at least one polygon first");
 
 		Header header;
 		memcpy(&header, bsp, sizeof(Header));
@@ -6434,6 +6510,8 @@ namespace swnav
 		struct DumpTile { const dtMeshTile *tile; int offset; };
 		std::vector<DumpTile> tiles;
 		std::unordered_map<dtPolyRef, int> polygonIds;
+		std::vector<const dtPoly *> polygonPointers;
+		std::vector<const dtMeshTile *> polygonOwners;
 		int polygonTotal = 0;
 		float minimum[3] = { FLT_MAX, FLT_MAX, FLT_MAX };
 		float maximum[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
@@ -6449,6 +6527,8 @@ namespace swnav
 				const dtPolyRef polyRef = base | static_cast<dtPolyRef>(polyIndex);
 				polygonIds[polyRef] = polygonTotal + polyIndex;
 				const dtPoly &poly = tile->polys[polyIndex];
+				polygonPointers.push_back(&poly);
+				polygonOwners.push_back(tile);
 				if (poly.getType() != DT_POLYTYPE_GROUND || !tile->verts) continue;
 				for (int vertex = 0; vertex < poly.vertCount; vertex++)
 				{
@@ -6463,10 +6543,158 @@ namespace swnav
 			}
 			polygonTotal += tile->header->polyCount;
 		}
-		const int crouchCount = static_cast<int>(m_crouchPolygons.size());
-		const int deepCount = static_cast<int>(m_deepWater.size() / 2);
-		const int walls = static_cast<int>(geometry.walls.size());
-		const int obstacles = static_cast<int>(geometry.directObstacles.size());
+		// Union the ten-link Detour neighbourhood around every marked polygon.
+		const int neighborSteps = 10;
+		std::vector<unsigned char> selectedPolygons(polygonTotal, 0);
+		std::vector<int> polygonDepth(polygonTotal, -1);
+		std::vector<int> pendingPolygons;
+		for (int marker = 0; marker < markerCount; marker++)
+		{
+			const int polygon = markedPolygonIndices[marker];
+			if (polygon < 0 || polygon >= polygonTotal)
+				return Fail(error, errorSize, "debug export: a marker refers to an invalid polygon");
+			if (polygonDepth[polygon] < 0)
+			{
+				polygonDepth[polygon] = 0;
+				selectedPolygons[polygon] = 1;
+				pendingPolygons.push_back(polygon);
+			}
+		}
+		for (size_t cursor = 0; cursor < pendingPolygons.size(); cursor++)
+		{
+			const int current = pendingPolygons[cursor];
+			if (polygonDepth[current] >= neighborSteps) continue;
+			const dtPoly *poly = polygonPointers[current];
+			const dtMeshTile *tile = polygonOwners[current];
+			if (!poly || !tile || !tile->links) continue;
+			for (unsigned int linkIndex = poly->firstLink;
+				linkIndex != DT_NULL_LINK && linkIndex < static_cast<unsigned int>(tile->header->maxLinkCount);
+				linkIndex = tile->links[linkIndex].next)
+			{
+				const dtLink &link = tile->links[linkIndex];
+				if (!link.ref) continue;
+				const std::unordered_map<dtPolyRef, int>::const_iterator target = polygonIds.find(link.ref);
+				if (target == polygonIds.end() || polygonDepth[target->second] >= 0) continue;
+				polygonDepth[target->second] = polygonDepth[current] + 1;
+				selectedPolygons[target->second] = 1;
+				pendingPolygons.push_back(target->second);
+			}
+		}
+		int selectedPolygonCount = 0;
+		NavDebugBounds localBounds = { { FLT_MAX, FLT_MAX, FLT_MAX },
+			{ -FLT_MAX, -FLT_MAX, -FLT_MAX } };
+		for (int polygon = 0; polygon < polygonTotal; polygon++)
+		{
+			if (!selectedPolygons[polygon]) continue;
+			selectedPolygonCount++;
+			const dtPoly *poly = polygonPointers[polygon];
+			const dtMeshTile *tile = polygonOwners[polygon];
+			if (!poly || !tile || !tile->verts) continue;
+			for (int vertex = 0; vertex < poly->vertCount; vertex++)
+			{
+				const Point point = ToGold(&tile->verts[poly->verts[vertex] * 3]);
+				const float values[3] = { point.x, point.y, point.z };
+				for (int axis = 0; axis < 3; axis++)
+				{
+					localBounds.minimum[axis] = fminf(localBounds.minimum[axis], values[axis]);
+					localBounds.maximum[axis] = fmaxf(localBounds.maximum[axis], values[axis]);
+				}
+			}
+		}
+		if (!selectedPolygonCount || localBounds.minimum[0] == FLT_MAX)
+			return Fail(error, errorSize, "debug export: marked polygon neighbourhood is empty");
+
+		// Keep nearby BSP and collision data within a small spatial context.
+		NavDebugBounds contextBounds = localBounds;
+		contextBounds.minimum[0] -= 64.0f; contextBounds.maximum[0] += 64.0f;
+		contextBounds.minimum[1] -= 64.0f; contextBounds.maximum[1] += 64.0f;
+		contextBounds.minimum[2] -= 96.0f; contextBounds.maximum[2] += 96.0f;
+
+		std::vector<unsigned char> includeWalls(geometry.walls.size(), 0);
+		std::vector<unsigned char> includeObstacles(geometry.directObstacles.size(), 0);
+		std::vector<unsigned char> includeCrouch(m_crouchPolygons.size(), 0);
+		std::vector<unsigned char> includeJumps(m_jumpLinks.size(), 0);
+		std::vector<unsigned char> includeDeep(m_deepWater.size() / 2, 0);
+		int walls = 0, obstacles = 0, crouchCount = 0, jumpCount = 0, deepCount = 0;
+		for (size_t i = 0; i < geometry.walls.size(); i++)
+		{
+			const DebugWall &wall = geometry.walls[i];
+			NavDebugBounds bounds = { { FLT_MAX, FLT_MAX, FLT_MAX },
+				{ -FLT_MAX, -FLT_MAX, -FLT_MAX } };
+			const size_t count = wall.vertices.size() / 3;
+			for (size_t vertex = 0; vertex < count; vertex++)
+				for (int axis = 0; axis < 3; axis++)
+				{
+					const float value = wall.vertices[vertex * 3 + axis];
+					bounds.minimum[axis] = fminf(bounds.minimum[axis], value);
+					bounds.maximum[axis] = fmaxf(bounds.maximum[axis], value);
+				}
+			if (count && NavDebugBoundsOverlap(bounds, contextBounds))
+			{
+				includeWalls[i] = 1;
+				walls++;
+			}
+		}
+		for (size_t i = 0; i < geometry.directObstacles.size(); i++)
+		{
+			const DirectObstacle &obstacle = geometry.directObstacles[i];
+			NavDebugBounds bounds = { { FLT_MAX, FLT_MAX, obstacle.minZ },
+				{ -FLT_MAX, -FLT_MAX, obstacle.maxZ } };
+			for (size_t vertex = 0; vertex < obstacle.footprint.size(); vertex += 2)
+			{
+				const float x = obstacle.footprint[vertex];
+				const float y = -obstacle.footprint[vertex + 1];
+				bounds.minimum[0] = fminf(bounds.minimum[0], x);
+				bounds.maximum[0] = fmaxf(bounds.maximum[0], x);
+				bounds.minimum[1] = fminf(bounds.minimum[1], y);
+				bounds.maximum[1] = fmaxf(bounds.maximum[1], y);
+			}
+			if (obstacle.footprint.size() >= 6 && NavDebugBoundsOverlap(bounds, contextBounds))
+			{
+				includeObstacles[i] = 1;
+				obstacles++;
+			}
+		}
+		for (size_t i = 0; i < m_crouchPolygons.size(); i++)
+		{
+			NavDebugBounds bounds = { { FLT_MAX, FLT_MAX, FLT_MAX },
+				{ -FLT_MAX, -FLT_MAX, -FLT_MAX } };
+			const std::vector<Point> &polygon = m_crouchPolygons[i];
+			for (size_t vertex = 0; vertex < polygon.size(); vertex++)
+			{
+				const float values[3] = { polygon[vertex].x, polygon[vertex].y, polygon[vertex].z };
+				for (int axis = 0; axis < 3; axis++)
+				{
+					bounds.minimum[axis] = fminf(bounds.minimum[axis], values[axis]);
+					bounds.maximum[axis] = fmaxf(bounds.maximum[axis], values[axis]);
+				}
+			}
+			if (!polygon.empty() && NavDebugBoundsOverlap(bounds, contextBounds))
+			{
+				includeCrouch[i] = 1;
+				crouchCount++;
+			}
+		}
+		for (size_t i = 0; i < m_jumpLinks.size(); i++)
+		{
+			const int source = m_jumpLinks[i].sourcePolygonIndex;
+			if (source >= 0 && source < polygonTotal && selectedPolygons[source])
+			{
+				includeJumps[i] = 1;
+				jumpCount++;
+			}
+		}
+		for (size_t i = 0; i + 1 < m_deepWater.size(); i += 2)
+		{
+			const Point &a = m_deepWater[i], &b = m_deepWater[i + 1];
+			NavDebugBounds bounds = { { fminf(a.x, b.x), fminf(a.y, b.y), fminf(a.z, b.z) },
+				{ fmaxf(a.x, b.x), fmaxf(a.y, b.y), fmaxf(a.z, b.z) } };
+			if (NavDebugBoundsOverlap(bounds, contextBounds))
+			{
+				includeDeep[i / 2] = 1;
+				deepCount++;
+			}
+		}
 
 		FILE *file = 0;
 #if defined(_MSC_VER)
@@ -6476,9 +6704,9 @@ namespace swnav
 #endif
 		if (!file)
 			return Fail(error, errorSize, "debug export: cannot open output file");
-		bool ok = fprintf(file, "NVT2|%s|16|%d|%d|%d|%d|%d|%d\n",
-			mapName ? mapName : "?", polygonTotal, walls, obstacles,
-			crouchCount, static_cast<int>(m_jumpLinks.size()), deepCount) >= 0;
+		bool ok = fprintf(file, "NVT3|%s|16|%d|%d|%d|%d|%d|%d|%d|%d|%d\n",
+			mapName ? mapName : "?", polygonTotal, selectedPolygonCount, walls, obstacles,
+			crouchCount, jumpCount, deepCount, markerCount, neighborSteps) >= 0;
 		if (ok)
 			ok = fprintf(file, "B|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d\n",
 				settings.generatorMode, QuantizeNavDebug(settings.maxSlope, 1000.0f),
@@ -6492,10 +6720,14 @@ namespace swnav
 				QuantizeNavDebug(settings.bspCrouchMinClearance, 16.0f),
 				QuantizeNavDebug(settings.bspCrouchMaxClearance, 16.0f),
 				settings.bspCrouchMaxSamples, settings.bspCrouchMaxCandidateChecks) >= 0;
-		if (ok && minimum[0] != FLT_MAX)
+		if (ok)
 			ok = fprintf(file, "R|%d,%d,%d|%d,%d,%d\n",
-				QuantizeNavDebug(minimum[0], 16.0f), QuantizeNavDebug(minimum[1], 16.0f), QuantizeNavDebug(minimum[2], 16.0f),
-				QuantizeNavDebug(maximum[0], 16.0f), QuantizeNavDebug(maximum[1], 16.0f), QuantizeNavDebug(maximum[2], 16.0f)) >= 0;
+				QuantizeNavDebug(contextBounds.minimum[0], 16.0f),
+				QuantizeNavDebug(contextBounds.minimum[1], 16.0f),
+				QuantizeNavDebug(contextBounds.minimum[2], 16.0f),
+				QuantizeNavDebug(contextBounds.maximum[0], 16.0f),
+				QuantizeNavDebug(contextBounds.maximum[1], 16.0f),
+				QuantizeNavDebug(contextBounds.maximum[2], 16.0f)) >= 0;
 
 		// P records preserve every polygon and every portal edge, including partial-edge limits.
 		for (size_t tileNumber = 0; ok && tileNumber < tiles.size(); tileNumber++)
@@ -6507,6 +6739,8 @@ namespace swnav
 			{
 				const dtPoly &poly = tile->polys[polyIndex];
 				const int globalIndex = offset + polyIndex;
+				if (globalIndex < 0 || globalIndex >= polygonTotal || !selectedPolygons[globalIndex])
+					continue;
 				const char type = poly.getType() == DT_POLYTYPE_GROUND ? 'G' : 'O';
 				ok = fprintf(file, "P|%d|%c|%u|%u|%u|", globalIndex, type,
 					static_cast<unsigned int>(poly.getArea()),
@@ -6544,6 +6778,7 @@ namespace swnav
 		// W records are source BSP wall faces, kept as one polygon (not fan triangles).
 		for (size_t wallIndex = 0; ok && wallIndex < geometry.walls.size(); wallIndex++)
 		{
+			if (!includeWalls[wallIndex]) continue;
 			const DebugWall &wall = geometry.walls[wallIndex];
 			const size_t count = wall.vertices.size() / 3;
 			ok = fprintf(file, "W|%d|%u|%d,%d,%d|", wall.ownerId,
@@ -6561,6 +6796,7 @@ namespace swnav
 		// O records represent solid brush volumes, including invisible trigger-only blockers.
 		for (size_t obstacleIndex = 0; ok && obstacleIndex < geometry.directObstacles.size(); obstacleIndex++)
 		{
+			if (!includeObstacles[obstacleIndex]) continue;
 			const DirectObstacle &obstacle = geometry.directObstacles[obstacleIndex];
 			const size_t count = obstacle.footprint.size() / 2;
 			ok = fprintf(file, "O|%d|%d|%d|%u|", obstacle.ownerId,
@@ -6574,13 +6810,14 @@ namespace swnav
 			if (ok) ok = fputc('\n', file) != EOF;
 		}
 
-		// Export the complete reachable world collision trees for standing,
-		// large and crouched hulls. Negative children are CONTENTS values.
+		// Export only clip-hull branches intersecting the marker bounds.
+		// Child -999 denotes an omitted branch; other negative values are CONTENTS.
 		int modelCount = 0, clipNodeCount = 0, planeCount = 0;
 		const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
 		const ClipNode *clipNodes = LumpData<ClipNode>(bsp, header, LUMP_CLIPNODES, clipNodeCount);
 		const Plane *planes = LumpData<Plane>(bsp, header, LUMP_PLANES, planeCount);
 		struct ClipDumpNode { int hull, index, plane, front, back; };
+		struct ClipPending { int hull, index; NavDebugBounds bounds; };
 		std::vector<ClipDumpNode> clipDumpNodes;
 		std::unordered_set<unsigned long long> seenClipNodes;
 		std::unordered_set<int> seenClipPlanes;
@@ -6590,32 +6827,57 @@ namespace swnav
 			{
 				const int root = models[0].headNode[hull];
 				ok = fprintf(file, "H|%d|%d\n", hull, root) >= 0;
-				std::vector<int> pending;
-				if (root >= 0) pending.push_back(root);
+				std::vector<ClipPending> pending;
+				if (root >= 0)
+				{
+					ClipPending first = { hull, root, contextBounds };
+					pending.push_back(first);
+				}
 				while (ok && !pending.empty())
 				{
-					const int nodeIndex = pending.back(); pending.pop_back();
-					const unsigned long long key = (static_cast<unsigned long long>(hull) << 32) |
-						static_cast<unsigned int>(nodeIndex);
+					const ClipPending current = pending.back(); pending.pop_back();
+					const unsigned long long key = (static_cast<unsigned long long>(current.hull) << 32) |
+						static_cast<unsigned int>(current.index);
 					if (seenClipNodes.find(key) != seenClipNodes.end()) continue;
-					if (nodeIndex < 0 || nodeIndex >= clipNodeCount) { ok = false; break; }
+					if (current.index < 0 || current.index >= clipNodeCount) { ok = false; break; }
 					seenClipNodes.insert(key);
-					const ClipNode &node = clipNodes[nodeIndex];
+					const ClipNode &node = clipNodes[current.index];
 					if (node.plane < 0 || node.plane >= planeCount) { ok = false; break; }
-					ClipDumpNode entry = { hull, nodeIndex, node.plane,
-						static_cast<int>(node.children[0]), static_cast<int>(node.children[1]) };
+					NavDebugBounds frontBounds, backBounds;
+					const bool hasFront = ClipNavDebugBounds(current.bounds, planes[node.plane], true, frontBounds);
+					const bool hasBack = ClipNavDebugBounds(current.bounds, planes[node.plane], false, backBounds);
+					int front = -999, back = -999;
+					if (hasFront)
+					{
+						front = static_cast<int>(node.children[0]);
+						if (front >= 0)
+						{
+							ClipPending next = { hull, front, frontBounds };
+							pending.push_back(next);
+						}
+					}
+					if (hasBack)
+					{
+						back = static_cast<int>(node.children[1]);
+						if (back >= 0)
+						{
+							ClipPending next = { hull, back, backBounds };
+							pending.push_back(next);
+						}
+					}
+					ClipDumpNode entry = { hull, current.index, node.plane, front, back };
 					clipDumpNodes.push_back(entry);
 					seenClipPlanes.insert(node.plane);
-					if (entry.front >= 0) pending.push_back(entry.front);
-					if (entry.back >= 0) pending.push_back(entry.back);
 				}
 			}
 		}
-		for (std::unordered_set<int>::const_iterator plane = seenClipPlanes.begin();
-			ok && plane != seenClipPlanes.end(); ++plane)
+		std::vector<int> clipPlaneIds(seenClipPlanes.begin(), seenClipPlanes.end());
+		std::sort(clipPlaneIds.begin(), clipPlaneIds.end());
+		for (size_t planeIndex = 0; ok && planeIndex < clipPlaneIds.size(); planeIndex++)
 		{
-			const Plane &value = planes[*plane];
-			ok = fprintf(file, "N|%d|%d,%d,%d,%d|%d\n", *plane,
+			const int planeId = clipPlaneIds[planeIndex];
+			const Plane &value = planes[planeId];
+			ok = fprintf(file, "N|%d|%d,%d,%d,%d|%d\n", planeId,
 				QuantizeNavDebug(value.normal[0], 1000000.0f),
 				QuantizeNavDebug(value.normal[1], 1000000.0f),
 				QuantizeNavDebug(value.normal[2], 1000000.0f),
@@ -6630,6 +6892,7 @@ namespace swnav
 
 		for (size_t region = 0; ok && region < m_crouchPolygons.size(); region++)
 		{
+			if (!includeCrouch[region]) continue;
 			const std::vector<Point> &polygon = m_crouchPolygons[region];
 			ok = fprintf(file, "C|%u|%u|", static_cast<unsigned int>(region),
 				static_cast<unsigned int>(polygon.size())) >= 0;
@@ -6642,6 +6905,7 @@ namespace swnav
 		}
 		for (size_t link = 0; ok && link < m_jumpLinks.size(); link++)
 		{
+			if (!includeJumps[link]) continue;
 			const JumpLinkInfo &jump = m_jumpLinks[link];
 			const Point points[4] = { jump.edgeA, jump.edgeB, jump.takeoff, jump.landing };
 			ok = fprintf(file, "J|%d|%d|", jump.sourcePolygonIndex, jump.sourceEdgeIndex) >= 0;
@@ -6654,6 +6918,7 @@ namespace swnav
 		}
 		for (size_t segment = 0; ok && segment + 1 < m_deepWater.size(); segment += 2)
 		{
+			if (!includeDeep[segment / 2]) continue;
 			const Point &a = m_deepWater[segment], &b = m_deepWater[segment + 1];
 			ok = fprintf(file, "D|%d,%d,%d|%d,%d,%d\n",
 				QuantizeNavDebug(a.x, 16.0f), QuantizeNavDebug(a.y, 16.0f), QuantizeNavDebug(a.z, 16.0f),

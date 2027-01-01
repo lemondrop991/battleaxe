@@ -261,7 +261,8 @@ namespace swnav
 		bool Save(const char *path, const BuildSettings &settings) const;
 		// Compact forensic export: Detour polygons/portals plus source BSP walls and collision hull trees.
 		bool SaveDebugText(const char *path, const char *mapName, const unsigned char *bsp, int size,
-			const BuildSettings &settings, int *wallCount, int *obstacleCount, char *error, int errorSize) const;
+			const BuildSettings &settings, const int *markedPolygonIndices, int markerCount,
+			int *wallCount, int *obstacleCount, char *error, int errorSize) const;
 		bool Load(const char *path, const BuildSettings &settings);
 		bool Save(const char *path, float standClearance, float crouchClearance) const;
 		bool Load(const char *path, float standClearance, float crouchClearance);
