@@ -6740,83 +6740,98 @@ namespace swnav
 			if (!primaryRef)
 				return;
 
-			struct BoundarySegment
+			// The funnel already gives the shortest path through the Detour
+			// corridor. This pass only adds the missing runtime hull clearance.
+			// Boundary normals come from the polygon ring winding, never from a
+			// polygon centre (which is especially misleading on long n-gons).
+			const float requiredClearance = PLAYER_HALF_WIDTH +
+				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
+			const float searchRadius = fminf(96.0f,
+				fmaxf(32.0f, requiredClearance * 1.5f));
+
+			struct WallSegment
 			{
 				Point a, b;
-				float inwardX, inwardY;
-				dtPolyRef polygon;
 			};
-			std::vector<BoundarySegment> boundaries;
-			std::vector<BoundarySegment> walls;
+			std::vector<WallSegment> walls;
 			const dtPolyRef inspect[2] = { primaryRef, secondaryRef };
+
 			for (int source = 0; source < 2; source++)
 			{
 				const dtPolyRef ref = inspect[source];
 				if (!ref || (source == 1 && ref == inspect[0]))
 					continue;
+
 				const dtMeshTile *tile = 0;
 				const dtPoly *poly = 0;
 				if (dtStatusFailed(m_mesh->getTileAndPolyByRef(ref, &tile, &poly)) ||
 					!tile || !poly || poly->vertCount < 3)
 					continue;
 
-				float centreRecast[3];
-				PolyCentre(tile, poly, centreRecast);
-				const Point centre = ToGold(centreRecast);
-				float segments[64 * 6];
-				dtPolyRef segmentRefs[64];
+				// Detour ground polygons are convex rings. Their signed area
+				// gives the exact inside side of every directed edge regardless
+				// of vertex count, aspect ratio, or where the vertex average lies.
+				const Point origin = ToGold(&tile->verts[poly->verts[0] * 3]);
+				double twiceArea = 0.0;
+				for (int vertex = 0; vertex < poly->vertCount; vertex++)
+				{
+					const Point a = ToGold(&tile->verts[poly->verts[vertex] * 3]);
+					const Point b = ToGold(&tile->verts[
+						poly->verts[(vertex + 1) % poly->vertCount] * 3]);
+					twiceArea += static_cast<double>(a.x - origin.x) * (b.y - origin.y) -
+						static_cast<double>(b.x - origin.x) * (a.y - origin.y);
+				}
+				if (fabs(twiceArea) <= 0.01)
+					continue;
+				const float winding = twiceArea > 0.0 ? 1.0f : -1.0f;
+
+				// A polygon edge can be split into portal and wall intervals.
+				// Leave ample room for every interval from every edge.
+				const int maxSegments = poly->vertCount * 32;
+				std::vector<float> segments(maxSegments * 6);
+				std::vector<dtPolyRef> segmentRefs(maxSegments);
 				int segmentCount = 0;
-				if (dtStatusFailed(m_query->getPolyWallSegments(ref, &filter,
-					segments, segmentRefs, &segmentCount, 64)))
+				const dtStatus segmentStatus = m_query->getPolyWallSegments(ref, &filter,
+					&segments[0], &segmentRefs[0], &segmentCount, maxSegments);
+				if (dtStatusFailed(segmentStatus))
 					continue;
 
 				for (int segment = 0; segment < segmentCount; segment++)
 				{
+					// Non-zero refs are open portals, not collision boundaries.
 					if (segmentRefs[segment] != 0)
 						continue;
-					BoundarySegment edge;
+
+					WallSegment edge;
 					edge.a = ToGold(&segments[segment * 6]);
 					edge.b = ToGold(&segments[segment * 6 + 3]);
-					edge.polygon = ref;
-					const float middleX = (edge.a.x + edge.b.x) * 0.5f;
-					const float middleY = (edge.a.y + edge.b.y) * 0.5f;
-					float inwardX = centre.x - middleX;
-					float inwardY = centre.y - middleY;
-					const float inwardLength = sqrtf(inwardX * inwardX + inwardY * inwardY);
-					if (inwardLength <= 0.01f)
+					const float dx = edge.b.x - edge.a.x;
+					const float dy = edge.b.y - edge.a.y;
+					const float length = sqrtf(dx * dx + dy * dy);
+					if (length <= 0.01f)
 						continue;
-					inwardX /= inwardLength;
-					inwardY /= inwardLength;
-					edge.inwardX = inwardX;
-					edge.inwardY = inwardY;
-					boundaries.push_back(edge);
 
-					// A lower floor beyond this edge makes it a ledge/support edge,
-					// not a wall to steer away from.
-					const Point midpoint = { middleX, middleY,
-						(edge.a.z + edge.b.z) * 0.5f };
+					// getPolyWallSegments preserves the polygon-ring edge
+					// direction. For a CCW ring the interior is to its left;
+					// for a CW ring it is to its right.
+					const float inwardX = -dy / length * winding;
+					const float inwardY = dx / length * winding;
+					const Point midpoint = {
+						(edge.a.x + edge.b.x) * 0.5f,
+						(edge.a.y + edge.b.y) * 0.5f,
+						(edge.a.z + edge.b.z) * 0.5f
+					};
 					const Point outward = { -inwardX, -inwardY, 0.0f };
+
+					// A lower floor beyond this boundary means it is a traversable
+					// support/drop edge, not a wall to steer away from.
 					if (HasFloorBelow(midpoint, outward))
 						continue;
 
-					// Merge collinear pieces of one wall so split edges do not
-					// count as multiple opposing constraints.
-					bool duplicateWall = false;
-					for (size_t existing = 0; existing < walls.size(); existing++)
-					{
-						const BoundarySegment &other = walls[existing];
-						const float alignment = fabsf(other.inwardX * inwardX +
-							other.inwardY * inwardY);
-						const float lineOffset = fabsf((middleX - other.a.x) * other.inwardX +
-							(middleY - other.a.y) * other.inwardY);
-						if (alignment > 0.95f && lineOffset < 4.0f)
-						{
-							duplicateWall = true;
-							break;
-						}
-					}
-					if (!duplicateWall &&
-						PointEdgeDistance2D(base, edge.a, edge.b) <= 112.0f)
+					// A wall farther away than this cannot constrain any candidate
+					// in the search disc (triangle inequality).
+					if (PointEdgeDistance2D(base, edge.a, edge.b) <=
+						requiredClearance + searchRadius + 0.01f)
 						walls.push_back(edge);
 				}
 			}
@@ -6824,20 +6839,16 @@ namespace swnav
 			if (walls.empty())
 				return;
 
-			const float requiredClearance = 16.0f +
-				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
-			const float searchRadius = fminf(64.0f, fmaxf(32.0f, requiredClearance));
-			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
 			float baseMinimum = FLT_MAX;
 			for (size_t wall = 0; wall < walls.size(); wall++)
 			{
-				const float distance = PointEdgeDistance2D(base, walls[wall].a, walls[wall].b);
+				const float distance = PointEdgeDistance2D(base,
+					walls[wall].a, walls[wall].b);
 				if (distance < baseMinimum)
 					baseMinimum = distance;
 			}
-			// The Detour funnel point is already usable when the complete NPC
-			// hull clears every nearby wall. Never pull a safe corner farther
-			// into the inside of a turn just to maximize its wall distance.
+
+			// A funnel point that already clears the full hull stays untouched.
 			if (baseMinimum >= requiredClearance)
 				return;
 
@@ -6845,77 +6856,94 @@ namespace swnav
 			float bestDeficit = FLT_MAX;
 			float bestMoveSquared = FLT_MAX;
 			Point best = base;
+
+			// Keep candidate generation independent from polygon shape: a
+			// candidate is valid only when Detour says its X/Y lies inside one
+			// of the two actual polygons adjacent to this funnel corner.
+			const auto consider = [&](const Point &requested)
+			{
+				const float moveX = requested.x - base.x;
+				const float moveY = requested.y - base.y;
+				const float moveSquared = moveX * moveX + moveY * moveY;
+				if (moveSquared > searchRadius * searchRadius + 0.01f)
+					return;
+
+				const float gold[3] = { requested.x, requested.y, requested.z };
+				float recast[3];
+				ToRecast(gold, recast);
+
+				for (int polygon = 0; polygon < 2; polygon++)
+				{
+					const dtPolyRef candidateRef = inspect[polygon];
+					if (!candidateRef)
+						continue;
+
+					float projected[3];
+					bool overPolygon = false;
+					if (dtStatusFailed(m_query->closestPointOnPoly(candidateRef,
+						recast, projected, &overPolygon)) || !overPolygon)
+						continue;
+
+					const Point candidate = ToGold(projected);
+					if (fabsf(candidate.x - requested.x) > 0.5f ||
+						fabsf(candidate.y - requested.y) > 0.5f)
+						continue;
+
+					float minimumWallDistance = FLT_MAX;
+					for (size_t wall = 0; wall < walls.size(); wall++)
+					{
+						const float distance = PointEdgeDistance2D(candidate,
+							walls[wall].a, walls[wall].b);
+						if (distance < minimumWallDistance)
+							minimumWallDistance = distance;
+					}
+
+					const float deficit = fmaxf(0.0f,
+						requiredClearance - minimumWallDistance);
+					if (!selected || deficit < bestDeficit - 0.01f ||
+						(fabsf(deficit - bestDeficit) <= 0.01f &&
+						moveSquared < bestMoveSquared))
+					{
+						selected = true;
+						bestDeficit = deficit;
+						bestMoveSquared = moveSquared;
+						best = candidate;
+					}
+				}
+			};
+
+			// Coarse pass finds the best basin cheaply; a local 2-unit pass then
+			// resolves the final position without a large per-corner grid scan.
+			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
 			for (int y = -searchSteps; y <= searchSteps; y++)
 			{
 				for (int x = -searchSteps; x <= searchSteps; x++)
 				{
 					const float offsetX = static_cast<float>(x) * 8.0f;
 					const float offsetY = static_cast<float>(y) * 8.0f;
-					const float moveSquared = offsetX * offsetX + offsetY * offsetY;
-					if (moveSquared > searchRadius * searchRadius + 0.01f)
+					if (offsetX * offsetX + offsetY * offsetY >
+						searchRadius * searchRadius + 0.01f)
 						continue;
+					consider(Point{ base.x + offsetX, base.y + offsetY, base.z });
+				}
+			}
 
-					const float requested[3] = { base.x + offsetX, base.y + offsetY, base.z };
-					for (int polygon = 0; polygon < 2; polygon++)
+			if (selected)
+			{
+				const Point coarseBest = best;
+				for (int y = -4; y <= 4; y++)
+				{
+					for (int x = -4; x <= 4; x++)
 					{
-						const dtPolyRef candidateRef = inspect[polygon];
-						if (!candidateRef)
-							continue;
-						float recast[3], projected[3];
-						ToRecast(requested, recast);
-						bool overPolygon = false;
-						if (dtStatusFailed(m_query->closestPointOnPoly(candidateRef,
-							recast, projected, &overPolygon)) || !overPolygon)
-							continue;
-						const Point candidate = ToGold(projected);
-						if (fabsf(candidate.x - requested[0]) > 1.0f ||
-							fabsf(candidate.y - requested[1]) > 1.0f)
-							continue;
-
-						// Stay on the support side of the polygon the candidate
-						// actually occupies. Sitting on a ledge edge is valid.
-						bool supported = true;
-						for (size_t edge = 0; edge < boundaries.size(); edge++)
-						{
-							if (boundaries[edge].polygon != candidateRef)
-								continue;
-							const float middleX = (boundaries[edge].a.x + boundaries[edge].b.x) * 0.5f;
-							const float middleY = (boundaries[edge].a.y + boundaries[edge].b.y) * 0.5f;
-							const float inward = (candidate.x - middleX) * boundaries[edge].inwardX +
-								(candidate.y - middleY) * boundaries[edge].inwardY;
-							if (inward < -0.5f)
-							{
-								supported = false;
-								break;
-							}
-						}
-						if (!supported)
-							continue;
-
-						float minimumWallDistance = FLT_MAX;
-						for (size_t wall = 0; wall < walls.size(); wall++)
-						{
-							const float distance = PointEdgeDistance2D(candidate,
-								walls[wall].a, walls[wall].b);
-							if (distance < minimumWallDistance)
-								minimumWallDistance = distance;
-						}
-						const float deficit = fmaxf(0.0f, requiredClearance - minimumWallDistance);
-						// Minimize movement once clearance is achieved. If the
-						// corridor cannot fit the requested clearance, improve the
-						// nearest wall distance with minimal movement instead of centering.
-						if (!selected || deficit < bestDeficit - 0.01f ||
-							(fabsf(deficit - bestDeficit) <= 0.01f &&
-							moveSquared < bestMoveSquared))
-						{
-							selected = true;
-							bestDeficit = deficit;
-							bestMoveSquared = moveSquared;
-							best = candidate;
-						}
+						consider(Point{
+							coarseBest.x + static_cast<float>(x) * 2.0f,
+							coarseBest.y + static_cast<float>(y) * 2.0f,
+							base.z
+						});
 					}
 				}
 			}
+
 			if (selected)
 				adjusted = best;
 		};

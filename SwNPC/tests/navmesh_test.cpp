@@ -680,6 +680,74 @@ static void RunCornerClearanceTests()
 	Check(ledgeBuilt && ledgeCount > 2 && !ledgePartial &&
 		usedLedgeCorridor && stayedSupported,
 		"corner clearance: wall avoidance keeps the route on the supported ledge-side corridor");
+
+	{ // Long, skewed convex n-gons must not rely on the vertex-average centre.
+		Map irregular;
+		const float outline[8][3] = {
+			{ -512, -160, 0 }, { 448, -160, 0 },
+			{ 512, -96, 0 }, { 512, 96, 0 },
+			{ 384, 224, 0 }, { -448, 224, 0 },
+			{ -512, 128, 0 }, { -512, -64, 0 }
+		};
+		irregular.Polygon(outline, 8, 0, 0, 1);
+		irregular.ClipBrush(-48, -80, 0, 48, 64, 128);
+
+		NavMesh irregularMesh;
+		swnav::BuildSettings settings;
+		settings.generatorMode = 2;
+		settings.bspMaxPolygonVertices = 8;
+		char error[128] = "";
+		const std::vector<unsigned char> bsp = irregular.Bsp();
+		const bool irregularBuilt = irregularMesh.Build(bsp.data(),
+			static_cast<int>(bsp.size()), settings, error, sizeof(error));
+		if (!irregularBuilt)
+			printf("      build error: %s\n", error);
+
+		swnav::PolygonDebugInfo polygonInfo;
+		const Point polygonProbe = { -300, 160, 0 };
+		const bool foundLargePolygon = irregularBuilt &&
+			irregularMesh.VisitPolygonAtPoint(polygonProbe, polygonInfo, 0) &&
+			polygonInfo.vertexCount >= 5;
+
+		const Point irregularStart = { -320, 0, 0 };
+		const Point irregularGoal = { 400, 0, 0 };
+		PathPoint route[32];
+		bool partial = false;
+		const int count = irregularBuilt ? irregularMesh.FindPath(irregularStart,
+			irregularGoal, route, 32, 16.0f, &partial) : 0;
+
+		float minimumClearance = FLT_MAX;
+		bool pointsRemainOnMesh = true;
+		for (int segment = 1; segment < count; segment++)
+		{
+			const Point &a = route[segment - 1].pos;
+			const Point &b = route[segment].pos;
+			const float dx = b.x - a.x, dy = b.y - a.y;
+			const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 4.0f));
+			for (int sample = 0; sample <= samples; sample++)
+			{
+				const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
+				const float x = a.x + dx * t, y = a.y + dy * t;
+				const float outsideX = fmaxf(0.0f, fmaxf(-48.0f - x, x - 48.0f));
+				const float outsideY = fmaxf(0.0f, fmaxf(-80.0f - y, y - 64.0f));
+				const float distance = sqrtf(outsideX * outsideX + outsideY * outsideY);
+				if (distance < minimumClearance)
+					minimumClearance = distance;
+			}
+			Point projected;
+			pointsRemainOnMesh = pointsRemainOnMesh &&
+				irregularMesh.ProjectPoint(b, projected, 1.0f, 4.0f);
+		}
+
+		bool wentAroundObstacle = false;
+		for (int point = 1; point + 1 < count; point++)
+			wentAroundObstacle = wentAroundObstacle ||
+				route[point].pos.y > 64.0f || route[point].pos.y < -80.0f;
+
+		Check(irregularBuilt && foundLargePolygon && count > 2 && !partial &&
+			wentAroundObstacle && pointsRemainOnMesh && minimumClearance >= 24.0f,
+			"corner clearance: long skewed n-gons keep a supported, hull-clear route around an offset obstacle");
+	}
 }
 
 static void RunStepMovementTests()
