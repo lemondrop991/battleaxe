@@ -802,7 +802,18 @@ void NPC::MoveAction(void)
 		return;
 	}
 
-	if (!(m_jump.active && m_jump.launched))
+	if (m_jump.active && m_jump.launched)
+	{
+		const float dx = m_jump.landing.x - m_jump.takeoff.x;
+		const float dy = m_jump.landing.y - m_jump.takeoff.y;
+		const float distance = sqrtf(dx * dx + dy * dy);
+		if (distance > 0.01f)
+		{
+			pev->velocity.x = dx / distance * m_jump.horizontalSpeed;
+			pev->velocity.y = dy / distance * m_jump.horizontalSpeed;
+		}
+	}
+	else
 	{
 		const Vector vecMove = m_destOrigin - pev->origin;
 		Vector vecAng;
@@ -1760,6 +1771,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 				const float distance = sqrtf(dx * dx + dy * dy);
 				if (distance > 0.01f)
 				{
+					m_jump.takeoff = actualTakeoff;
 					m_jump.horizontalSpeed = launchSpeed;
 					m_jump.launched = true;
 					m_jump.launchTime = gpGlobals->time;
