@@ -113,7 +113,6 @@ private:
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
 	int m_navPathIndex;
-	swnav::PathCorridor m_navCorridor;
 	float m_navPathTime;
 	swdrop::State m_drop;
 	float m_dropSearchTime;
