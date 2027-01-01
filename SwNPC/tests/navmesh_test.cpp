@@ -744,8 +744,20 @@ static void RunCornerClearanceTests()
 			wentAroundObstacle = wentAroundObstacle ||
 				route[point].pos.y > 64.0f || route[point].pos.y < -80.0f;
 
-		Check(irregularBuilt && foundLargePolygon && count > 2 && !partial &&
-			wentAroundObstacle && pointsRemainOnMesh && minimumClearance >= 24.0f,
+		const bool irregularPass = irregularBuilt && foundLargePolygon && count > 2 && !partial &&
+			wentAroundObstacle && pointsRemainOnMesh && minimumClearance >= 24.0f;
+		if (!irregularPass)
+		{
+			printf("      irregular corner debug: built=%d largePoly=%d verts=%d count=%d partial=%d wentAround=%d onMesh=%d clearance=%.2f\n",
+				irregularBuilt ? 1 : 0, foundLargePolygon ? 1 : 0,
+				polygonInfo.vertexCount, count, partial ? 1 : 0,
+				wentAroundObstacle ? 1 : 0, pointsRemainOnMesh ? 1 : 0,
+				minimumClearance);
+			for (int point = 0; point < count; point++)
+				printf("        point %d: %.1f %.1f %.1f\n", point,
+					route[point].pos.x, route[point].pos.y, route[point].pos.z);
+		}
+		Check(irregularPass,
 			"corner clearance: long skewed n-gons keep a supported, hull-clear route around an offset obstacle");
 	}
 }
