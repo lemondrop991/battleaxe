@@ -7249,18 +7249,28 @@ namespace swnav
 			basePoints[i].jump = false;
 		}
 
-		// Adjust after the full funnel polyline is populated so each candidate
-		// can be scored against both of its original neighbouring path segments.
-		for (int i = 1; i < count - 1; i++)
+		// Adjust after the full funnel polyline is populated. Neighbouring
+		// corners can constrain the same obstacle edge, so revisit the polyline
+		// until a pass makes no meaningful movement.
+		for (int pass = 0; pass < 4; pass++)
 		{
-			if (!refs[i])
-				continue;
-			const Point previous = ToGold(&straight[(i - 1) * 3]);
-			const Point next = ToGold(&straight[(i + 1) * 3]);
-			Point adjusted;
-			adjustCorner(basePoints[i].pos, refs[i], refs[i - 1],
-				previous, next, adjusted);
-			basePoints[i].pos = adjusted;
+			bool moved = false;
+			for (int i = 1; i < count - 1; i++)
+			{
+				if (!refs[i])
+					continue;
+				const Point previous = basePoints[i - 1].pos;
+				const Point next = basePoints[i + 1].pos;
+				Point adjusted;
+				adjustCorner(basePoints[i].pos, refs[i], refs[i - 1],
+					previous, next, adjusted);
+				const float dx = adjusted.x - basePoints[i].pos.x;
+				const float dy = adjusted.y - basePoints[i].pos.y;
+				moved = moved || dx * dx + dy * dy > 0.25f;
+				basePoints[i].pos = adjusted;
+			}
+			if (!moved)
+				break;
 		}
 
 		if (m_crouchPolygons.empty())
