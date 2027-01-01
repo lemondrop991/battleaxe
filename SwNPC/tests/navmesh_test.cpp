@@ -791,6 +791,47 @@ static void RunCornerClearanceTests()
 
 
 
+static void RunPathCorridorTests()
+{
+	Map map;
+	map.Floor(-512, -256, 512, 256, 0);
+	map.ClipBrush(-32, -96, 0, 32, 96, 128);
+	NavMesh mesh;
+	const bool built = BuildDirect(map, mesh);
+	const Point start = { -200.0f, 0.0f, 0.0f };
+	const Point goal = { 200.0f, 0.0f, 0.0f };
+	PathPoint path[32];
+	swnav::PathCorridor corridor;
+	bool partial = false;
+	const int count = built ? mesh.FindPath(start, goal, path, 32,
+		0.0f, &partial, &corridor) : 0;
+	Check(built && count >= 2 && !partial && corridor.count >= 2 &&
+		corridor.count <= swnav::PathCorridor::MAX_POLYGONS,
+		"movement corridor: FindPath retains the Detour polygon corridor");
+
+	bool advanced = false;
+	if (count >= 2 && corridor.count >= 1)
+	{
+		// Simulate a small engine-driven movement along the first safe path
+		// segment. moveAlongSurface must reconcile it and advance the corridor.
+		const Point &a = path[0].pos;
+		const Point &b = path[1].pos;
+		const Point actual = {
+			a.x + (b.x - a.x) * 0.1f,
+			a.y + (b.y - a.y) * 0.1f,
+			a.z + (b.z - a.z) * 0.1f
+		};
+		advanced = mesh.UpdatePathCorridor(corridor, actual, 8.0f);
+	}
+	Check(advanced && corridor.count >= 1,
+		"movement corridor: actual movement updates its position and visited polygons");
+
+	const Point insideObstacle = { 0.0f, 0.0f, 0.0f };
+	Check(!mesh.UpdatePathCorridor(corridor, insideObstacle, 8.0f),
+		"movement corridor: position inside an obstacle is rejected for replanning");
+}
+
+
 static void RunDirectEdgeStitchTests()
 {
 	// A straight shared boundary on one BSP face meets two slightly skewed
@@ -1353,6 +1394,7 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
+	RunPathCorridorTests();
 	RunDirectEdgeStitchTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
