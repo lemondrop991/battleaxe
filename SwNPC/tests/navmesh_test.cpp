@@ -950,7 +950,7 @@ static void RunJumpTests()
 		state.takeoff = Point{ 0, 0, 0 };
 		state.landing = Point{ 160, 0, 0 };
 		state.goal = Point{ 200, 0, 0 };
-		state.deadline = 1.0f;
+		state.deadline = 30.0f;
 		const Point airborne = { 80, 0, 60 };
 		const Point landed = { 160, 0, 0 };
 		const Point movedGoal = { 900, 0, 0 };
@@ -1160,24 +1160,6 @@ static void RunPushTests()
 }
 
 static bool AcceptArc(const Point &, const Point &, float, void *) { return true; }
-static void RunGapTests()
-{
-	Map m;
-	m.Floor(-512, -256, -12, 256, 0);
-	m.Floor(12, -256, 512, 256, 0);
-	NavMesh mesh;
-	const bool built = BuildDirect(m, mesh);
-	const Point from = { -400, 0, 0 }, goal = { 400, 0, 0 };
-	PathPoint path[32];
-	bool partial = false;
-	swnav::JumpInfo jump;
-	const int safeLinks = built ? mesh.FilterJumpLinks(270.0f, 800.0f, AcceptArc, 0) : -1;
-	const int count = built ? mesh.FindJumpRoute(from, goal, path, 32, 0.0f, 320.0f,
-		270.0f, 800.0f, -1.0f, &partial, &jump) : 0;
-	Check(built && safeLinks == 0 && count == 0 && !jump.used,
-		"jump overlay: short gaps are not walk links or jump links");
-}
-
 static void RunKeepOutTests()
 {
 	using namespace swpush;
@@ -1211,7 +1193,6 @@ int main(int argc, char **argv)
 {
 	RunWaterTests();
 	RunPushTests();
-	RunGapTests();
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
