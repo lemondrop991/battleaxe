@@ -4,7 +4,7 @@ on:
   push:
     branches: [ recast-detour-simple-baseline, battleaxe-newhorizon ]
   pull_request:
-    branches: [ recast-detour-simple-baseline ]
+    branches: [ recast-detour-simple-baseline, battleaxe-newhorizon ]
 
 jobs:
   navmesh-tests:
