@@ -147,7 +147,7 @@ namespace swnav
 		int maxLinks, maxRouteCandidates;
 		JumpSettings(void) :
 			minEdgeLength(24.0f), minDistance(72.0f), maxDiscoveryDistance(320.0f),
-			maxWalkGap(30.0f), takeoffInset(28.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
+			maxWalkGap(30.0f), takeoffInset(18.0f), landingInset(20.0f), edgeSampleSpacing(8.0f),
 			probeStartDistance(40.0f), probeStep(8.0f), routeSaving(8.0f),
 			jumpVelocity(270.0f), arcSampleSpacing(20.0f), arcHullOffset(38.0f),
 			takeoffEdgeClearance(12.0f), landingEdgeClearance(20.0f),
