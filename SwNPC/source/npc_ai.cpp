@@ -1629,11 +1629,9 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			const bool searchDrop = m_dropSearchTime <= gpGlobals->time && grounded;
 			const bool searchJump = m_jumpSearchTime <= gpGlobals->time && grounded &&
 				!(pev->flags & FL_DUCKING) && !m_crouchAction;
-			const float hullRadius = fmaxf(
-				fmaxf(fabsf(pev->mins.x), fabsf(pev->maxs.x)),
-				fmaxf(fabsf(pev->mins.y), fabsf(pev->maxs.y)));
-			const float cornerClearance = NavMeshCornerClearance() +
-				fmaxf(0.0f, hullRadius - 16.0f);
+			// Direct BSP polygons are already restricted to collision-free
+			// crouched-player origin space. Do not add a second waypoint offset.
+			const float cornerClearance = 0.0f;
 			swnav::DropInfo drop;
 			const int count = g_navMesh.FindRoute(start, goal, m_navPath, 32,
 				cornerClearance, searchDrop ? FindNPCDropLanding : 0,
