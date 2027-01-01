@@ -85,11 +85,10 @@ namespace swjump
 			return CANCEL;
 		if (time > state.deadline)
 			return CANCEL;
-		const float dx = goal.x - state.goal.x;
-		const float dy = goal.y - state.goal.y;
-		const float dz = goal.z - state.goal.z;
-		if (dx * dx + dy * dy + dz * dz > 96.0f * 96.0f)
-			return CANCEL;
+		// The path is committed through takeoff and landing. A moving target
+		// must not invalidate the approach every time the NPC thinks; the
+		// following route is refreshed once this jump has completed.
+		(void)goal;
 		return KEEP;
 	}
 }
