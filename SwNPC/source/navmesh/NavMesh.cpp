@@ -6826,7 +6826,6 @@ namespace swnav
 				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
 			const float searchRadius = fminf(96.0f, fmaxf(48.0f, requiredClearance * 1.5f));
 			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
-			const bool multipleWalls = walls.size() >= 2;
 			float baseMinimum = FLT_MAX;
 			for (size_t wall = 0; wall < walls.size(); wall++)
 			{
@@ -6834,11 +6833,13 @@ namespace swnav
 				if (distance < baseMinimum)
 					baseMinimum = distance;
 			}
-			if (!multipleWalls && baseMinimum >= requiredClearance)
+			// The Detour funnel point is already usable when the complete NPC
+			// hull clears every nearby wall. Never pull a safe corner farther
+			// into the inside of a turn just to maximize its wall distance.
+			if (baseMinimum >= requiredClearance)
 				return;
 
 			bool selected = false;
-			bool selectedSafe = false;
 			float bestMinimum = -1.0f;
 			float bestMoveSquared = FLT_MAX;
 			Point best = base;
@@ -6886,36 +6887,19 @@ namespace swnav
 							minimumWallDistance = distance;
 					}
 
-					if (multipleWalls)
+					// Change the funnel point only when this candidate reaches
+					// the requested hull clearance. Among safe points, take the
+					// smallest displacement; do not optimize toward the middle
+					// of a multi-wall corner.
+					const bool safe = minimumWallDistance + 0.01f >= requiredClearance;
+					if (safe && (!selected || moveSquared < bestMoveSquared ||
+						(fabsf(moveSquared - bestMoveSquared) <= 0.01f &&
+						minimumWallDistance > bestMinimum)))
 					{
-						if (!selected || minimumWallDistance > bestMinimum + 0.01f ||
-							(fabsf(minimumWallDistance - bestMinimum) <= 0.01f &&
-							moveSquared < bestMoveSquared))
-						{
-							selected = true;
-							bestMinimum = minimumWallDistance;
-							bestMoveSquared = moveSquared;
-							best = candidate;
-						}
-					}
-					else
-					{
-						const bool safe = minimumWallDistance + 0.01f >= requiredClearance;
-						if (safe && (!selectedSafe || moveSquared < bestMoveSquared))
-						{
-							selected = true;
-							selectedSafe = true;
-							bestMinimum = minimumWallDistance;
-							bestMoveSquared = moveSquared;
-							best = candidate;
-						}
-						else if (!selectedSafe && (!selected || minimumWallDistance > bestMinimum))
-						{
-							selected = true;
-							bestMinimum = minimumWallDistance;
-							bestMoveSquared = moveSquared;
-							best = candidate;
-						}
+						selected = true;
+						bestMinimum = minimumWallDistance;
+						bestMoveSquared = moveSquared;
+						best = candidate;
 					}
 				}
 			}
@@ -6934,9 +6918,9 @@ namespace swnav
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
 
-			// Single-wall corners move only far enough for the hull plus clearance.
-			// Where two or more walls constrain the turn, choose a more central
-			// point. Ledge edges constrain support but are not treated as walls.
+			// Keep the funnel point unless a nearby candidate can meet the
+			// hull clearance with the smallest possible displacement. Ledge
+			// edges constrain support but are not treated as walls.
 			if (i > 0 && i < count - 1 && refs[i])
 			{
 				Point adjusted;
