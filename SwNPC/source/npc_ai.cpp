@@ -5,6 +5,12 @@
 #include "step_move.h"
 #include "navmesh/LocalDetour.h"
 
+namespace
+{
+	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to,
+		int traceFlags, TraceResult &tr);
+}
+
 enum NPCJumpDiagnosticState
 {
 	NPC_JUMP_DIAG_IDLE = 0,
@@ -150,6 +156,7 @@ void NPC::ResetNPC(void)
 	m_localDetourIndex = 0;
 	m_localDetourPathIndex = -1;
 	m_localDetourGoal = nullvec;
+	m_localDetourUntil = -1.0f;
 	m_navHullCheckTime = -1.0f;
 	m_localDetourRetryTime = -1.0f;
 	m_drop = swdrop::State();
@@ -1301,6 +1308,7 @@ void NPC::ClearLocalDetour(void)
 	m_localDetourIndex = 0;
 	m_localDetourPathIndex = -1;
 	m_localDetourGoal = nullvec;
+	m_localDetourUntil = -1.0f;
 	m_localDetourRetryTime = -1.0f;
 }
 
@@ -1443,7 +1451,8 @@ bool NPC::BuildLocalDetour(const Vector &destination, const TraceResult &obstruc
 	}
 	m_localDetourPathIndex = m_navPathIndex;
 	m_localDetourGoal = destination;
-	m_localDetourRetryTime = gpGlobals->time + 3.0f;
+	m_localDetourUntil = gpGlobals->time + 6.0f;
+	m_localDetourRetryTime = -1.0f;
 	m_navHullCheckTime = gpGlobals->time + 0.25f;
 	return m_localDetourCount > 0;
 }
@@ -1969,7 +1978,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 	{
 		if (m_localDetourCount > 0 &&
 			(m_localDetourPathIndex != m_navPathIndex ||
-			 gpGlobals->time >= m_localDetourRetryTime + 3.0f ||
+			 gpGlobals->time >= m_localDetourUntil ||
 			 GetDistance2D(destination, m_localDetourGoal) > 8.0f))
 			ClearLocalDetour();
 
