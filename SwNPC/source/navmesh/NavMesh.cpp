@@ -1984,6 +1984,25 @@ namespace
 		}
 	};
 
+	struct DirectDirectionKey
+	{
+		int dx, dz;
+		bool operator==(const DirectDirectionKey &other) const
+		{
+			return dx == other.dx && dz == other.dz;
+		}
+	};
+
+	struct DirectDirectionHash
+	{
+		size_t operator()(const DirectDirectionKey &key) const
+		{
+			size_t h = static_cast<size_t>(key.dx) * 73856093u;
+			h ^= static_cast<size_t>(key.dz) * 19349663u;
+			return h;
+		}
+	};
+
 	struct DirectLineRef
 	{
 		int poly, edge;
@@ -2043,6 +2062,87 @@ namespace
 	}
 
 	float DirectLineOffset(const float *point, float dirX, float dirZ);
+
+	bool DirectLineKeyLess(const DirectLineKey &a, const DirectLineKey &b)
+	{
+		if (a.dx != b.dx) return a.dx < b.dx;
+		if (a.dz != b.dz) return a.dz < b.dz;
+		return a.offset < b.offset;
+	}
+
+	typedef std::unordered_map<DirectDirectionKey, std::vector<int>, DirectDirectionHash>
+		DirectLineOffsetIndex;
+
+	void BuildDirectLineOffsetIndex(
+		const std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> &groups,
+		DirectLineOffsetIndex &index)
+	{
+		index.clear();
+		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+			it = groups.begin(); it != groups.end(); ++it)
+		{
+			DirectDirectionKey direction = { it->first.dx, it->first.dz };
+			index[direction].push_back(it->first.offset);
+		}
+
+		for (DirectLineOffsetIndex::iterator it = index.begin(); it != index.end(); ++it)
+		{
+			std::vector<int> &offsets = it->second;
+			std::sort(offsets.begin(), offsets.end());
+			offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+		}
+	}
+
+	void DirectLineDirectionFromKey(int qx, int qz, float &dirX, float &dirZ)
+	{
+		dirX = static_cast<float>(qx) / 2048.0f;
+		dirZ = static_cast<float>(qz) / 2048.0f;
+		const float length = sqrtf(dirX * dirX + dirZ * dirZ);
+		if (length > 0.001f)
+		{
+			dirX /= length;
+			dirZ /= length;
+		}
+	}
+
+	void DirectOffsetBucketRange(const float *a, const float *b,
+		float dirX, float dirZ, float tolerance, int &minimum, int &maximum)
+	{
+		const float offsetA = DirectLineOffset(a, dirX, dirZ);
+		const float offsetB = DirectLineOffset(b, dirX, dirZ);
+		const float low = fminf(offsetA, offsetB) - tolerance;
+		const float high = fmaxf(offsetA, offsetB) + tolerance;
+		// DirectLineKey rounds offsets to the nearest 1/8 unit. Include the
+		// half-bin quantization error at both ends of the search interval.
+		minimum = static_cast<int>(ceilf(low * 8.0f - 0.5f));
+		maximum = static_cast<int>(floorf(high * 8.0f + 0.5f));
+	}
+
+	void DirectEdgePointAtDirection(const DirectLineRef &edge, float parameter,
+		float dirX, float dirZ, const std::vector<DirectPolygon> &polygons,
+		const std::vector<float> &vertices, float *point)
+	{
+		const std::vector<int> &indices = polygons[edge.poly].verts;
+		const float *a = &vertices[indices[edge.edge] * 3];
+		const float *b = &vertices[indices[(edge.edge + 1) % indices.size()] * 3];
+		const float t0 = DirectLineParameter(a, dirX, dirZ);
+		const float t1 = DirectLineParameter(b, dirX, dirZ);
+		const float fraction = (parameter - t0) / (t1 - t0);
+		for (int axis = 0; axis < 3; axis++)
+			point[axis] = a[axis] + (b[axis] - a[axis]) * fraction;
+	}
+
+	float DirectEdgeDirectionDot(const float *a, const float *b,
+		const float *c, const float *d)
+	{
+		const float abx = b[0] - a[0], abz = b[2] - a[2];
+		const float cdx = d[0] - c[0], cdz = d[2] - c[2];
+		const float abLength = sqrtf(abx * abx + abz * abz);
+		const float cdLength = sqrtf(cdx * cdx + cdz * cdz);
+		if (abLength <= 0.001f || cdLength <= 0.001f)
+			return 1.0f;
+		return (abx * cdx + abz * cdz) / (abLength * cdLength);
+	}
 
 	float DirectLineOffset(const float *point, float dirX, float dirZ)
 	{
@@ -2986,7 +3086,6 @@ namespace
 	{
 		if (edgeTolerance < 0.03125f) edgeTolerance = 0.03125f;
 		if (edgeTolerance > 1.0f) edgeTolerance = 1.0f;
-		const int offsetSearch = static_cast<int>(ceilf(edgeTolerance * 8.0f));
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
 
@@ -3020,10 +3119,15 @@ namespace
 			}
 		}
 
+		DirectLineOffsetIndex offsetsByDirection;
+		BuildDirectLineOffsetIndex(groups, offsetsByDirection);
+
 		std::vector<std::vector<std::vector<DirectSplitPoint> > > splits(polygons.size());
 		for (size_t poly = 0; poly < polygons.size(); poly++)
 			splits[poly].resize(polygons[poly].verts.size());
 
+		const float MIN_DIRECTION_ALIGNMENT = 0.9999f;
+		const float MIN_OPPOSING_EDGE_DOT = -0.9999f;
 		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
 			groupIt = groups.begin(); groupIt != groups.end(); ++groupIt)
 		{
@@ -3031,99 +3135,166 @@ namespace
 			const DirectLineGroup &group = groupIt->second;
 			for (size_t i = 0; i < group.edges.size(); i++)
 			{
-				const DirectLineRef &left = group.edges[i];
+				const DirectLineRef &leftEdge = group.edges[i];
+				const std::vector<int> &leftVerts = polygons[leftEdge.poly].verts;
+				const float *leftA = &vertices[leftVerts[leftEdge.edge] * 3];
+				const float *leftB = &vertices[leftVerts[(leftEdge.edge + 1) % leftVerts.size()] * 3];
 
-				for (int offsetDelta = -offsetSearch; offsetDelta <= offsetSearch; offsetDelta++)
+				// A line's canonical direction changes sign at the quantizer's
+				// axis boundary. Search adjacent bins around both signs so an
+				// almost-vertical seam is not lost next to an exactly vertical one.
+				for (int directionSign = -1; directionSign <= 1; directionSign += 2)
 				{
-					DirectLineKey otherKey = groupKey;
-					otherKey.offset += offsetDelta;
-					std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
-						otherIt = groups.find(otherKey);
-					if (otherIt == groups.end())
-						continue;
-
-					const DirectLineGroup &otherGroup = otherIt->second;
-					for (size_t j = 0; j < otherGroup.edges.size(); j++)
+					for (int directionDeltaX = -1; directionDeltaX <= 1; directionDeltaX++)
 					{
-						DirectLineRef right = otherGroup.edges[j];
-						DirectLineRef orderedLeft = left;
-						// Canonicalize by polygon id, not by hash-bucket iteration
-						// order. Edges in adjacent offset buckets can be visited in
-						// either order because the groups use an unordered_map.
-						if (orderedLeft.poly == right.poly)
-							continue;
-						if (orderedLeft.poly > right.poly)
+						for (int directionDeltaZ = -1; directionDeltaZ <= 1; directionDeltaZ++)
 						{
-							const DirectLineRef swap = orderedLeft;
-							orderedLeft = right;
-							right = swap;
-						}
-						const DirectLineRef &leftEdge = orderedLeft;
-						if (leftEdge.forward == right.forward)
-							continue;
-
-						const float leftLow = fminf(leftEdge.t0, leftEdge.t1);
-						const float leftHigh = fmaxf(leftEdge.t0, leftEdge.t1);
-						const float rightLow = fminf(right.t0, right.t1);
-						const float rightHigh = fmaxf(right.t0, right.t1);
-						const float overlapLow = fmaxf(leftLow, rightLow);
-						const float overlapHigh = fminf(leftHigh, rightHigh);
-						if (overlapHigh - overlapLow <= edgeTolerance)
-							continue;
-
-						const float *leftA = &vertices[polygons[leftEdge.poly].verts[leftEdge.edge] * 3];
-						const float *leftB = &vertices[polygons[leftEdge.poly].verts[
-							(leftEdge.edge + 1) % polygons[leftEdge.poly].verts.size()] * 3];
-						const float *rightA = &vertices[polygons[right.poly].verts[right.edge] * 3];
-						const float *rightB = &vertices[polygons[right.poly].verts[
-							(right.edge + 1) % polygons[right.poly].verts.size()] * 3];
-						const float leftOffsetA = DirectLineOffset(leftA, group.dirX, group.dirZ);
-						const float leftOffsetB = DirectLineOffset(leftB, group.dirX, group.dirZ);
-						const float rightOffsetA = DirectLineOffset(rightA, group.dirX, group.dirZ);
-						const float rightOffsetB = DirectLineOffset(rightB, group.dirX, group.dirZ);
-						if (fabsf(leftOffsetA - leftOffsetB) > edgeTolerance ||
-							fabsf(rightOffsetA - rightOffsetB) > edgeTolerance ||
-							fabsf((leftOffsetA + leftOffsetB) -
-								(rightOffsetA + rightOffsetB)) > edgeTolerance * 2.0f)
-							continue;
-
-						float leftLowPoint[3], leftHighPoint[3];
-						float rightLowPoint[3], rightHighPoint[3];
-						DirectEdgePointAt(leftEdge, overlapLow, polygons, vertices, leftLowPoint);
-						DirectEdgePointAt(leftEdge, overlapHigh, polygons, vertices, leftHighPoint);
-						DirectEdgePointAt(right, overlapLow, polygons, vertices, rightLowPoint);
-						DirectEdgePointAt(right, overlapHigh, polygons, vertices, rightHighPoint);
-						if (fabsf(leftLowPoint[1] - rightLowPoint[1]) > MAX_CLIMB + 0.001f ||
-							fabsf(leftHighPoint[1] - rightHighPoint[1]) > MAX_CLIMB + 0.001f)
-							continue;
-
-						// Insert each neighbour endpoint that falls inside the
-						// other edge. Keep the target polygon's own height while
-						// sharing the exact projected X/Z vertex.
-						const float rightParameters[2] = { right.t0, right.t1 };
-						const float *rightPositions[2] = { rightA, rightB };
-						for (int endpoint = 0; endpoint < 2; endpoint++)
-						{
-							const float t = rightParameters[endpoint];
-							if (t <= leftLow + edgeTolerance * 0.5f || t >= leftHigh - edgeTolerance * 0.5f)
+							const int directionX = directionSign * groupKey.dx + directionDeltaX;
+							const int directionZ = directionSign * groupKey.dz + directionDeltaZ;
+							if (directionX == 0 && directionZ == 0)
 								continue;
-							float localPoint[3];
-							DirectEdgePointAt(leftEdge, t, polygons, vertices, localPoint);
-							if (fabsf(localPoint[1] - rightPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
-								AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge], t, rightPositions[endpoint], edgeTolerance * 0.5f);
-						}
 
-						const float leftParameters[2] = { leftEdge.t0, leftEdge.t1 };
-						const float *leftPositions[2] = { leftA, leftB };
-						for (int endpoint = 0; endpoint < 2; endpoint++)
+							float candidateDirX = 0.0f, candidateDirZ = 0.0f;
+						DirectLineDirectionFromKey(directionX, directionZ,
+							candidateDirX, candidateDirZ);
+						if (fabsf(group.dirX * candidateDirX +
+							group.dirZ * candidateDirZ) < MIN_DIRECTION_ALIGNMENT)
+							continue;
+
+						DirectDirectionKey directionKey = { directionX, directionZ };
+						DirectLineOffsetIndex::const_iterator offsetList =
+							offsetsByDirection.find(directionKey);
+						if (offsetList == offsetsByDirection.end())
+							continue;
+
+						int minimumOffset = 0, maximumOffset = -1;
+						DirectOffsetBucketRange(leftA, leftB, candidateDirX,
+							candidateDirZ, edgeTolerance, minimumOffset, maximumOffset);
+						const std::vector<int> &candidateOffsets = offsetList->second;
+						std::vector<int>::const_iterator candidateOffset =
+							std::lower_bound(candidateOffsets.begin(), candidateOffsets.end(), minimumOffset);
+						for (; candidateOffset != candidateOffsets.end() &&
+							*candidateOffset <= maximumOffset; ++candidateOffset)
 						{
-							const float t = leftParameters[endpoint];
-							if (t <= rightLow + edgeTolerance * 0.5f || t >= rightHigh - edgeTolerance * 0.5f)
+							DirectLineKey otherKey = { directionX, directionZ, *candidateOffset };
+							if (DirectLineKeyLess(otherKey, groupKey))
 								continue;
-							float localPoint[3];
-							DirectEdgePointAt(right, t, polygons, vertices, localPoint);
-							if (fabsf(localPoint[1] - leftPositions[endpoint][1]) <= MAX_CLIMB + 0.001f)
-								AddDirectSplitPoint(splits[right.poly][right.edge], t, leftPositions[endpoint], edgeTolerance * 0.5f);
+							std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+								otherIt = groups.find(otherKey);
+							if (otherIt == groups.end())
+								continue;
+							const DirectLineGroup &otherGroup = otherIt->second;
+
+							for (size_t j = 0; j < otherGroup.edges.size(); j++)
+							{
+								const DirectLineRef &rightEdge = otherGroup.edges[j];
+								if (leftEdge.poly == rightEdge.poly ||
+									(otherKey.dx == groupKey.dx && otherKey.dz == groupKey.dz &&
+									otherKey.offset == groupKey.offset && i >= j))
+									continue;
+
+								const std::vector<int> &rightVerts = polygons[rightEdge.poly].verts;
+								const float *rightA = &vertices[rightVerts[rightEdge.edge] * 3];
+								const float *rightB = &vertices[rightVerts[
+									(rightEdge.edge + 1) % rightVerts.size()] * 3];
+								if (DirectEdgeDirectionDot(leftA, leftB, rightA, rightB) >
+									MIN_OPPOSING_EDGE_DOT)
+									continue;
+
+								float rightDirX = otherGroup.dirX;
+							float rightDirZ = otherGroup.dirZ;
+							if (group.dirX * rightDirX + group.dirZ * rightDirZ < 0.0f)
+							{
+								rightDirX = -rightDirX;
+								rightDirZ = -rightDirZ;
+							}
+							float commonDirX = group.dirX + rightDirX;
+						float commonDirZ = group.dirZ + rightDirZ;
+							const float commonLength = sqrtf(commonDirX * commonDirX +
+								commonDirZ * commonDirZ);
+							if (commonLength <= 0.001f)
+								continue;
+							commonDirX /= commonLength;
+							commonDirZ /= commonLength;
+
+							const float leftT0 = DirectLineParameter(leftA, commonDirX, commonDirZ);
+							const float leftT1 = DirectLineParameter(leftB, commonDirX, commonDirZ);
+							const float rightT0 = DirectLineParameter(rightA, commonDirX, commonDirZ);
+							const float rightT1 = DirectLineParameter(rightB, commonDirX, commonDirZ);
+							const float overlapLow = fmaxf(fminf(leftT0, leftT1),
+								fminf(rightT0, rightT1));
+							const float overlapHigh = fminf(fmaxf(leftT0, leftT1),
+								fmaxf(rightT0, rightT1));
+							if (overlapHigh - overlapLow <= edgeTolerance)
+								continue;
+
+							float leftLowPoint[3], leftHighPoint[3];
+							float rightLowPoint[3], rightHighPoint[3];
+							DirectEdgePointAtDirection(leftEdge, overlapLow, commonDirX,
+								commonDirZ, polygons, vertices, leftLowPoint);
+							DirectEdgePointAtDirection(leftEdge, overlapHigh, commonDirX,
+								commonDirZ, polygons, vertices, leftHighPoint);
+							DirectEdgePointAtDirection(rightEdge, overlapLow, commonDirX,
+								commonDirZ, polygons, vertices, rightLowPoint);
+							DirectEdgePointAtDirection(rightEdge, overlapHigh, commonDirX,
+								commonDirZ, polygons, vertices, rightHighPoint);
+
+							const float lowLateralGap = fabsf(DirectLineOffset(leftLowPoint,
+								commonDirX, commonDirZ) - DirectLineOffset(rightLowPoint,
+								commonDirX, commonDirZ));
+							const float highLateralGap = fabsf(DirectLineOffset(leftHighPoint,
+								commonDirX, commonDirZ) - DirectLineOffset(rightHighPoint,
+								commonDirX, commonDirZ));
+							if (fmaxf(lowLateralGap, highLateralGap) > edgeTolerance + 0.001f)
+								continue;
+							if (fabsf(leftLowPoint[1] - rightLowPoint[1]) > MAX_CLIMB + 0.001f ||
+								fabsf(leftHighPoint[1] - rightHighPoint[1]) > MAX_CLIMB + 0.001f)
+								continue;
+
+							// Add each shorter-edge endpoint to the longer opposing edge.
+							// Compute split parameters in the destination edge's own
+							// quantized frame; the shared frame above is only for matching.
+							const float rightCommonParameters[2] = { rightT0, rightT1 };
+							const float *rightPositions[2] = { rightA, rightB };
+							for (int endpoint = 0; endpoint < 2; endpoint++)
+							{
+								const float t = rightCommonParameters[endpoint];
+								if (t <= fminf(leftT0, leftT1) + edgeTolerance * 0.5f ||
+									t >= fmaxf(leftT0, leftT1) - edgeTolerance * 0.5f)
+									continue;
+								float localPoint[3];
+								DirectEdgePointAtDirection(leftEdge, t, commonDirX,
+									commonDirZ, polygons, vertices, localPoint);
+								if (fabsf(localPoint[1] - rightPositions[endpoint][1]) <=
+									MAX_CLIMB + 0.001f)
+								{
+									const float splitT = DirectLineParameter(rightPositions[endpoint],
+										group.dirX, group.dirZ);
+									AddDirectSplitPoint(splits[leftEdge.poly][leftEdge.edge],
+										splitT, rightPositions[endpoint], edgeTolerance * 0.5f);
+								}
+							}
+
+							const float leftCommonParameters[2] = { leftT0, leftT1 };
+							const float *leftPositions[2] = { leftA, leftB };
+							for (int endpoint = 0; endpoint < 2; endpoint++)
+							{
+								const float t = leftCommonParameters[endpoint];
+								if (t <= fminf(rightT0, rightT1) + edgeTolerance * 0.5f ||
+									t >= fmaxf(rightT0, rightT1) - edgeTolerance * 0.5f)
+									continue;
+								float localPoint[3];
+								DirectEdgePointAtDirection(rightEdge, t, commonDirX,
+									commonDirZ, polygons, vertices, localPoint);
+								if (fabsf(localPoint[1] - leftPositions[endpoint][1]) <=
+									MAX_CLIMB + 0.001f)
+								{
+									const float splitT = DirectLineParameter(leftPositions[endpoint],
+										otherGroup.dirX, otherGroup.dirZ);
+									AddDirectSplitPoint(splits[rightEdge.poly][rightEdge.edge],
+										splitT, leftPositions[endpoint], edgeTolerance * 0.5f);
+								}
+							}
 						}
 					}
 				}
@@ -3162,7 +3333,8 @@ namespace
 				for (size_t split = 0; split < edgeSplits.size(); split++)
 				{
 					const DirectSplitPoint &point = edgeSplits[split];
-					if (fabsf(point.t - t0) <= edgeTolerance * 0.5f || fabsf(point.t - t1) <= edgeTolerance * 0.5f)
+					if (fabsf(point.t - t0) <= edgeTolerance * 0.5f ||
+						fabsf(point.t - t1) <= edgeTolerance * 0.5f)
 						continue;
 					const float fraction = (point.t - t0) / (t1 - t0);
 					if (fraction <= 0.0f || fraction >= 1.0f)
@@ -3216,7 +3388,6 @@ namespace
 	{
 		if (edgeTolerance < 0.03125f) edgeTolerance = 0.03125f;
 		if (edgeTolerance > 1.0f) edgeTolerance = 1.0f;
-		const int offsetSearch = static_cast<int>(ceilf(edgeTolerance * 8.0f)) + 1;
 		std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash> groups;
 		groups.reserve(polygons.size() * 2);
 
@@ -3250,7 +3421,12 @@ namespace
 			}
 		}
 
+		DirectLineOffsetIndex offsetsByDirection;
+		BuildDirectLineOffsetIndex(groups, offsetsByDirection);
+
 		std::vector<NearDirectEdgeCandidate> candidates;
+		const float MIN_DIRECTION_ALIGNMENT = 0.9999f;
+		const float MIN_OPPOSING_EDGE_DOT = -0.9999f;
 		for (std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
 			groupIt = groups.begin(); groupIt != groups.end(); ++groupIt)
 		{
@@ -3259,76 +3435,147 @@ namespace
 			for (size_t i = 0; i < group.edges.size(); i++)
 			{
 				const DirectLineRef &left = group.edges[i];
-				for (int offsetDelta = -offsetSearch; offsetDelta <= offsetSearch; offsetDelta++)
+				if (neighbours[left.poly][left.edge] >= 0)
+					continue;
+				const std::vector<int> &leftVerts = polygons[left.poly].verts;
+				const float *leftA = &vertices[leftVerts[left.edge] * 3];
+				const float *leftB = &vertices[leftVerts[(left.edge + 1) % leftVerts.size()] * 3];
+
+				for (int directionSign = -1; directionSign <= 1; directionSign += 2)
 				{
-					DirectLineKey otherKey = groupKey;
-					otherKey.offset += offsetDelta;
-					if (otherKey.offset < groupKey.offset)
-						continue; // Visit each pair of offset buckets only once.
-					std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
-						otherIt = groups.find(otherKey);
-					if (otherIt == groups.end())
-						continue;
-					const DirectLineGroup &otherGroup = otherIt->second;
-					for (size_t j = 0; j < otherGroup.edges.size(); j++)
+					for (int directionDeltaX = -1; directionDeltaX <= 1; directionDeltaX++)
 					{
-						const DirectLineRef &right = otherGroup.edges[j];
-						if (left.poly == right.poly || left.forward == right.forward ||
-							(neighbours[left.poly][left.edge] >= 0) ||
-							(neighbours[right.poly][right.edge] >= 0))
-							continue;
-						if (otherKey.offset == groupKey.offset && left.poly > right.poly)
-							continue;
+						for (int directionDeltaZ = -1; directionDeltaZ <= 1; directionDeltaZ++)
+						{
+							const int directionX = directionSign * groupKey.dx + directionDeltaX;
+							const int directionZ = directionSign * groupKey.dz + directionDeltaZ;
+							if (directionX == 0 && directionZ == 0)
+								continue;
 
-						const float leftLow = fminf(left.t0, left.t1);
-						const float leftHigh = fmaxf(left.t0, left.t1);
-						const float rightLow = fminf(right.t0, right.t1);
-						const float rightHigh = fmaxf(right.t0, right.t1);
-						const float overlapLow = fmaxf(leftLow, rightLow);
-						const float overlapHigh = fminf(leftHigh, rightHigh);
-						if (overlapHigh - overlapLow < 0.5f)
+							float candidateDirX = 0.0f, candidateDirZ = 0.0f;
+						DirectLineDirectionFromKey(directionX, directionZ,
+							candidateDirX, candidateDirZ);
+						if (fabsf(group.dirX * candidateDirX +
+							group.dirZ * candidateDirZ) < MIN_DIRECTION_ALIGNMENT)
 							continue;
 
-						const std::vector<int> &leftVerts = polygons[left.poly].verts;
-					const std::vector<int> &rightVerts = polygons[right.poly].verts;
-					const float *leftA = &vertices[leftVerts[left.edge] * 3];
-					const float *leftB = &vertices[leftVerts[(left.edge + 1) % leftVerts.size()] * 3];
-					const float *rightA = &vertices[rightVerts[right.edge] * 3];
-					const float *rightB = &vertices[rightVerts[(right.edge + 1) % rightVerts.size()] * 3];
-					const float leftOffsetA = DirectLineOffset(leftA, group.dirX, group.dirZ);
-					const float leftOffsetB = DirectLineOffset(leftB, group.dirX, group.dirZ);
-					const float rightOffsetA = DirectLineOffset(rightA, group.dirX, group.dirZ);
-					const float rightOffsetB = DirectLineOffset(rightB, group.dirX, group.dirZ);
-					const float lateralGap = fmaxf(fabsf(leftOffsetA - rightOffsetA),
-						fabsf(leftOffsetB - rightOffsetB));
-					if (lateralGap > edgeTolerance + 0.001f)
-						continue;
+						DirectDirectionKey directionKey = { directionX, directionZ };
+						DirectLineOffsetIndex::const_iterator offsetList =
+							offsetsByDirection.find(directionKey);
+						if (offsetList == offsetsByDirection.end())
+							continue;
 
-					float leftLowPoint[3], leftHighPoint[3], rightLowPoint[3], rightHighPoint[3];
-					DirectEdgePointAt(left, overlapLow, polygons, vertices, leftLowPoint);
-					DirectEdgePointAt(left, overlapHigh, polygons, vertices, leftHighPoint);
-					DirectEdgePointAt(right, overlapLow, polygons, vertices, rightLowPoint);
-					DirectEdgePointAt(right, overlapHigh, polygons, vertices, rightHighPoint);
-					const float lowHeightGap = fabsf(leftLowPoint[1] - rightLowPoint[1]);
-					const float highHeightGap = fabsf(leftHighPoint[1] - rightHighPoint[1]);
-					if (lowHeightGap > MAX_CLIMB + 0.001f || highHeightGap > MAX_CLIMB + 0.001f)
-						continue;
+						int minimumOffset = 0, maximumOffset = -1;
+						DirectOffsetBucketRange(leftA, leftB, candidateDirX,
+							candidateDirZ, edgeTolerance, minimumOffset, maximumOffset);
+						const std::vector<int> &candidateOffsets = offsetList->second;
+						std::vector<int>::const_iterator candidateOffset =
+							std::lower_bound(candidateOffsets.begin(), candidateOffsets.end(), minimumOffset);
+						for (; candidateOffset != candidateOffsets.end() &&
+							*candidateOffset <= maximumOffset; ++candidateOffset)
+						{
+							DirectLineKey otherKey = { directionX, directionZ, *candidateOffset };
+							if (DirectLineKeyLess(otherKey, groupKey))
+								continue;
+							std::unordered_map<DirectLineKey, DirectLineGroup, DirectLineHash>::const_iterator
+								otherIt = groups.find(otherKey);
+							if (otherIt == groups.end())
+								continue;
+							const DirectLineGroup &otherGroup = otherIt->second;
 
-					NearDirectEdgeCandidate candidate;
-					candidate.leftPoly = left.poly;
-					candidate.leftEdge = left.edge;
-					candidate.rightPoly = right.poly;
-					candidate.rightEdge = right.edge;
-					candidate.error = lateralGap + fmaxf(lowHeightGap, highHeightGap) * 0.001f;
-					candidates.push_back(candidate);
+							for (size_t j = 0; j < otherGroup.edges.size(); j++)
+							{
+								const DirectLineRef &right = otherGroup.edges[j];
+								if (left.poly == right.poly ||
+									neighbours[left.poly][left.edge] >= 0 ||
+									neighbours[right.poly][right.edge] >= 0 ||
+									(otherKey.dx == groupKey.dx && otherKey.dz == groupKey.dz &&
+									otherKey.offset == groupKey.offset && i >= j))
+									continue;
+
+								const std::vector<int> &rightVerts = polygons[right.poly].verts;
+								const float *rightA = &vertices[rightVerts[right.edge] * 3];
+								const float *rightB = &vertices[rightVerts[
+									(right.edge + 1) % rightVerts.size()] * 3];
+								if (DirectEdgeDirectionDot(leftA, leftB, rightA, rightB) >
+									MIN_OPPOSING_EDGE_DOT)
+									continue;
+
+								float rightDirX = otherGroup.dirX;
+							float rightDirZ = otherGroup.dirZ;
+							if (group.dirX * rightDirX + group.dirZ * rightDirZ < 0.0f)
+							{
+								rightDirX = -rightDirX;
+								rightDirZ = -rightDirZ;
+							}
+							float commonDirX = group.dirX + rightDirX;
+							float commonDirZ = group.dirZ + rightDirZ;
+							const float commonLength = sqrtf(commonDirX * commonDirX +
+								commonDirZ * commonDirZ);
+							if (commonLength <= 0.001f)
+								continue;
+							commonDirX /= commonLength;
+							commonDirZ /= commonLength;
+
+							const float leftT0 = DirectLineParameter(leftA, commonDirX, commonDirZ);
+							const float leftT1 = DirectLineParameter(leftB, commonDirX, commonDirZ);
+							const float rightT0 = DirectLineParameter(rightA, commonDirX, commonDirZ);
+							const float rightT1 = DirectLineParameter(rightB, commonDirX, commonDirZ);
+							const float overlapLow = fmaxf(fminf(leftT0, leftT1),
+								fminf(rightT0, rightT1));
+							const float overlapHigh = fminf(fmaxf(leftT0, leftT1),
+								fmaxf(rightT0, rightT1));
+							if (overlapHigh - overlapLow < 0.5f)
+								continue;
+
+							float leftLowPoint[3], leftHighPoint[3];
+							float rightLowPoint[3], rightHighPoint[3];
+							DirectEdgePointAtDirection(left, overlapLow, commonDirX,
+								commonDirZ, polygons, vertices, leftLowPoint);
+							DirectEdgePointAtDirection(left, overlapHigh, commonDirX,
+								commonDirZ, polygons, vertices, leftHighPoint);
+							DirectEdgePointAtDirection(right, overlapLow, commonDirX,
+								commonDirZ, polygons, vertices, rightLowPoint);
+							DirectEdgePointAtDirection(right, overlapHigh, commonDirX,
+								commonDirZ, polygons, vertices, rightHighPoint);
+
+							const float lowLateralGap = fabsf(DirectLineOffset(leftLowPoint,
+								commonDirX, commonDirZ) - DirectLineOffset(rightLowPoint,
+								commonDirX, commonDirZ));
+							const float highLateralGap = fabsf(DirectLineOffset(leftHighPoint,
+								commonDirX, commonDirZ) - DirectLineOffset(rightHighPoint,
+								commonDirX, commonDirZ));
+							const float lateralGap = fmaxf(lowLateralGap, highLateralGap);
+							if (lateralGap > edgeTolerance + 0.001f)
+								continue;
+
+							const float lowHeightGap = fabsf(leftLowPoint[1] - rightLowPoint[1]);
+							const float highHeightGap = fabsf(leftHighPoint[1] - rightHighPoint[1]);
+							if (lowHeightGap > MAX_CLIMB + 0.001f ||
+								highHeightGap > MAX_CLIMB + 0.001f)
+							continue;
+
+							NearDirectEdgeCandidate candidate;
+							candidate.leftPoly = left.poly;
+							candidate.leftEdge = left.edge;
+							candidate.rightPoly = right.poly;
+							candidate.rightEdge = right.edge;
+							candidate.error = lateralGap + fmaxf(lowHeightGap, highHeightGap) * 0.001f;
+							candidates.push_back(candidate);
+							if (candidates.size() > 250000)
+								break;
+							}
+							if (candidates.size() > 250000)
+								break;
+						}
+						if (candidates.size() > 250000)
+							break;
+					}
 					if (candidates.size() > 250000)
 						break;
 				}
 				if (candidates.size() > 250000)
 					break;
-			}
-			if (candidates.size() > 250000)
-				break;
 			}
 		}
 
@@ -3345,6 +3592,7 @@ namespace
 			neighbours[candidate.rightPoly][candidate.rightEdge] = candidate.leftPoly;
 		}
 	}
+
 
 
 	struct DirectStepEdgeCandidate
