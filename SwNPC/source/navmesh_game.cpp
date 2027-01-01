@@ -333,7 +333,7 @@ static void ApplyBspPrecisePreset(void)
 	SetNavMeshPresetValue(s_bspMaxSlopeName, 46.0f);
 	SetNavMeshPresetValue(s_bspVertexToleranceName, 0.03125f);
 	SetNavMeshPresetValue(s_bspEdgeToleranceName, 0.125f);
-	SetNavMeshPresetValue(s_bspObstaclePaddingName, 16.0f);
+	SetNavMeshPresetValue(s_bspObstaclePaddingName, 0.0f);
 	SetNavMeshPresetValue(s_bspMergePassesName, 12.0f);
 	SetNavMeshPresetValue(s_bspMaxPolygonVerticesName, 8.0f);
 	ALERT(at_console, "[NavMesh] Precise direct BSP preset applied. Run npc_navmesh_generate to rebuild.\n");
