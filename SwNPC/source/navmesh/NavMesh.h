@@ -259,6 +259,9 @@ namespace swnav
 		bool Build(const unsigned char *bsp, int size, float standClearance, float crouchClearance, char *error, int errorSize);
 		bool Build(const unsigned char *bsp, int size, char *error, int errorSize);
 		bool Save(const char *path, const BuildSettings &settings) const;
+		// Compact forensic export: Detour polygons/portals plus source BSP walls and collision hull trees.
+		bool SaveDebugText(const char *path, const char *mapName, const unsigned char *bsp, int size,
+			const BuildSettings &settings, int *wallCount, int *obstacleCount, char *error, int errorSize) const;
 		bool Load(const char *path, const BuildSettings &settings);
 		bool Save(const char *path, float standClearance, float crouchClearance) const;
 		bool Load(const char *path, float standClearance, float crouchClearance);
@@ -322,6 +325,7 @@ namespace swnav
 		bool VisitNearestPolygonDetailed(const Point &groundPosition, PolygonVisibilityTest visible,
 			PolygonDebugInfo &info, PolygonVisitor polygonVisit, ConnectionVisitor connectionVisit,
 			JumpLinkVisitor jumpVisit = 0) const;
+		bool VisitPolygonByIndexDetailed(int polygonIndex, const Point &surfacePosition, PolygonVisitor polygonVisit) const;
 
 	private:
 		struct Route { float length; bool complete, truncated; Point start, goal, end; };

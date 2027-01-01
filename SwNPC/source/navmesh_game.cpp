@@ -2,6 +2,8 @@
 #include "core.h"
 
 #include <algorithm>
+#include <stdio.h>
+#include <string.h>
 #include <utility>
 #include <vector>
 
@@ -94,6 +96,9 @@ static char s_highPresetCommand[] = "npc_navmesh_preset_high";
 static char s_bspPrecisePresetCommand[] = "npc_navmesh_bsp_preset_precise";
 static char s_bspFastPresetCommand[] = "npc_navmesh_bsp_preset_fast";
 static char s_jumpRebuildCommand[] = "npc_navmesh_jump_rebuild";
+static char s_dumpCommand[] = "npc_navmesh_dump";
+static char s_markCommand[] = "npc_navmesh_mark";
+static char s_clearMarkersCommand[] = "npc_navmesh_clear_markers";
 static bool s_commandsRegistered = false;
 static void ForceNavMeshGeneration(void);
 static void PrintNavMeshSettings(void);
@@ -104,6 +109,9 @@ static void ApplyBspPrecisePreset(void);
 static void ApplyBspFastPreset(void);
 static void PrintJumpSettings(void);
 static void RebuildJumpLinksCommand(void);
+static void DumpNavMeshDebugCommand(void);
+static void MarkSelectedNavMeshPolygon(void);
+static void ClearNavMeshMarkers(void);
 
 static bool s_buildTried = false;
 static float s_nextDrawTime = 0.0f;
@@ -130,6 +138,18 @@ static const int NAVMESH_TE_TEXTMESSAGE = 29;
 static int s_lastDebugPolygon = -2;
 static float s_nextDebugInfoTime = 0.0f;
 static int s_activeNavMeshMode = -1;
+
+struct NavMeshPolygonMarker
+{
+	int id;
+	int polygonIndex;
+	swnav::Point position;
+};
+static std::vector<NavMeshPolygonMarker> s_navMeshMarkers;
+static int s_nextNavMeshMarkerId = 1;
+static int s_selectedDebugPolygon = -1;
+static swnav::Point s_selectedDebugPosition = { 0.0f, 0.0f, 0.0f };
+static const int NAVMESH_MAX_MARKERS = 64;
 
 static float ClampNavMeshFloat(float value, float minimum, float maximum)
 {
@@ -393,6 +413,9 @@ void NavMeshReset(void)
 		g_engfuncs.pfnAddServerCommand(s_generateCommand, ForceNavMeshGeneration);
 		g_engfuncs.pfnAddServerCommand(s_settingsCommand, PrintNavMeshSettings);
 		g_engfuncs.pfnAddServerCommand(s_jumpRebuildCommand, RebuildJumpLinksCommand);
+		g_engfuncs.pfnAddServerCommand(s_dumpCommand, DumpNavMeshDebugCommand);
+		g_engfuncs.pfnAddServerCommand(s_markCommand, MarkSelectedNavMeshPolygon);
+		g_engfuncs.pfnAddServerCommand(s_clearMarkersCommand, ClearNavMeshMarkers);
 		// Legacy Recast presets stay implemented but are not exposed as console commands.
 		g_engfuncs.pfnAddServerCommand(s_bspPrecisePresetCommand, ApplyBspPrecisePreset);
 		g_engfuncs.pfnAddServerCommand(s_bspFastPresetCommand, ApplyBspFastPreset);
@@ -400,6 +423,9 @@ void NavMeshReset(void)
 	}
 
 	g_navMesh.Clear();
+	s_navMeshMarkers.clear();
+	s_nextNavMeshMarkerId = 1;
+	s_selectedDebugPolygon = -1;
 	s_buildTried = false;
 	s_nextDrawTime = 0.0f;
 	s_activeNavMeshMode = -1;
@@ -687,9 +713,132 @@ static void RebuildJumpLinksCommand(void)
 	ALERT(at_console, "[NavMesh] Rebuilt jump links: %d safe links.\n", links);
 }
 
+
+static int QuantizeNavMeshDumpCoordinate(float value)
+{
+	const float scaled = value * 16.0f;
+	return static_cast<int>(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
+}
+
+static void MarkSelectedNavMeshPolygon(void)
+{
+	if (!g_navMesh.IsLoaded() || s_selectedDebugPolygon < 0 ||
+		CVAR_GET_FLOAT(s_debugName) < 0.5f || !IsValidPlayer(g_hostEntity))
+	{
+		ALERT(at_console, "[NavMesh] Aim at a selected polygon with npc_navmesh_debug enabled before marking.\n");
+		return;
+	}
+	if (s_navMeshMarkers.size() >= NAVMESH_MAX_MARKERS)
+	{
+		ALERT(at_console, "[NavMesh] Marker limit reached (%d). Clear markers before adding more.\n", NAVMESH_MAX_MARKERS);
+		return;
+	}
+	NavMeshPolygonMarker marker;
+	marker.id = s_nextNavMeshMarkerId++;
+	marker.polygonIndex = s_selectedDebugPolygon;
+	marker.position = s_selectedDebugPosition;
+	s_navMeshMarkers.push_back(marker);
+	ALERT(at_console, "[NavMesh] marker_%d -> polygon #%d at %.1f %.1f %.1f\n",
+		marker.id, marker.polygonIndex + 1,
+		marker.position.x, marker.position.y, marker.position.z);
+}
+
+static void ClearNavMeshMarkers(void)
+{
+	const int removed = static_cast<int>(s_navMeshMarkers.size());
+	s_navMeshMarkers.clear();
+	s_nextNavMeshMarkerId = 1;
+	ALERT(at_console, "[NavMesh] Cleared %d polygon markers.\n", removed);
+}
+
+static void DumpNavMeshDebugCommand(void)
+{
+	if (!g_navMesh.IsLoaded())
+	{
+		ALERT(at_console, "[NavMesh] No navmesh is loaded; cannot export debug geometry.\n");
+		return;
+	}
+	char gameDir[MAX_PATH] = "";
+	(*g_engfuncs.pfnGetGameDir)(gameDir);
+	if (!gameDir[0])
+	{
+		ALERT(at_console, "[NavMesh] Cannot resolve game directory.\n");
+		return;
+	}
+
+	char navDirectory[MAX_PATH], outputPath[MAX_PATH], bspPath[128];
+	_snprintf(navDirectory, sizeof(navDirectory) - 1, "%s\\addons\\sypb\\waypoints", gameDir);
+	navDirectory[sizeof(navDirectory) - 1] = 0;
+	_snprintf(outputPath, sizeof(outputPath) - 1, "%s\\%s.navmesh.txt",
+		navDirectory, STRING(gpGlobals->mapname));
+	outputPath[sizeof(outputPath) - 1] = 0;
+	_snprintf(bspPath, sizeof(bspPath) - 1, "maps/%s.bsp", STRING(gpGlobals->mapname));
+	bspPath[sizeof(bspPath) - 1] = 0;
+	char addonsPath[MAX_PATH], sypbPath[MAX_PATH];
+	_snprintf(addonsPath, sizeof(addonsPath) - 1, "%s\\addons", gameDir);
+	_snprintf(sypbPath, sizeof(sypbPath) - 1, "%s\\addons\\sypb", gameDir);
+	CreateDirectoryA(addonsPath, null);
+	CreateDirectoryA(sypbPath, null);
+	CreateDirectoryA(navDirectory, null);
+
+	int bspSize = 0;
+	unsigned char *bsp = LOAD_FILE_FOR_ME(bspPath, &bspSize);
+	if (!bsp)
+	{
+		ALERT(at_console, "[NavMesh] Cannot read %s.\n", bspPath);
+		return;
+	}
+	int wallCount = 0, obstacleCount = 0;
+	char error[160] = "";
+	const swnav::BuildSettings settings = ReadNavMeshBuildSettings();
+	const bool saved = g_navMesh.SaveDebugText(outputPath, STRING(gpGlobals->mapname),
+		bsp, bspSize, settings, &wallCount, &obstacleCount, error, sizeof(error));
+	FREE_FILE(bsp);
+	if (!saved)
+	{
+		ALERT(at_console, "[NavMesh] Debug export failed: %s\n", error);
+		return;
+	}
+
+	FILE *file = fopen(outputPath, "ab");
+	if (!file)
+	{
+		ALERT(at_console, "[NavMesh] Wrote geometry but could not append markers to %s.\n", outputPath);
+		return;
+	}
+	for (size_t i = 0; i < s_navMeshMarkers.size(); i++)
+	{
+		const NavMeshPolygonMarker &marker = s_navMeshMarkers[i];
+		if (fprintf(file, "M|marker_%d|%d|%d,%d,%d\n", marker.id,
+			marker.polygonIndex, QuantizeNavMeshDumpCoordinate(marker.position.x),
+			QuantizeNavMeshDumpCoordinate(marker.position.y),
+			QuantizeNavMeshDumpCoordinate(marker.position.z)) < 0)
+		{
+			fclose(file);
+			ALERT(at_console, "[NavMesh] Failed while appending markers to dump.\n");
+			return;
+		}
+	}
+	const int markerCount = static_cast<int>(s_navMeshMarkers.size());
+	const int footerResult = fprintf(file, "E|%d\n", markerCount);
+	const int closeResult = fclose(file);
+	if (footerResult < 0 || closeResult != 0)
+	{
+		ALERT(at_console, "[NavMesh] Debug dump write did not complete.\n");
+		return;
+	}
+	ALERT(at_console, "[NavMesh] Debug dump: %s\n", outputPath);
+	ALERT(at_console, "[NavMesh] %d polygons, %d BSP walls, %d brush obstacles, %d crouch regions, %d jump links, %d markers.\n",
+		g_navMesh.PolyCount(), wallCount, obstacleCount, g_navMesh.CrouchRegionCount(),
+		g_navMesh.JumpLinkCount(), markerCount);
+}
+
 static void ForceNavMeshGeneration(void)
 {
 	g_navMesh.Clear();
+	s_navMeshMarkers.clear();
+	s_nextNavMeshMarkerId = 1;
+	s_selectedDebugPolygon = -1;
 	s_activeNavMeshMode = NavMeshMode();
 	s_buildTried = true;
 	LogToFile("[NavMesh] Forced regeneration requested for %s", STRING(gpGlobals->mapname));
@@ -725,6 +874,23 @@ static void DrawNearbyNavMeshPolygon(const swnav::Point *vertices, int count)
 static void DrawSelectedNavMeshPolygon(const swnav::Point *vertices, int count)
 {
 	DrawPolygonOutline(vertices, count, Color(0, 255, 0, 255), 9, 4.0f);
+}
+static void DrawMarkedNavMeshPolygon(const swnav::Point *vertices, int count)
+{
+	DrawPolygonOutline(vertices, count, Color(255, 40, 220, 255), 8, 7.0f);
+}
+static void DrawMarkedNavMeshPolygons(void)
+{
+	for (size_t markerIndex = 0; markerIndex < s_navMeshMarkers.size(); markerIndex++)
+	{
+		if (s_debugBeamsRemaining < 3) break;
+		const NavMeshPolygonMarker &marker = s_navMeshMarkers[markerIndex];
+		g_navMesh.VisitPolygonByIndexDetailed(marker.polygonIndex,
+			marker.position, DrawMarkedNavMeshPolygon);
+		if (ConsumeNavMeshDebugBeam())
+			DrawSprite(g_hostEntity, Vector(marker.position.x, marker.position.y,
+				marker.position.z + 10.0f), g_modelIndexDropMarker, 3, 220);
+	}
 }
 static void DrawNavMeshConnection(const swnav::Point &from, const swnav::Point &to, bool step)
 {
@@ -889,19 +1055,27 @@ static void DrawPolygonInfo(bool onPolygon, const swnav::PolygonDebugInfo &info)
 	if (polygonId == s_lastDebugPolygon && gpGlobals->time < s_nextDebugInfoTime)
 		return;
 
-	char message[192];
+	char message[256];
+	char markerLine[112] = "MARKERS:";
+	for (size_t i = 0; i < s_navMeshMarkers.size() && i < 4; i++)
+	{
+		const NavMeshPolygonMarker &marker = s_navMeshMarkers[i];
+		const size_t used = strlen(markerLine);
+		_snprintf(markerLine + used, sizeof(markerLine) - used, " marker_%d=#%d",
+			marker.id, marker.polygonIndex + 1);
+	}
 	if (onPolygon)
 	{
 		_snprintf(message, sizeof(message) - 1,
-			"POLYGON #%d\nCONNECTED: %d\nVERTICES: %d  %s\nBEAMS DRAWN: %d",
+			"POLYGON #%d\nCONNECTED: %d\nVERTICES: %d  %s\nBEAMS: %d\n%s",
 			info.polygonIndex + 1, info.connectedPolygons,
-			info.vertexCount, info.crouch ? "CROUCH" : "STAND", s_debugBeamsDrawn);
+			info.vertexCount, info.crouch ? "CROUCH" : "STAND", s_debugBeamsDrawn, markerLine);
 		message[sizeof(message) - 1] = 0;
 	}
 	else
 	{
 		_snprintf(message, sizeof(message) - 1,
-			"NO NAVMESH POLYGON\nBEAMS DRAWN: %d", s_debugBeamsDrawn);
+			"NO NAVMESH POLYGON\nBEAMS: %d\n%s", s_debugBeamsDrawn, markerLine);
 		message[sizeof(message) - 1] = 0;
 	}
 
@@ -940,6 +1114,9 @@ void NavMeshFrame(void)
 		{
 			g_navMesh.Clear();
 			s_navMeshCarveDebugPoints.clear();
+			s_navMeshMarkers.clear();
+			s_nextNavMeshMarkerId = 1;
+			s_selectedDebugPolygon = -1;
 			s_buildTried = false;
 			s_activeNavMeshMode = 0;
 		}
@@ -951,6 +1128,9 @@ void NavMeshFrame(void)
 	{
 		g_navMesh.Clear();
 		s_navMeshCarveDebugPoints.clear();
+		s_navMeshMarkers.clear();
+		s_nextNavMeshMarkerId = 1;
+		s_selectedDebugPolygon = -1;
 		s_buildTried = false;
 		s_activeNavMeshMode = mode;
 	}
@@ -980,6 +1160,7 @@ void NavMeshFrame(void)
 		const Vector aimPoint = traceHit ? tr.vecEndPos : eye + gpGlobals->v_forward * 512.0f;
 		const swnav::Point hitPoint = { aimPoint.x, aimPoint.y, aimPoint.z };
 		DrawAimCross(aimPoint);
+		DrawMarkedNavMeshPolygons();
 		DrawNearbyNavMeshCarveDebugPoints(hitPoint, debugRadius);
 		// Before the polygons, which would otherwise use up the beam budget.
 		g_navMesh.VisitDeepWaterNear(hitPoint, debugRadius, maxBeams / 2, DrawDeepWaterEdge);
@@ -1009,6 +1190,7 @@ void NavMeshFrame(void)
 		}
 
 		bool onNavMesh = false;
+		s_selectedDebugPolygon = -1;
 		if (traceHit)
 		{
 			// In crouch-only mode, resolve the polygon for the preserved text
@@ -1033,6 +1215,12 @@ void NavMeshFrame(void)
 						showWalkable ? DrawNavMeshJumpLink : 0);
 				}
 			}
+		}
+
+		if (onNavMesh)
+		{
+			s_selectedDebugPolygon = polygonInfo.polygonIndex;
+			s_selectedDebugPosition = polygonInfo.surfacePosition;
 		}
 
 		if (showWalkable)
