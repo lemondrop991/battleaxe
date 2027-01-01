@@ -63,7 +63,7 @@ NAVMESH_CVAR("npc_navmesh_gap_fill_max_search_cells", "28", s_gapFillMaxSearchCe
 NAVMESH_CVAR("npc_navmesh_bsp_max_slope", "46", s_bspMaxSlope);
 NAVMESH_CVAR("npc_navmesh_bsp_vertex_tolerance", "0.0625", s_bspVertexTolerance);
 NAVMESH_CVAR("npc_navmesh_bsp_edge_tolerance", "0.125", s_bspEdgeTolerance);
-NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "16", s_bspObstaclePadding);
+NAVMESH_CVAR("npc_navmesh_bsp_obstacle_padding", "0", s_bspObstaclePadding);
 NAVMESH_CVAR("npc_navmesh_bsp_float_distance", "5", s_bspFloatDistance);
 NAVMESH_CVAR("npc_navmesh_bsp_merge_passes", "12", s_bspMergePasses);
 NAVMESH_CVAR("npc_navmesh_bsp_max_polygon_vertices", "8", s_bspMaxPolygonVertices);
