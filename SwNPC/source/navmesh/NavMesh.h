@@ -209,7 +209,7 @@ namespace swnav
 			contourMaxError(1.3f), contourMaxEdgeLength(256.0f),
 			detailSampleDistance(0.0f), detailSampleMaxError(4.0f),
 			gapFillMaxDistance(56.0f), gapFillMaxSearchCells(28),
-			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(16.0f), bspFloatDistance(5.0f),
+			bspVertexTolerance(0.0625f), bspEdgeTolerance(0.125f), bspObstaclePadding(0.0f), bspFloatDistance(5.0f),
 			bspMergePasses(12), bspMaxPolygonVertices(8),
 			bspCrouchEnabled(1), bspCrouchCellSize(16.0f), bspCrouchHullRadius(20.0f),
 			bspCrouchMinClearance(36.0f), bspCrouchMaxClearance(72.0f),
