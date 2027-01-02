@@ -645,6 +645,32 @@ static void RunCornerClearanceTests()
 		!clearedPartial && nearestWall >= 24.0f,
 		"corner clearance: intermediate turns keep hull clearance around a BSP obstacle");
 
+	// The same inside corner must remain clear when the NPC approaches it
+	// from the opposite direction. Check every segment, not just waypoints.
+	PathPoint reverse[32];
+	bool reversePartial = false;
+	const int reverseCount = built ? mesh.FindPath(goal, start, reverse, 32,
+		16.0f, &reversePartial) : 0;
+	float reverseClearance = FLT_MAX;
+	for (int segment = 1; segment < reverseCount; segment++)
+	{
+		const Point &a = reverse[segment - 1].pos;
+		const Point &b = reverse[segment].pos;
+		const float dx = b.x - a.x, dy = b.y - a.y;
+		const int samples = static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) / 2.0f));
+		for (int sample = 0; sample <= samples; sample++)
+		{
+			const float t = samples > 0 ? static_cast<float>(sample) / samples : 0.0f;
+			const float x = a.x + dx * t, y = a.y + dy * t;
+			const float outsideX = fmaxf(0.0f, fabsf(x) - 32.0f);
+			const float outsideY = fmaxf(0.0f, fabsf(y) - 96.0f);
+			reverseClearance = fminf(reverseClearance,
+				sqrtf(outsideX * outsideX + outsideY * outsideY));
+		}
+	}
+	Check(built && reverseCount > 2 && !reversePartial && reverseClearance >= 24.0f,
+		"corner clearance: reverse traversal also clears the full obstacle corner");
+
 	Map open;
 	open.Floor(-512, -256, 512, 256, 0);
 	NavMesh openMesh;
