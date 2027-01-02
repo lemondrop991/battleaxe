@@ -1408,8 +1408,7 @@ static void RunStackedFloorTests()
 	Map m;
 	m.Floor(-512, -256, 512, 256, 0.0f);
 	m.Floor(-512, -256, 512, 256, 32.0f);
-	m.ClipBrush(-32, -96, 0.0f, 32, 96, 0.0f);
-	m.ClipBrush(-32, -96, 32.0f, 32, 96, 32.0f);
+	m.ClipBrush(-32, -96, 0.0f, 32, 96, 32.0f);
 	NavMesh mesh;
 	const bool built = BuildDirect(m, mesh);
 	PathPoint route[32];
