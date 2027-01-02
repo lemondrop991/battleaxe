@@ -7958,7 +7958,7 @@ namespace swnav
 		float clearance) const
 	{
 		const float REACH = 160.0f, HEIGHT = 40.0f, SLACK = 0.5f;
-		// XY-overlapping floors are different route layers, even when a step could bridge them.
+		// Preserve each route's height when matching overlapping polygons.
 		const float LAYER_TOLERANCE = 8.0f;
 		const int MAX_CORNERS = 96, MAX_NODES = 320;
 		const int LEVELS = 5;
