@@ -1884,15 +1884,6 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 
 	m_jumpAction = false;
 	m_crouchAction = next.crouch || m_navPath[m_navPathIndex - 1].crouch;
-	if (usingLocalDetour)
-	{
-		const swnav::Point localFoot = {
-			destination.x, destination.y, destination.z + pev->mins.z
-		};
-		const swnav::Point actualFoot = { foot.x, foot.y, foot.z };
-		m_crouchAction = m_crouchAction ||
-			g_navMesh.IsCrouchAt(localFoot) || g_navMesh.IsCrouchAt(actualFoot);
-	}
 	if (m_jump.active)
 		m_crouchAction = false;
 
