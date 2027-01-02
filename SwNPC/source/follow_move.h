@@ -15,6 +15,16 @@ namespace swfollow
 	const float PASSED_RADIUS = 24.0f;	// Overshot, if the way on is clear.
 	const float MIN_TURN_SPEED = 60.0f;
 
+	// Direct chase is a short-range grounded shortcut, never a substitute for
+	// navigation to a different floor or through an obstructed sight line.
+	inline bool DirectChaseAllowed(bool visible, bool npcGrounded, bool targetGrounded,
+		float distance, float maximumDistance, float groundDelta, float maxStepHeight)
+	{
+		return visible && npcGrounded && targetGrounded &&
+			maximumDistance > 0.0f && distance >= 0.0f && distance <= maximumDistance &&
+			fabsf(groundDelta) <= maxStepHeight + 0.5f;
+	}
+
 	// True if strips 'margin' to either side of the line are as clear as the
 	// line itself. sweep(fromX, fromY, toX, toY) moves the mover's hull and
 	// returns false if it touches anything.

@@ -6,7 +6,6 @@
 #include "../source/push_plan.h"
 #include "../source/jump_move.h"
 #include "../source/step_move.h"
-#include "../source/follow_move.h"
 
 #include <algorithm>
 #include <math.h>
@@ -1384,6 +1383,69 @@ static void RunKeepOutTests()
 		"keep out: a player who crossed over gets a new spot");
 }
 
+static void RunDirectChaseTests()
+{
+	Check(swfollow::DirectChaseAllowed(true, true, true, 1024.0f, 1024.0f, 20.0f, 20.0f),
+		"direct chase: visible grounded target within range and one step up is allowed");
+	Check(!swfollow::DirectChaseAllowed(true, true, true, 1024.1f, 1024.0f, 0.0f, 20.0f),
+		"direct chase: targets beyond the configured range are rejected");
+	Check(!swfollow::DirectChaseAllowed(false, true, true, 100.0f, 1024.0f, 0.0f, 20.0f),
+		"direct chase: targets outside direct line of sight are rejected");
+	Check(!swfollow::DirectChaseAllowed(true, true, true, 100.0f, 1024.0f, 20.6f, 20.0f),
+		"direct chase: targets more than one step above or below are rejected");
+	Check(!swfollow::DirectChaseAllowed(true, false, true, 100.0f, 1024.0f, 0.0f, 20.0f),
+		"direct chase: an airborne NPC uses navigation instead");
+	Check(!swfollow::DirectChaseAllowed(true, true, false, 100.0f, 1024.0f, 0.0f, 20.0f),
+		"direct chase: an airborne target uses navigation instead");
+	Check(!swfollow::DirectChaseAllowed(true, true, true, 100.0f, 0.0f, 0.0f, 20.0f),
+		"direct chase: a zero distance limit disables the shortcut");
+}
+
+static void RunStackedFloorTests()
+{
+	// Both levels have an obstacle with the same XY outline. They are less than
+	// ClearWalls' old 40-unit grouping height apart, but remain separate floors.
+	Map m;
+	m.Floor(-512, -256, 512, 256, 0.0f);
+	m.Floor(-512, -256, 512, 256, 32.0f);
+	m.ClipBrush(-32, -96, 0.0f, 32, 96, 0.0f);
+	m.ClipBrush(-32, -96, 32.0f, 32, 96, 32.0f);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	PathPoint route[32];
+	bool partial = false;
+	const Point upperStart = { -200, 0, 32.0f };
+	const Point upperGoal = { 200, 0, 32.0f };
+	const int upperCount = built ? mesh.FindPath(upperStart, upperGoal,
+		route, 32, 16.0f, &partial) : 0;
+	bool staysUpper = upperCount >= 3 && !partial;
+	for (int point = 0; point < upperCount; point++)
+		staysUpper = staysUpper && fabsf(route[point].pos.z - 32.0f) <= 8.0f;
+	Check(built && staysUpper,
+		"stacked floors: wall-clearance routing never drops an upper-floor path to the lower floor");
+
+	const Point lowerStart = { -200, 0, 0.0f };
+	const Point lowerGoal = { 200, 0, 0.0f };
+	partial = false;
+	const int lowerCount = built ? mesh.FindPath(lowerStart, lowerGoal,
+		route, 32, 16.0f, &partial) : 0;
+	bool staysLower = lowerCount >= 3 && !partial;
+	for (int point = 0; point < lowerCount; point++)
+		staysLower = staysLower && fabsf(route[point].pos.z) <= 8.0f;
+	Check(built && staysLower,
+		"stacked floors: wall-clearance routing keeps the lower path on its own floor");
+
+	partial = false;
+	const Point ambiguousStart = { -200, 0, 16.0f };
+	Check(built && mesh.FindPath(ambiguousStart, upperGoal, route, 32,
+		16.0f, &partial) == 0,
+		"stacked floors: reject a start point equidistant from two storeys");
+	partial = false;
+	Check(built && mesh.FindPath(upperStart, Point{ 200, 0, 16.0f }, route, 32,
+		16.0f, &partial) == 0,
+		"stacked floors: reject a goal point equidistant from two storeys");
+}
+
 struct Box { float x0, y0, x1, y1; };
 
 static bool HullSweep(const std::vector<Box> &boxes, float ax, float ay, float bx, float by)
@@ -1587,6 +1649,8 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
+	RunStackedFloorTests();
+	RunDirectChaseTests();
 	RunFollowTests();
 	RunDirectEdgeStitchTests();
 	RunStepMovementTests();

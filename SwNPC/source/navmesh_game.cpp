@@ -38,6 +38,11 @@ static char s_cornerClearanceName[] = "npc_navmesh_corner_clearance";
 static char s_cornerClearanceValue[] = "16";
 static cvar_t s_cornerClearanceCvar = { s_cornerClearanceName, s_cornerClearanceValue };
 
+static char s_directChaseDistanceName[] = "npc_navmesh_direct_chase_distance";
+static char s_directChaseDistanceValue[] = "1024";
+static cvar_t s_directChaseDistanceCvar = {
+	s_directChaseDistanceName, s_directChaseDistanceValue, FCVAR_ARCHIVE };
+
 // Recast generation effort controls. A zero cell size/detail distance means
 // automatic; all other distance values are in GoldSrc world units.
 #define NAVMESH_CVAR(name, value, symbol) \
@@ -383,6 +388,8 @@ void NavMeshReset(void)
 	// Recast-only stand/crouch clearance cvars are archived and not registered.
 	if (CVAR_GET_POINTER(s_cornerClearanceName) == null)
 		CVAR_REGISTER(&s_cornerClearanceCvar);
+	if (CVAR_GET_POINTER(s_directChaseDistanceName) == null)
+		CVAR_REGISTER(&s_directChaseDistanceCvar);
 
 	// Recast cvars remain in source for later reactivation, but are intentionally
 	// not registered in the console while NavMesh 2 is the active generator.

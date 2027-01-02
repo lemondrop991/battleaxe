@@ -8,6 +8,56 @@ namespace
 {
 	void TraceNPCStepHull(edict_t *self, const Vector &from, const Vector &to,
 		int traceFlags, TraceResult &tr);
+
+	bool FindEntitySupportPosition(edict_t *entity, const Vector &entityOrigin,
+		edict_t *ignore, Vector &support)
+	{
+		if (FNullEnt(entity))
+			return false;
+
+		const Vector mins = entity->v.absmin;
+		const Vector maxs = entity->v.absmax;
+		const float sampleX[5] = { entityOrigin.x, mins.x + 2.0f, maxs.x - 2.0f,
+			mins.x + 2.0f, maxs.x - 2.0f };
+		const float sampleY[5] = { entityOrigin.y, mins.y + 2.0f, mins.y + 2.0f,
+			maxs.y - 2.0f, maxs.y - 2.0f };
+		bool centreSupported = false;
+		float centreFloorZ = entityOrigin.z;
+		float highestSupportZ = -FLT_MAX;
+		int supportCount = 0;
+
+		for (int sample = 0; sample < 5; sample++)
+		{
+			const Vector rayStart(sampleX[sample], sampleY[sample], maxs.z + 2.0f);
+			const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 8.0f);
+			TraceResult tr;
+			TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, ignore, &tr);
+			if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
+				tr.vecEndPos.z > maxs.z + 2.0f || tr.vecPlaneNormal.z <= 0.5f)
+				continue;
+
+			const int contents = POINT_CONTENTS(tr.vecEndPos + Vector(0.0f, 0.0f, 1.0f));
+			if (contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)
+				continue;
+
+			if (sample == 0)
+			{
+				centreFloorZ = tr.vecEndPos.z;
+				centreSupported = true;
+			}
+			if (tr.vecEndPos.z > highestSupportZ)
+				highestSupportZ = tr.vecEndPos.z;
+			supportCount++;
+		}
+
+		if (!centreSupported && supportCount == 0)
+			return false;
+
+		support.x = entityOrigin.x;
+		support.y = entityOrigin.y;
+		support.z = centreSupported ? centreFloorZ : highestSupportZ;
+		return true;
+	}
 }
 
 enum NPCJumpDiagnosticState
@@ -1465,34 +1515,54 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
-	// Also look again as soon as the line has swung away from the one checked.
-	if (gpGlobals->time >= m_directCheckTime || (gpGlobals->time >= m_directBlockedUntil &&
-		GetDistance2D(destination, m_directCheckGoal) > 16.0f))
-	{
-		m_directCheckGoal = destination;
-		m_directClear = IsDirectPathClear(destination, NavMeshCornerClearance());
-		m_directCheckTime = gpGlobals->time + 0.3f;
-	}
-
-	if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
-	{
-		m_navPathCount = 0;
-		m_drop.active = false;
-		m_jump.active = false;
-		m_navMeshMove = false;
-		m_directMove = true;
-		m_lookAt = targetOrigin;
-		m_destOrigin = distance <= stopDistance ? pev->origin : destination;
-		m_moveSpeed = distance <= stopDistance ? 0.0f : pev->maxspeed;
-		return true;
-	}
+	const Vector npcFoot = GetBottomOrigin(m_iEntity);
+	Vector targetSupport = targetOrigin;
+	const bool targetGrounded = (entity->v.flags & FL_ONGROUND) != 0 &&
+		FindEntitySupportPosition(entity, targetOrigin, m_iEntity, targetSupport);
+	const float directDistanceLimit = CVAR_GET_FLOAT("npc_navmesh_direct_chase_distance");
+	const bool canDirectChase = !IsOnLadder(m_iEntity) && !m_drop.active && !m_jump.active &&
+		swfollow::DirectChaseAllowed(IsEnemyViewable(entity),
+			(pev->flags & FL_ONGROUND) != 0, targetGrounded,
+			distance, directDistanceLimit, targetSupport.z - npcFoot.z, swstep::STEP_HEIGHT);
 
 	const bool wasDirectMove = m_directMove;
+	if (canDirectChase)
+	{
+		// LOS, range and floor height are checked every think. Only the slower
+		// hull/side-clearance sweep is cached while the target point is stable.
+		if (gpGlobals->time >= m_directCheckTime ||
+			GetDistance2D(destination, m_directCheckGoal) > 16.0f)
+		{
+			m_directCheckGoal = destination;
+			m_directClear = IsDirectPathClear(destination, NavMeshCornerClearance());
+			m_directCheckTime = gpGlobals->time + 0.3f;
+		}
+
+		if (gpGlobals->time >= m_directBlockedUntil && m_directClear)
+		{
+			m_navPathCount = 0;
+			m_drop.active = false;
+			m_jump.active = false;
+			m_navMeshMove = false;
+			m_directMove = true;
+			m_lookAt = targetOrigin;
+			m_destOrigin = distance <= stopDistance ? pev->origin : destination;
+			m_moveSpeed = distance <= stopDistance ? 0.0f : pev->maxspeed;
+			return true;
+		}
+	}
+	else
+	{
+		// Do not let a previously clear direct line survive losing sight,
+		// exceeding the range, leaving the ground, or changing storeys.
+		m_directClear = false;
+		m_directCheckTime = -1.0f;
+	}
+
 	m_directMove = false;
 	if (wasDirectMove)
 	{
-		// Compute a fresh corridor on a direct-to-mesh handoff instead of
-		// waiting on the stagger timer from an older path.
+		// Rebuild a fresh corridor on a direct-to-mesh handoff.
 		m_navPathTime = -1.0f;
 		m_navPathCount = 0;
 		m_navPathIndex = 1;
@@ -1500,8 +1570,10 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	if (NavigateByMesh(targetOrigin))
 		return true;
 
-	// With no route at all, a tight straight line is better than standing.
-	if (gpGlobals->time >= m_directBlockedUntil && IsDirectPathClear(destination, 0.0f))
+	// A tight straight-line fallback is allowed only under the same direct
+	// chase eligibility rules. It cannot bypass LOS, range or floor checks.
+	if (canDirectChase && gpGlobals->time >= m_directBlockedUntil &&
+		IsDirectPathClear(destination, 0.0f))
 	{
 		m_directMove = true;
 		m_lookAt = targetOrigin;
@@ -1607,45 +1679,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		edict_t *targetEntity = !FNullEnt(m_enemy) ? m_enemy :
 			(!FNullEnt(m_moveTargetEntity) ? m_moveTargetEntity : null);
 		if (!FNullEnt(targetEntity))
-		{
-			const Vector mins = targetEntity->v.absmin;
-			const Vector maxs = targetEntity->v.absmax;
-			const float sampleX[5] = { targetOrigin.x, mins.x + 2.0f, maxs.x - 2.0f,
-				mins.x + 2.0f, maxs.x - 2.0f };
-			const float sampleY[5] = { targetOrigin.y, mins.y + 2.0f, mins.y + 2.0f,
-				maxs.y - 2.0f, maxs.y - 2.0f };
-			bool centreSupported = false;
-			float centreFloorZ = targetOrigin.z;
-			float highestSupportZ = -FLT_MAX;
-			int supportCount = 0;
-			for (int sample = 0; sample < 5; sample++)
-			{
-				const Vector rayStart(sampleX[sample], sampleY[sample], maxs.z + 2.0f);
-				const Vector rayEnd(sampleX[sample], sampleY[sample], mins.z - 8.0f);
-				TraceLine(rayStart, rayEnd, ignore_monsters, ignore_glass, m_iEntity, &tr);
-				if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f ||
-					tr.vecEndPos.z > maxs.z + 2.0f || tr.vecPlaneNormal.z <= 0.5f)
-					continue;
-				if (sample == 0)
-				{
-					centreFloorZ = tr.vecEndPos.z;
-					centreSupported = true;
-				}
-				if (tr.vecEndPos.z > highestSupportZ)
-					highestSupportZ = tr.vecEndPos.z;
-				supportCount++;
-			}
-
-			if (centreSupported || supportCount > 0)
-			{
-				// If the origin is just beyond the edge, use the highest nearby
-				// support plane but retain X/Y at the player's actual origin.
-				support.x = targetOrigin.x;
-				support.y = targetOrigin.y;
-				support.z = centreSupported ? centreFloorZ : highestSupportZ;
-				foundSupport = true;
-			}
-		}
+			foundSupport = FindEntitySupportPosition(targetEntity, targetOrigin, m_iEntity, support);
 		else
 		{
 			TraceLine(targetOrigin + Vector(0.0f, 0.0f, 8.0f),

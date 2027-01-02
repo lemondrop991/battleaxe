@@ -7683,7 +7683,9 @@ namespace swnav
 		dtPolyRef startRef = 0, goalRef = 0;
 		m_query->findNearestPoly(from, startExtents, &filter, &startRef, nearFrom);
 		m_query->findNearestPoly(to, goalExtents, &filter, &goalRef, nearTo);
-		if (!startRef || !goalRef || fabsf(nearTo[1] - to[1]) > 16.0f)
+		if (!startRef || !goalRef ||
+			fabsf(nearFrom[1] - from[1]) > 8.0f ||
+			fabsf(nearTo[1] - to[1]) > 8.0f)
 			return 0;
 
 		dtPolyRef polys[MAX_PATH_POLYS];
@@ -7909,10 +7911,14 @@ namespace swnav
 
 	// The polygon under 'point' reached by one link, or by two where the
 	// segment passes through a corner shared by several polygons.
-	static dtPolyRef LinkedPolygonAt(const dtNavMesh &mesh, dtPolyRef from, const Point &point)
+	static dtPolyRef LinkedPolygonAt(const dtNavMesh &mesh, const dtNavMeshQuery &query,
+		dtPolyRef from, const Point &point, float layerTolerance)
 	{
 		dtPolyRef seen[64] = { from };
 		int count = 1, level = 1;
+		const float gold[3] = { point.x, point.y, point.z };
+		float recast[3];
+		ToRecast(gold, recast);
 		for (int i = 0; i < level && i < count; i++)
 		{
 			const dtMeshTile *tile = 0;
@@ -7928,7 +7934,12 @@ namespace swnav
 					dtStatusFailed(mesh.getTileAndPolyByRef(next, &nextTile, &nextPoly)))
 					continue;
 				if (OverPolygon(nextTile, nextPoly, point))
-					return next;
+				{
+					float height = 0.0f;
+					if (!dtStatusFailed(query.getPolyHeight(next, recast, &height)) &&
+						fabsf(height - recast[1]) <= layerTolerance)
+						return next;
+				}
 				seen[count++] = next;
 			}
 			if (i == 0)
@@ -7946,6 +7957,7 @@ namespace swnav
 		float clearance) const
 	{
 		const float REACH = 160.0f, HEIGHT = 40.0f, SLACK = 0.5f;
+		const float LAYER_TOLERANCE = 8.0f;
 		const int MAX_CORNERS = 96, MAX_NODES = 320;
 		const int LEVELS = 5;
 		if (count < 2 || m_walls.empty())
@@ -8034,7 +8046,7 @@ namespace swnav
 				size_t at = 0;
 				for (; at < corners.size(); at++)
 					if (fabsf(corners[at].pos.x - pos.x) < 1.0f && fabsf(corners[at].pos.y - pos.y) < 1.0f &&
-						fabsf(corners[at].pos.z - pos.z) < HEIGHT)
+						fabsf(corners[at].pos.z - pos.z) < LAYER_TOLERANCE)
 						break;
 				if (at < corners.size())
 				{
@@ -8075,12 +8087,14 @@ namespace swnav
 			if (!ref)
 				return;
 			const Node node = { ToGold(nearest), ref };
-			if (fabsf(node.pos.x - wanted.x) > SLACK || fabsf(node.pos.y - wanted.y) > SLACK)
+			if (fabsf(node.pos.x - wanted.x) > SLACK ||
+				fabsf(node.pos.y - wanted.y) > SLACK ||
+				fabsf(node.pos.z - wanted.z) > LAYER_TOLERANCE)
 				return;
 			for (size_t i = 0; i < nodes.size(); i++)
 				if (fabsf(nodes[i].pos.x - node.pos.x) < 2.0f &&
 					fabsf(nodes[i].pos.y - node.pos.y) < 2.0f &&
-					fabsf(nodes[i].pos.z - node.pos.z) < HEIGHT)
+					fabsf(nodes[i].pos.z - node.pos.z) < LAYER_TOLERANCE)
 					return;
 			if (levelOf(node.pos, node.pos, false, false) < LEVELS - 1)
 				nodes.push_back(node);
@@ -8129,8 +8143,12 @@ namespace swnav
 				if (exit > t)
 					t = exit;
 				t += 0.5f / length;
-				const Point beyond = { a.pos.x + dx * t, a.pos.y + dy * t, 0.0f };
-				current = LinkedPolygonAt(*m_mesh, current, beyond);
+				const Point beyond = {
+					a.pos.x + dx * t,
+					a.pos.y + dy * t,
+					a.pos.z + (b.pos.z - a.pos.z) * t
+				};
+				current = LinkedPolygonAt(*m_mesh, *m_query, current, beyond, LAYER_TOLERANCE);
 				if (!current)
 					return false;
 			}
@@ -8273,7 +8291,9 @@ namespace swnav
 		dtPolyRef startRef = 0, goalRef = 0;
 		m_query->findNearestPoly(from, startExtents, &filter, &startRef, nearFrom);
 		m_query->findNearestPoly(to, goalExtents, &filter, &goalRef, nearTo);
-		if (!startRef || !goalRef)
+		if (!startRef || !goalRef ||
+			fabsf(nearFrom[1] - from[1]) > 8.0f ||
+			fabsf(nearTo[1] - to[1]) > 8.0f)
 			return false;
 
 		dtPolyRef polys[MAX_PATH_POLYS];
