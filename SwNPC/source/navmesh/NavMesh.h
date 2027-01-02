@@ -167,6 +167,14 @@ namespace swnav
 	// in the game console while NavMesh 2 is the active generator.
 	typedef void (*CarveDebugVisitor)(const Point &centre);
 
+	// A mesh boundary with something solid behind it. 'inset' is how far the
+	// generator already held the mesh back from the solid face.
+	struct WallSegment
+	{
+		Point a, b;
+		float inset;
+	};
+
 	struct BuildSettings
 	{
 		int generatorMode; // 1=Recast heightfield, 2=direct BSP floor geometry.
@@ -332,6 +340,9 @@ namespace swnav
 		struct Route { float length; bool complete, truncated; Point start, goal, end; };
 		bool MeasureRoute(const Point &start, const Point &goal, Route &route) const;
 		bool HasFloorBelow(const Point &edge, const Point &outward) const;
+		// Moves a funnel route away from walls. Returns the new point count.
+		int ClearWalls(Point *points, unsigned long long *refs, int count, int maxPoints,
+			float clearance) const;
 		NavMesh(const NavMesh &);
 		NavMesh &operator=(const NavMesh &);
 
@@ -350,6 +361,7 @@ namespace swnav
 		std::vector<CrouchCellRef> m_crouchCellRefs;
 		std::vector<JumpLinkInfo> m_jumpLinks;
 		std::vector<Point> m_deepWater; // Pairs of segment ends.
+		std::vector<WallSegment> m_walls;
 		JumpSettings m_jumpSettings;
 	};
 }

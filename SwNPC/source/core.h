@@ -4,6 +4,7 @@
 #include "navmesh/NavMesh.h"
 #include "drop_move.h"
 #include "jump_move.h"
+#include "follow_move.h"
 
 //#define NON_WORK_ON_NONPLAYER_ENTITY
 
@@ -109,19 +110,13 @@ private:
 	bool m_directClear;
 	float m_directBlockedUntil;
 	float m_directCheckTime;
+	Vector m_directCheckGoal;
+	Vector m_directCheckGoal;
 	bool m_navMeshMove;
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
 	int m_navPathIndex;
 	float m_navPathTime;
-	Vector m_localDetour[6];
-	int m_localDetourCount;
-	int m_localDetourIndex;
-	int m_localDetourPathIndex;
-	Vector m_localDetourGoal;
-	float m_localDetourUntil;
-	float m_navHullCheckTime;
-	float m_localDetourRetryTime;
 	swdrop::State m_drop;
 	float m_dropSearchTime;
 	swjump::State m_jump;
@@ -177,11 +172,9 @@ private:
 	void CheckStuck(float oldSpeed);
 	bool CheckEntityStuck(Vector checkOrigin, bool tryUnstuck = false);
 
-	bool IsDirectPathClear(Vector destination);
+	bool IsDirectPathClear(Vector destination, float sideMargin);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
-	bool BuildLocalDetour(const Vector &destination, const TraceResult &obstruction);
-	void ClearLocalDetour(void);
 	void DebugDrawPath(void);
 
 

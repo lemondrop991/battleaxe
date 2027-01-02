@@ -1,11 +1,12 @@
 // Offline test: writes small synthetic BSP30 maps and checks the paths.
 // Build and run from SwNPC/:  sh tests/run_navmesh_test.sh
+#include "../source/follow_move.h"
 #include "../source/navmesh/NavMesh.h"
 #include "../source/drop_move.h"
 #include "../source/push_plan.h"
 #include "../source/jump_move.h"
 #include "../source/step_move.h"
-#include "../source/navmesh/LocalDetour.h"
+#include "../source/follow_move.h"
 
 #include <algorithm>
 #include <math.h>
@@ -1383,38 +1384,201 @@ static void RunKeepOutTests()
 		"keep out: a player who crossed over gets a new spot");
 }
 
-static void RunLocalDetourTests(void)
+struct Box { float x0, y0, x1, y1; };
+
+static bool HullSweep(const std::vector<Box> &boxes, float ax, float ay, float bx, float by)
 {
-	swlocal::Graph graph;
-	const int start = swlocal::AddNode(graph, swlocal::Node{ 0, 0, 0 });
-	const int goal = swlocal::AddNode(graph, swlocal::Node{ 10, 0, 0 });
-	const int upperA = swlocal::AddNode(graph, swlocal::Node{ 2, 5, 0 });
-	const int upperB = swlocal::AddNode(graph, swlocal::Node{ 8, 5, 0 });
-	const int lowerA = swlocal::AddNode(graph, swlocal::Node{ 2, -2, 0 });
-	const int lowerB = swlocal::AddNode(graph, swlocal::Node{ 8, -2, 0 });
-
-	// There is deliberately no direct start-to-goal connection.
-	swlocal::AddConnection(graph, start, upperA);
-	swlocal::AddConnection(graph, upperA, upperB);
-	swlocal::AddConnection(graph, upperB, goal);
-	swlocal::AddConnection(graph, start, lowerA);
-	swlocal::AddConnection(graph, lowerA, lowerB);
-	swlocal::AddConnection(graph, lowerB, goal);
-
-	int path[swlocal::MAX_NODES];
-	const int count = swlocal::FindShortestPath(graph, start, goal,
-		path, swlocal::MAX_NODES);
-	Check(count == 4 && path[0] == start && path[1] == lowerA &&
-		path[2] == lowerB && path[3] == goal,
-		"local detour graph: chooses the shortest collision-validated side");
-
-	swlocal::Graph disconnected;
-	const int isolatedStart = swlocal::AddNode(disconnected, swlocal::Node{ 0, 0, 0 });
-	const int isolatedGoal = swlocal::AddNode(disconnected, swlocal::Node{ 10, 0, 0 });
-	Check(swlocal::FindShortestPath(disconnected, isolatedStart, isolatedGoal,
-		path, swlocal::MAX_NODES) == 0,
-		"local detour graph: rejects an unconnected obstruction");
+	for (size_t i = 0; i < boxes.size(); i++)
+	{
+		const float low[2] = { boxes[i].x0 - 15.9f, boxes[i].y0 - 15.9f };
+		const float high[2] = { boxes[i].x1 + 15.9f, boxes[i].y1 + 15.9f };
+		const float from[2] = { ax, ay }, delta[2] = { bx - ax, by - ay };
+		float enter = 0.0f, leave = 1.0f;
+		for (int axis = 0; axis < 2; axis++)
+		{
+			if (fabsf(delta[axis]) < 0.0001f)
+			{
+				if (from[axis] <= low[axis] || from[axis] >= high[axis])
+					leave = -1.0f;
+				continue;
+			}
+			const float t0 = (low[axis] - from[axis]) / delta[axis];
+			const float t1 = (high[axis] - from[axis]) / delta[axis];
+			enter = fmaxf(enter, fminf(t0, t1));
+			leave = fminf(leave, fmaxf(t0, t1));
+		}
+		if (enter < leave)
+			return false;
+	}
+	return true;
 }
+
+// Returns the number of physics frames the hull was blocked, or -1 if it never
+// arrived. 'careful' false is the behaviour before follow_move.h.
+static int Walk(const NavMesh &mesh, const std::vector<Box> &boxes, Point position,
+	Point goal, float think, bool careful, float goalSpeedY = 0.0f)
+{
+	const float maxSpeed = 220.0f, margin = careful ? 16.0f : 0.0f, frame = 0.01f;
+	const auto sweep = [&](float ax, float ay, float bx, float by)
+	{ return HullSweep(boxes, ax, ay, bx, by); };
+	PathPoint path[32];
+	int count = 0, index = 1, contacts = 0;
+	float velocityX = 0.0f, velocityY = 0.0f, nextThink = 0.0f, nextPath = 0.0f, nextDirect = 0.0f;
+	bool direct = false;
+	for (float time = 0.0f; time < 12.0f; time += frame)
+	{
+		if (time < 2.0f)
+			goal.y += goalSpeedY * frame; // A target strafing behind a corner.
+		if (hypotf(goal.x - position.x, goal.y - position.y) < 12.0f)
+			return contacts;
+		if (time >= nextThink)
+		{
+			nextThink = time + think;
+			if (time >= nextDirect)
+			{
+				nextDirect = time + 0.3f;
+				direct = sweep(position.x, position.y, goal.x, goal.y) &&
+					swfollow::SidesClear(position.x, position.y, goal.x, goal.y, margin, sweep);
+			}
+			Point target = goal;
+			float speed = maxSpeed;
+			if (direct)
+				count = 0;
+			else
+			{
+				if (!count || time >= nextPath)
+				{
+					bool partial = false;
+					count = mesh.FindPath(position, goal, path, 32, 16.0f, &partial);
+					index = 1;
+					nextPath = time + 1.0f;
+				}
+				if (count < 2)
+					return -1;
+				while (index < count - 1)
+				{
+					const Point &p = path[index - 1].pos, &q = path[index].pos, &n = path[index + 1].pos;
+					if (careful ? !swfollow::WaypointReached(position.x, position.y,
+						p.x, p.y, q.x, q.y, n.x, n.y, sweep) :
+						hypotf(position.x - q.x, position.y - q.y) >= 10.0f)
+						break;
+					index++;
+				}
+				target = path[index].pos;
+				if (careful && index < count - 1 && swfollow::IsTurn(path[index - 1].pos.x,
+					path[index - 1].pos.y, target.x, target.y, path[index + 1].pos.x, path[index + 1].pos.y))
+					speed = swfollow::TurnSpeed(hypotf(target.x - position.x, target.y - position.y),
+						think, maxSpeed);
+			}
+			const float length = hypotf(target.x - position.x, target.y - position.y);
+			velocityX = length > 0.01f ? (target.x - position.x) / length * speed : 0.0f;
+			velocityY = length > 0.01f ? (target.y - position.y) / length * speed : 0.0f;
+		}
+		velocityX *= 1.0f - 4.0f * frame; // sv_friction 4
+		velocityY *= 1.0f - 4.0f * frame;
+		const float x = position.x + velocityX * frame, y = position.y + velocityY * frame;
+		if (sweep(position.x, position.y, x, y))
+		{
+			position.x = x;
+			position.y = y;
+			continue;
+		}
+		contacts++;
+		if (sweep(position.x, position.y, x, position.y))
+			position.x = x;
+		else if (sweep(position.x, position.y, position.x, y))
+			position.y = y;
+	}
+	return -1;
+}
+
+
+static void RunFollowTests()
+{
+	struct Scene { const char *name; std::vector<Box> boxes; Point a, b; };
+	Scene scenes[4];
+	// A block whose corner the straight line to the target only just misses.
+	scenes[0].name = "a line grazing a corner";
+	scenes[0].boxes.push_back(Box{ -32, -96, 32, 96 });
+	scenes[0].a = Point{ -200, 60, 0 };
+	scenes[0].b = Point{ 200, 165, 0 };
+	scenes[1].name = "a route around a block";
+	scenes[1].boxes.push_back(Box{ -32, -96, 32, 96 });
+	scenes[1].a = Point{ -200, 20, 0 };
+	scenes[1].b = Point{ 200, 10, 0 };
+	// An L shaped corridor 80 wide turning round an inside corner.
+	scenes[2].name = "a tight L corridor";
+	scenes[2].boxes.push_back(Box{ -320, 40, 40, 320 });
+	scenes[2].boxes.push_back(Box{ -320, -320, 120, -40 });
+	scenes[2].boxes.push_back(Box{ 120, -320, 320, 320 });
+	scenes[2].a = Point{ -200, 0, 0 };
+	scenes[2].b = Point{ 80, 200, 0 };
+
+	// The same turn in a corridor only 44 wide, so the route must run close.
+	scenes[3].name = "a 44 unit L corridor";
+	scenes[3].boxes.push_back(Box{ -320, 22, 40, 320 });
+	scenes[3].boxes.push_back(Box{ -320, -320, 84, -22 });
+	scenes[3].boxes.push_back(Box{ 84, -320, 320, 320 });
+	scenes[3].a = Point{ -200, 0, 0 };
+	scenes[3].b = Point{ 62, 200, 0 };
+
+	int oldContacts = 0;
+	for (int i = 0; i < 4; i++)
+	{
+		Map m;
+		m.Floor(-384, -384, 384, 384, 0);
+		for (size_t w = 0; w < scenes[i].boxes.size(); w++)
+		{
+			const Box &b = scenes[i].boxes[w];
+			m.ClipBrush(b.x0, b.y0, 0, b.x1, b.y1, 128);
+		}
+		NavMesh mesh;
+		const bool built = BuildDirect(m, mesh);
+		for (int way = 0; way < 2; way++)
+		{
+			bool pass = built;
+			for (int rate = 0; built && rate < 2; rate++)
+			{
+				const Point &from = way ? scenes[i].b : scenes[i].a;
+				const Point &to = way ? scenes[i].a : scenes[i].b;
+				const float think = rate ? 0.15f : 0.1f;
+				const int contacts = Walk(mesh, scenes[i].boxes, from, to, think, true);
+				const int before = Walk(mesh, scenes[i].boxes, from, to, think, false);
+				oldContacts += before != 0;
+				if (contacts != 0)
+					printf("      %s way %d think %.2f: %d blocked frames\n",
+						scenes[i].name, way, think, contacts);
+				pass = pass && contacts == 0;
+			}
+			char label[128];
+			snprintf(label, sizeof(label), "hull following: %s, direction %d, never touches a wall",
+				scenes[i].name, way + 1);
+			Check(pass, label);
+		}
+	}
+	char label[128];
+	snprintf(label, sizeof(label), "hull following: the old steering catches in %d of these 16 walks", oldContacts);
+	Check(oldContacts > 0, label);
+
+	// A direct chase must not swing the line into a corner between looks.
+	Map m;
+	m.Floor(-384, -384, 384, 384, 0);
+	m.ClipBrush(-32, -96, 0, 32, 96, 128);
+	NavMesh mesh;
+	const bool built = BuildDirect(m, mesh);
+	int careful = 0, before = 0;
+	for (int rate = 0; built && rate < 2; rate++)
+		for (int side = -1; side <= 1; side += 2)
+		{
+			const Point from = { -200.0f, 150.0f * side, 0 }, to = { 200.0f, 150.0f * side, 0 };
+			const float think = rate ? 0.15f : 0.1f;
+			careful += Walk(mesh, scenes[0].boxes, from, to, think, true, -60.0f * side) != 0;
+			before += Walk(mesh, scenes[0].boxes, from, to, think, false, -60.0f * side) != 0;
+		}
+	printf("      strafing target: old steering catches in %d of 4 chases, new in %d\n", before, careful);
+	Check(built && careful == 0, "hull following: chasing a strafing target past a corner never touches it");
+}
+
 
 int main(int argc, char **argv)
 {
@@ -1423,10 +1587,11 @@ int main(int argc, char **argv)
 	RunKeepOutTests();
 	RunRampElevationTests();
 	RunCornerClearanceTests();
+	RunFollowTests();
 	RunDirectEdgeStitchTests();
 	RunStepMovementTests();
 	RunJumpNeighborhoodTests();
-	RunLocalDetourTests();
+
 	if (argc > 1 && strcmp(argv[1], "--drop-tests-only") == 0)
 	{
 		RunDropTests();

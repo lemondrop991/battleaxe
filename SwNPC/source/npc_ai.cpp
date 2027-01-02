@@ -3,7 +3,6 @@
 #include "push_plan.h"
 #include <vector>
 #include "step_move.h"
-#include "navmesh/LocalDetour.h"
 
 namespace
 {
@@ -148,17 +147,11 @@ void NPC::ResetNPC(void)
 	m_directMove = false;
 	m_directClear = false;
 	m_directCheckTime = -1.0f;
+	m_directCheckGoal = nullvec;
 	m_navMeshMove = false;
 	m_navPathCount = 0;
 	m_navPathIndex = 0;
 	m_navPathTime = -1.0f;
-	m_localDetourCount = 0;
-	m_localDetourIndex = 0;
-	m_localDetourPathIndex = -1;
-	m_localDetourGoal = nullvec;
-	m_localDetourUntil = -1.0f;
-	m_navHullCheckTime = -1.0f;
-	m_localDetourRetryTime = -1.0f;
 	m_drop = swdrop::State();
 	m_dropSearchTime = -1.0f;
 	m_jump = swjump::State();
@@ -1302,178 +1295,6 @@ namespace
 	}
 
 
-void NPC::ClearLocalDetour(void)
-{
-	m_localDetourCount = 0;
-	m_localDetourIndex = 0;
-	m_localDetourPathIndex = -1;
-	m_localDetourGoal = nullvec;
-	m_localDetourUntil = -1.0f;
-	m_localDetourRetryTime = -1.0f;
-}
-
-// Build a tiny visibility graph around one real hull collision. Every edge
-// must pass both the engine hull sweep and samples of the existing BSP mesh.
-bool NPC::BuildLocalDetour(const Vector &destination, const TraceResult &obstruction)
-{
-	if (FNullEnt(m_iEntity) || obstruction.fStartSolid || obstruction.fAllSolid ||
-		obstruction.flFraction >= 0.999f)
-		return false;
-
-	// PUSHSTEP's separate StepUp helper can already handle low brush lips.
-	// Do not route around ordinary stairs or other valid step obstacles.
-	Vector wantedDirection = destination - pev->origin;
-	wantedDirection.z = 0.0f;
-	const float wantedLength = GetDistance2D(wantedDirection);
-	if (wantedLength > 0.01f)
-	{
-		wantedDirection.x /= wantedLength;
-		wantedDirection.y /= wantedLength;
-		NPCStepTrace stepTrace = { m_iEntity };
-		const float origin[3] = { pev->origin.x, pev->origin.y, pev->origin.z };
-		float stepped[3];
-		if (swstep::StepUp(stepTrace, origin, wantedDirection.x,
-			wantedDirection.y, stepped))
-			return false;
-	}
-
-	float normalX = obstruction.vecPlaneNormal.x;
-	float normalY = obstruction.vecPlaneNormal.y;
-	const float normalLength = sqrtf(normalX * normalX + normalY * normalY);
-	if (normalLength < 0.25f)
-		return false; // No useful horizontal face normal.
-	normalX /= normalLength;
-	normalY /= normalLength;
-	const float tangentX = -normalY;
-	const float tangentY = normalX;
-
-	swlocal::Graph graph;
-	const int startNode = swlocal::AddNode(graph,
-		swlocal::Node{ pev->origin.x, pev->origin.y, pev->origin.z });
-	const int goalNode = swlocal::AddNode(graph,
-		swlocal::Node{ destination.x, destination.y, destination.z });
-	if (startNode != 0 || goalNode != 1)
-		return false;
-
-	const float halfX = fmaxf(fabsf(pev->mins.x), fabsf(pev->maxs.x));
-	const float halfY = fmaxf(fabsf(pev->mins.y), fabsf(pev->maxs.y));
-	const float tangentStep = fmaxf(16.0f, fmaxf(halfX, halfY) + 8.0f);
-	const float tangentDistances[3] = {
-		tangentStep, tangentStep * 2.0f, tangentStep * 4.0f
-	};
-	const Vector contact = obstruction.vecEndPos;
-	const float normalNudge = 3.0f;
-
-	for (int side = -1; side <= 1; side += 2)
-	{
-		for (int sample = 0; sample < 5; sample++)
-		{
-			const float distance = tangentDistances[sample] * static_cast<float>(side);
-			const float x = contact.x + normalX * normalNudge + tangentX * distance;
-			const float y = contact.y + normalY * normalNudge + tangentY * distance;
-			const swnav::Point query = {
-				x, y, contact.z + pev->mins.z
-			};
-			swnav::Point projected;
-			if (!g_navMesh.ProjectPoint(query, projected, 18.0f, 24.0f) ||
-				fabsf(projected.z - query.z) > 20.0f)
-				continue;
-
-			const Vector candidate(projected.x, projected.y, projected.z - pev->mins.z);
-			if (GetDistance2D(candidate, pev->origin) < 12.0f ||
-				GetDistance2D(candidate, destination) < 12.0f)
-				continue;
-
-			bool duplicate = false;
-			for (int existing = 2; existing < graph.count; existing++)
-				if (GetDistance2D(candidate,
-					Vector(graph.nodes[existing].x, graph.nodes[existing].y, candidate.z)) < 8.0f)
-					duplicate = true;
-			if (duplicate)
-				continue;
-
-			TraceResult occupancy;
-			TraceNPCStepHull(m_iEntity, candidate + Vector(0.0f, 0.0f, 2.0f),
-				candidate + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, occupancy);
-			if (occupancy.fStartSolid || occupancy.fAllSolid)
-				continue;
-
-			if (swlocal::AddNode(graph,
-				swlocal::Node{ candidate.x, candidate.y, candidate.z }) < 0)
-				break;
-		}
-	}
-
-	if (graph.count < 3)
-		return false;
-
-	const auto segmentIsUsable = [this](const swlocal::Node &from,
-		const swlocal::Node &to) -> bool
-	{
-		const Vector start(from.x, from.y, from.z);
-		const Vector end(to.x, to.y, to.z);
-		TraceResult trace;
-		TraceNPCStepHull(m_iEntity, start + Vector(0.0f, 0.0f, 2.0f),
-			end + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, trace);
-		if (trace.fStartSolid || trace.fAllSolid || trace.flFraction < 0.999f)
-			return false;
-
-		const float dx = end.x - start.x;
-		const float dy = end.y - start.y;
-		const float horizontalDistance = sqrtf(dx * dx + dy * dy);
-		const int samples = horizontalDistance > 0.01f ?
-			static_cast<int>(ceilf(horizontalDistance / 12.0f)) : 1;
-		for (int sample = 1; sample < samples; sample++)
-		{
-			const float t = static_cast<float>(sample) / samples;
-			const swnav::Point probe = {
-				start.x + dx * t,
-				start.y + dy * t,
-				start.z + (end.z - start.z) * t + pev->mins.z
-			};
-			swnav::Point floor;
-			if (!g_navMesh.ProjectPoint(probe, floor, 10.0f, 24.0f) ||
-				fabsf(floor.z - probe.z) > 20.0f)
-				return false; // No continuous support on the original BSP mesh.
-		}
-		return true;
-	};
-
-	// The direct start-to-goal edge is known to be blocked. All other edges
-	// are accepted only after a hull sweep and bounded support sampling.
-	for (int a = 0; a < graph.count; a++)
-	{
-		for (int b = a + 1; b < graph.count; b++)
-		{
-			if (a == startNode && b == goalNode)
-				continue;
-			if (segmentIsUsable(graph.nodes[a], graph.nodes[b]))
-				swlocal::AddConnection(graph, a, b);
-		}
-	}
-
-	int path[swlocal::MAX_NODES];
-	const int pathCount = swlocal::FindShortestPath(graph, startNode, goalNode,
-		path, swlocal::MAX_NODES);
-	if (pathCount < 3 || pathCount - 2 > 6)
-		return false;
-
-	m_localDetourCount = 0;
-	m_localDetourIndex = 0;
-	for (int i = 1; i + 1 < pathCount; i++)
-	{
-		const swlocal::Node &node = graph.nodes[path[i]];
-		m_localDetour[m_localDetourCount++] = Vector(node.x, node.y, node.z);
-	}
-	m_localDetourPathIndex = m_navPathIndex;
-	m_localDetourGoal = destination;
-	m_localDetourUntil = gpGlobals->time + 6.0f;
-	m_localDetourRetryTime = -1.0f;
-	m_navHullCheckTime = gpGlobals->time + 0.25f;
-	return m_localDetourCount > 0;
-}
-
-
 // Run before engine physics each frame. PUSHSTEP handles ordinary walls,
 // sliding, gravity and actor collisions; this probe only climbs low BSP lips.
 void NPC::StepUp(void)
@@ -1503,8 +1324,9 @@ void NPC::StepUp(void)
 	pev->velocity = Vector(forward.x * m_moveSpeed, forward.y * m_moveSpeed, 0.0f);
 }
 // Walks the NPC's hull toward the destination in short steps, the way it would
-// move: over slopes and stairs, but not through walls or off ledges.
-bool NPC::IsDirectPathClear(Vector destination)
+// move: over slopes and stairs, but not through walls or off ledges. A line
+// that only just misses a corner is not clear: sideMargin must be free too.
+bool NPC::IsDirectPathClear(Vector destination, float sideMargin)
 {
 	if (FNullEnt(m_iEntity))
 		return false;
@@ -1571,8 +1393,27 @@ bool NPC::IsDirectPathClear(Vector destination)
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
+		const Vector previous = position;
 		const float previousZ = position.z;
 		position = tr.vecEndPos;
+
+		// Level sweeps, low and then above anything that can be stepped over.
+		const auto sweep = [&](float fromX, float fromY, float toX, float toY)
+		{
+			const float base = previous.z > position.z ? previous.z : position.z;
+			const float lifts[2] = { 1.0f, stepHeight };
+			for (int l = 0; l < 2; l++)
+			{
+				TraceResult side;
+				TraceNPCStepHull(m_iEntity, Vector(fromX, fromY, base + lifts[l]),
+					Vector(toX, toY, base + lifts[l]), ignore_monsters, side);
+				if (!side.fStartSolid && !side.fAllSolid && side.flFraction >= 1.0f)
+					return true;
+			}
+			return false;
+		};
+		if (!swfollow::SidesClear(previous.x, previous.y, position.x, position.y, sideMargin, sweep))
+			return false;
 		if (!IsWalkableStepSurface(tr) ||
 			!swstep::CanFollowSurfaceStep(previousZ, position.z, stepHeight, maxDrop))
 			return false;
@@ -1624,9 +1465,12 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
-	if (gpGlobals->time >= m_directCheckTime)
+	// Also look again as soon as the line has swung away from the one checked.
+	if (gpGlobals->time >= m_directCheckTime || (gpGlobals->time >= m_directBlockedUntil &&
+		GetDistance2D(destination, m_directCheckGoal) > 16.0f))
 	{
-		m_directClear = IsDirectPathClear(destination);
+		m_directCheckGoal = destination;
+		m_directClear = IsDirectPathClear(destination, NavMeshCornerClearance());
 		m_directCheckTime = gpGlobals->time + 0.3f;
 	}
 
@@ -1655,6 +1499,16 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 	if (NavigateByMesh(targetOrigin))
 		return true;
+
+	// With no route at all, a tight straight line is better than standing.
+	if (gpGlobals->time >= m_directBlockedUntil && IsDirectPathClear(destination, 0.0f))
+	{
+		m_directMove = true;
+		m_lookAt = targetOrigin;
+		m_destOrigin = distance <= stopDistance ? pev->origin : destination;
+		m_moveSpeed = distance <= stopDistance ? 0.0f : pev->maxspeed;
+		return true;
+	}
 
 	m_navMeshMove = false;
 	m_destOrigin = pev->origin;
@@ -1742,8 +1596,7 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		m_navPathTime = gpGlobals->time + RANDOM_FLOAT(0.9f, 1.2f);
 		m_navPathCount = 0;
 		m_navPathIndex = 1;
-		ClearLocalDetour();
-		m_navHullCheckTime = gpGlobals->time;
+
 
 		// Keep the target's horizontal origin. A short footprint probe may
 		// recover floor height while the hull overhangs a ledge, but must never
@@ -1913,9 +1766,34 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			(!(pev->flags & FL_ONGROUND) || fabsf(foot.z - current.pos.z) > 8.0f))
 			break;
 
-		if (GetDistance2D(foot,
-			Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
-			break;
+		if (m_jump.active || m_drop.active)
+		{
+			// Committed approaches keep their own tuned radius.
+			if (GetDistance2D(foot, Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
+				break;
+		}
+		else
+		{
+			const auto sweep = [&](float fromX, float fromY, float toX, float toY)
+			{
+				const float lifts[2] = { 1.0f, swstep::STEP_HEIGHT };
+				for (int l = 0; l < 2; l++)
+				{
+					const float z = pev->origin.z + lifts[l];
+					TraceResult tr;
+					TraceNPCStepHull(m_iEntity, Vector(fromX, fromY, z), Vector(toX, toY, z),
+						ignore_monsters, tr);
+					if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f)
+						return true;
+				}
+				return false;
+			};
+			const swnav::Point &previous = m_navPath[m_navPathIndex - 1].pos;
+			const swnav::Point &after = m_navPath[m_navPathIndex + 1].pos;
+			if (!swfollow::WaypointReached(foot.x, foot.y, previous.x, previous.y,
+				current.pos.x, current.pos.y, after.x, after.y, sweep))
+				break;
+		}
 		m_navPathIndex++;
 	}
 
@@ -1986,53 +1864,15 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		navigationSpeed = m_jump.horizontalSpeed;
 	}
 
-	// Validate the next ordinary walking segment using the engine's actual
-	// current NPC hull. This runs at a low cadence; the local graph is built
-	// only after a real obstruction is observed.
-	bool usingLocalDetour = false;
-	if (!m_drop.active && !m_jump.active && !next.drop && !next.jump)
+	// Do not carry past a bend before the next think can steer round it.
+	if (!m_jump.active && !m_drop.active && m_navPathIndex < m_navPathCount - 1)
 	{
-		if (m_localDetourCount > 0 &&
-			(m_localDetourPathIndex != m_navPathIndex ||
-			 gpGlobals->time >= m_localDetourUntil ||
-			 GetDistance2D(destination, m_localDetourGoal) > 8.0f))
-			ClearLocalDetour();
-
-		while (m_localDetourIndex < m_localDetourCount &&
-			GetDistance2D(foot, Vector(m_localDetour[m_localDetourIndex].x,
-				m_localDetour[m_localDetourIndex].y, foot.z)) < 10.0f)
-			m_localDetourIndex++;
-
-		if (m_localDetourIndex < m_localDetourCount)
-		{
-			destination = m_localDetour[m_localDetourIndex];
-			usingLocalDetour = true;
-		}
-		else
-		{
-			if (m_localDetourCount > 0)
-				ClearLocalDetour();
-
-			if (m_navHullCheckTime <= gpGlobals->time &&
-				m_localDetourRetryTime <= gpGlobals->time)
-			{
-				m_navHullCheckTime = gpGlobals->time + 0.25f;
-				TraceResult obstruction;
-				TraceNPCStepHull(m_iEntity, pev->origin + Vector(0.0f, 0.0f, 2.0f),
-					destination + Vector(0.0f, 0.0f, 2.0f), ignore_monsters, obstruction);
-				if (obstruction.fStartSolid || obstruction.fAllSolid ||
-					obstruction.flFraction < 0.999f)
-				{
-					if (BuildLocalDetour(destination, obstruction))
-					{
-						destination = m_localDetour[0];
-						usingLocalDetour = true;
-					}
-					else
-						m_localDetourRetryTime = gpGlobals->time + 0.8f;
-				}
-			}
-		}
+		const swnav::Point &previous = m_navPath[m_navPathIndex - 1].pos;
+		const swnav::Point &after = m_navPath[m_navPathIndex + 1].pos;
+		if (swfollow::IsTurn(previous.x, previous.y, next.pos.x, next.pos.y, after.x, after.y))
+			navigationSpeed = swfollow::TurnSpeed(GetDistance2D(foot,
+				Vector(next.pos.x, next.pos.y, foot.z)),
+				m_nextThinkTime - gpGlobals->time, navigationSpeed);
 	}
 
 	if (!m_navMeshMove)
@@ -2091,7 +1931,7 @@ void NPC::CheckStuck(float oldSpeed)
 	// stuck recovery invalidates the current route and replans; walls are not gaps.
 	m_navPathTime = -1.0f;
 	m_navPathCount = 0;
-	ClearLocalDetour();
+
 	m_navMeshMove = false;
 	if (m_directMove)
 	{
