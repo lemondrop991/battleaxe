@@ -1408,7 +1408,7 @@ static void RunStackedFloorTests()
 	Map m;
 	m.Floor(-512, -256, 512, 256, 0.0f);
 	m.Floor(-512, -256, 512, 256, 32.0f);
-	m.ClipBrush(-32, -96, 0.0f, 32, 96, 32.0f);
+	m.ClipBrush(-32, -96, 0.0f, 32, 96, 96.0f);
 	NavMesh mesh;
 	const bool built = BuildDirect(m, mesh);
 	PathPoint route[32];
@@ -1420,13 +1420,6 @@ static void RunStackedFloorTests()
 	bool staysUpper = upperCount >= 3 && !partial;
 	for (int point = 0; point < upperCount; point++)
 		staysUpper = staysUpper && fabsf(route[point].pos.z - 32.0f) <= 8.0f;
-	if (!staysUpper)
-	{
-		printf("      stacked upper diagnostic: built=%d count=%d partial=%d", built ? 1 : 0, upperCount, partial ? 1 : 0);
-		for (int point = 0; point < upperCount; point++)
-			printf(" (%.1f,%.1f,%.1f)", route[point].pos.x, route[point].pos.y, route[point].pos.z);
-		printf("\\n");
-	}
 	Check(built && staysUpper,
 		"stacked floors: wall-clearance routing never drops an upper-floor path to the lower floor");
 
