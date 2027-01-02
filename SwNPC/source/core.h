@@ -4,6 +4,7 @@
 #include "navmesh/NavMesh.h"
 #include "drop_move.h"
 #include "jump_move.h"
+#include "follow_move.h"
 
 //#define NON_WORK_ON_NONPLAYER_ENTITY
 
@@ -109,6 +110,7 @@ private:
 	bool m_directClear;
 	float m_directBlockedUntil;
 	float m_directCheckTime;
+	Vector m_directCheckGoal;
 	bool m_navMeshMove;
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
@@ -169,7 +171,7 @@ private:
 	void CheckStuck(float oldSpeed);
 	bool CheckEntityStuck(Vector checkOrigin, bool tryUnstuck = false);
 
-	bool IsDirectPathClear(Vector destination);
+	bool IsDirectPathClear(Vector destination, float sideMargin);
 	bool NavigateToEntity(edict_t *entity, float stopDistance);
 	bool NavigateByMesh(const Vector &targetOrigin);
 	void DebugDrawPath(void);

@@ -7250,7 +7250,29 @@ namespace swnav
 		return written;
 	}
 
-	static float SegmentDistance2D(const Point &a, const Point &b, const Point &c, const Point &d)
+	// Distances for a square hull: the half width of the smallest square centred
+	// on one shape that touches the other. A circle would let a hull's corner
+	// overlap a wall it is turning round.
+	static float SquarePointDistance(const Point &p, const Point &a, const Point &b)
+	{
+		const float x = a.x - p.x, y = a.y - p.y, dx = b.x - a.x, dy = b.y - a.y;
+		// max(|x + t dx|, |y + t dy|) is convex, so its minimum is at an end or
+		// where one of the two terms bends or they cross over.
+		const float numerators[4] = { -x, -y, y - x, -y - x };
+		const float denominators[4] = { dx, dy, dx - dy, dx + dy };
+		float best = fminf(fmaxf(fabsf(x), fabsf(y)), fmaxf(fabsf(x + dx), fabsf(y + dy)));
+		for (int i = 0; i < 4; i++)
+		{
+			if (fabsf(denominators[i]) < 0.0001f)
+				continue;
+			const float t = numerators[i] / denominators[i];
+			if (t > 0.0f && t < 1.0f)
+				best = fminf(best, fmaxf(fabsf(x + t * dx), fabsf(y + t * dy)));
+		}
+		return best;
+	}
+
+	static float SquareSegmentDistance(const Point &a, const Point &b, const Point &c, const Point &d)
 	{
 		const float abx = b.x - a.x, aby = b.y - a.y, cdx = d.x - c.x, cdy = d.y - c.y;
 		const float sideC = abx * (c.y - a.y) - aby * (c.x - a.x);
@@ -7259,8 +7281,8 @@ namespace swnav
 		const float sideB = cdx * (b.y - c.y) - cdy * (b.x - c.x);
 		if (sideC * sideD < 0.0f && sideA * sideB < 0.0f)
 			return 0.0f;
-		return fminf(fminf(PointEdgeDistance2D(a, c, d), PointEdgeDistance2D(b, c, d)),
-			fminf(PointEdgeDistance2D(c, a, b), PointEdgeDistance2D(d, a, b)));
+		return fminf(fminf(SquarePointDistance(a, c, d), SquarePointDistance(b, c, d)),
+			fminf(SquarePointDistance(c, a, b), SquarePointDistance(d, a, b)));
 	}
 
 	// How far along the segment from a to b (0..1) it stays over this polygon.
@@ -7355,12 +7377,17 @@ namespace swnav
 		float clearance) const
 	{
 		const float REACH = 160.0f, HEIGHT = 40.0f, SLACK = 0.5f;
-		const int MAX_CORNERS = 96, MAX_NODES = 256;
+		const int MAX_CORNERS = 96, MAX_NODES = 320;
+		const int LEVELS = 5;
 		if (count < 2 || m_walls.empty())
 			return count;
 
-		float levels[4] = { clearance, PLAYER_HALF_WIDTH, PLAYER_HALF_WIDTH * 0.5f, 0.0f };
-		const float weights[4] = { 1.0f, 4.0f, 16.0f, 64.0f };
+		// The second level keeps a few units spare in a passage too narrow for
+		// the first: a route touching a wall exactly is one the mover catches on.
+		const float spare = fmaxf(clearance - PLAYER_HALF_WIDTH, 0.0f);
+		const float levels[LEVELS] = { clearance, PLAYER_HALF_WIDTH + spare * 0.25f,
+			PLAYER_HALF_WIDTH, PLAYER_HALF_WIDTH * 0.5f, 0.0f };
+		const float weights[LEVELS] = { 1.0f, 2.0f, 4.0f, 16.0f, 64.0f };
 
 		Point low = points[0], high = points[0];
 		for (int i = 1; i < count; i++)
@@ -7385,7 +7412,7 @@ namespace swnav
 		{
 			int level = 0;
 			const float bottom = fminf(a.z, b.z) - HEIGHT, top = fmaxf(a.z, b.z) + HEIGHT;
-			for (size_t i = 0; i < walls.size() && level < 3; i++)
+			for (size_t i = 0; i < walls.size() && level < LEVELS - 1; i++)
 			{
 				const WallSegment &w = *walls[i];
 				if (fmaxf(w.a.z, w.b.z) < bottom || fminf(w.a.z, w.b.z) > top ||
@@ -7394,13 +7421,13 @@ namespace swnav
 					fminf(w.a.y, w.b.y) > fmaxf(a.y, b.y) + clearance ||
 					fmaxf(w.a.y, w.b.y) < fminf(a.y, b.y) - clearance)
 					continue;
-				const float distance = SegmentDistance2D(a, b, w.a, w.b);
+				const float distance = SquareSegmentDistance(a, b, w.a, w.b);
 				float allowed = FLT_MAX;
 				if (fromStart)
-					allowed = PointEdgeDistance2D(a, w.a, w.b);
+					allowed = SquarePointDistance(a, w.a, w.b);
 				if (toGoal)
-					allowed = fminf(allowed, PointEdgeDistance2D(b, w.a, w.b));
-				while (level < 3 && distance < fminf(levels[level] - w.inset, allowed) - SLACK)
+					allowed = fminf(allowed, SquarePointDistance(b, w.a, w.b));
+				while (level < LEVELS - 1 && distance < fminf(levels[level] - w.inset, allowed) - SLACK)
 					level++;
 			}
 			return level;
@@ -7486,50 +7513,23 @@ namespace swnav
 					fabsf(nodes[i].pos.y - node.pos.y) < 2.0f &&
 					fabsf(nodes[i].pos.z - node.pos.z) < HEIGHT)
 					return;
-			if (levelOf(node.pos, node.pos, false, false) < 3)
+			if (levelOf(node.pos, node.pos, false, false) < LEVELS - 1)
 				nodes.push_back(node);
 		};
 		for (size_t i = 0; i < corners.size() && i < static_cast<size_t>(MAX_CORNERS); i++)
 		{
 			const Corner &c = corners[i];
-			for (int level = 0; level < 3; level++)
+			for (int level = 0; level < LEVELS - 1; level++)
 			{
 				const float need = levels[level] - c.inset;
 				if (need <= 0.0f || (level && levels[level] >= levels[level - 1]))
 					continue;
+				// Where a square hull pivots when it goes round this vertex.
 				const float reach = need + SLACK * 0.5f;
-				const Point &first = c.away[0];
-				const Point side = { -first.y, first.x, 0.0f };
-				const Point bisector = { c.away[0].x + c.away[1].x, c.away[0].y + c.away[1].y, 0.0f };
-				const float length = sqrtf(bisector.x * bisector.x + bisector.y * bisector.y);
-				if (c.sides == 2 && length > 0.05f)
+				for (int quadrant = 0; quadrant < 4; quadrant++)
 				{
-					// The mitre point: 'reach' from both walls, on either side.
-					const float cosine = c.away[0].x * c.away[1].x + c.away[0].y * c.away[1].y;
-					const float sine = sqrtf(fmaxf(0.01f, (1.0f - cosine) * 0.5f));
-					const float offset = fminf(reach / sine, reach * 3.0f) / length;
-					for (int sign = -1; sign <= 1; sign += 2)
-					{
-						const Point p = { c.pos.x + bisector.x * offset * sign,
-							c.pos.y + bisector.y * offset * sign, c.pos.z };
-						addNode(p);
-					}
-				}
-				else
-				{
-					// A wall's free end: round it with two square corners.
-					for (int sign = -1; sign <= 1; sign += 2)
-					{
-						const Point p = { c.pos.x + (side.x * sign - first.x) * reach,
-							c.pos.y + (side.y * sign - first.y) * reach, c.pos.z };
-						addNode(p);
-					}
-				}
-				const float wide = reach * 1.0824f; // Keeps the chords of an octagon clear.
-				for (int step = 0; step < 8; step++)
-				{
-					const float angle = step * 0.78539816f;
-					const Point p = { c.pos.x + cosf(angle) * wide, c.pos.y + sinf(angle) * wide, c.pos.z };
+					const Point p = { c.pos.x + (quadrant & 1 ? reach : -reach),
+						c.pos.y + (quadrant & 2 ? reach : -reach), c.pos.z };
 					addNode(p);
 				}
 			}

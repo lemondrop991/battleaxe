@@ -141,6 +141,7 @@ void NPC::ResetNPC(void)
 	m_directMove = false;
 	m_directClear = false;
 	m_directCheckTime = -1.0f;
+	m_directCheckGoal = nullvec;
 	m_navMeshMove = false;
 	m_navPathCount = 0;
 	m_navPathIndex = 0;
@@ -1318,8 +1319,9 @@ void NPC::StepUp(void)
 	pev->velocity = Vector(forward.x * m_moveSpeed, forward.y * m_moveSpeed, 0.0f);
 }
 // Walks the NPC's hull toward the destination in short steps, the way it would
-// move: over slopes and stairs, but not through walls or off ledges.
-bool NPC::IsDirectPathClear(Vector destination)
+// move: over slopes and stairs, but not through walls or off ledges. A line
+// that only just misses a corner is not clear: sideMargin must be free too.
+bool NPC::IsDirectPathClear(Vector destination, float sideMargin)
 {
 	if (FNullEnt(m_iEntity))
 		return false;
@@ -1386,8 +1388,27 @@ bool NPC::IsDirectPathClear(Vector destination)
 		if (tr.fStartSolid || tr.fAllSolid || tr.flFraction >= 1.0f)
 			return false;
 
+		const Vector previous = position;
 		const float previousZ = position.z;
 		position = tr.vecEndPos;
+
+		// Level sweeps, low and then above anything that can be stepped over.
+		const auto sweep = [&](float fromX, float fromY, float toX, float toY)
+		{
+			const float base = previous.z > position.z ? previous.z : position.z;
+			const float lifts[2] = { 1.0f, stepHeight };
+			for (int l = 0; l < 2; l++)
+			{
+				TraceResult side;
+				TraceNPCStepHull(m_iEntity, Vector(fromX, fromY, base + lifts[l]),
+					Vector(toX, toY, base + lifts[l]), ignore_monsters, side);
+				if (!side.fStartSolid && !side.fAllSolid && side.flFraction >= 1.0f)
+					return true;
+			}
+			return false;
+		};
+		if (!swfollow::SidesClear(previous.x, previous.y, position.x, position.y, sideMargin, sweep))
+			return false;
 		if (!IsWalkableStepSurface(tr) ||
 			!swstep::CanFollowSurfaceStep(previousZ, position.z, stepHeight, maxDrop))
 			return false;
@@ -1439,9 +1460,12 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 
 	const Vector destination = distance <= stopDistance ? targetOrigin : approachOrigin;
-	if (gpGlobals->time >= m_directCheckTime)
+	// Also look again as soon as the line has swung away from the one checked.
+	if (gpGlobals->time >= m_directCheckTime || (gpGlobals->time >= m_directBlockedUntil &&
+		GetDistance2D(destination, m_directCheckGoal) > 16.0f))
 	{
-		m_directClear = IsDirectPathClear(destination);
+		m_directCheckGoal = destination;
+		m_directClear = IsDirectPathClear(destination, NavMeshCornerClearance());
 		m_directCheckTime = gpGlobals->time + 0.3f;
 	}
 
@@ -1470,6 +1494,16 @@ bool NPC::NavigateToEntity(edict_t *entity, float stopDistance)
 	}
 	if (NavigateByMesh(targetOrigin))
 		return true;
+
+	// With no route at all, a tight straight line is better than standing.
+	if (gpGlobals->time >= m_directBlockedUntil && IsDirectPathClear(destination, 0.0f))
+	{
+		m_directMove = true;
+		m_lookAt = targetOrigin;
+		m_destOrigin = distance <= stopDistance ? pev->origin : destination;
+		m_moveSpeed = distance <= stopDistance ? 0.0f : pev->maxspeed;
+		return true;
+	}
 
 	m_navMeshMove = false;
 	m_destOrigin = pev->origin;
@@ -1726,9 +1760,34 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 			(!(pev->flags & FL_ONGROUND) || fabsf(foot.z - current.pos.z) > 8.0f))
 			break;
 
-		if (GetDistance2D(foot,
-			Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
-			break;
+		if (m_jump.active || m_drop.active)
+		{
+			// Committed approaches keep their own tuned radius.
+			if (GetDistance2D(foot, Vector(current.pos.x, current.pos.y, foot.z)) >= 10.0f)
+				break;
+		}
+		else
+		{
+			const auto sweep = [&](float fromX, float fromY, float toX, float toY)
+			{
+				const float lifts[2] = { 1.0f, swstep::STEP_HEIGHT };
+				for (int l = 0; l < 2; l++)
+				{
+					const float z = pev->origin.z + lifts[l];
+					TraceResult tr;
+					TraceNPCStepHull(m_iEntity, Vector(fromX, fromY, z), Vector(toX, toY, z),
+						ignore_monsters, tr);
+					if (!tr.fStartSolid && !tr.fAllSolid && tr.flFraction >= 1.0f)
+						return true;
+				}
+				return false;
+			};
+			const swnav::Point &previous = m_navPath[m_navPathIndex - 1].pos;
+			const swnav::Point &after = m_navPath[m_navPathIndex + 1].pos;
+			if (!swfollow::WaypointReached(foot.x, foot.y, previous.x, previous.y,
+				current.pos.x, current.pos.y, after.x, after.y, sweep))
+				break;
+		}
 		m_navPathIndex++;
 	}
 
@@ -1797,6 +1856,17 @@ bool NPC::NavigateByMesh(const Vector &targetOrigin)
 		// Apply horizontal velocity once at takeoff, then keep the arc ballistic.
 		destination = Vector(m_jump.landing.x, m_jump.landing.y, m_jump.landing.z + 36.0f);
 		navigationSpeed = m_jump.horizontalSpeed;
+	}
+
+	// Do not carry past a bend before the next think can steer round it.
+	if (!m_jump.active && !m_drop.active && m_navPathIndex < m_navPathCount - 1)
+	{
+		const swnav::Point &previous = m_navPath[m_navPathIndex - 1].pos;
+		const swnav::Point &after = m_navPath[m_navPathIndex + 1].pos;
+		if (swfollow::IsTurn(previous.x, previous.y, next.pos.x, next.pos.y, after.x, after.y))
+			navigationSpeed = swfollow::TurnSpeed(GetDistance2D(foot,
+				Vector(next.pos.x, next.pos.y, foot.z)),
+				m_nextThinkTime - gpGlobals->time, navigationSpeed);
 	}
 
 	if (!m_navMeshMove)
