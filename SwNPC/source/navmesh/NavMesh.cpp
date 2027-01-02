@@ -7010,10 +7010,38 @@ namespace swnav
 			std::vector<WallSegment> walls;
 			const dtPolyRef inspect[2] = { primaryRef, secondaryRef };
 
-			for (int source = 0; source < 2; source++)
+			// A funnel corner can sit beside a wall owned by a third polygon.
+			// Inspect the connected local neighbourhood, not only the two
+			// polygons that happen to contain the corner's straight-path refs.
+			std::vector<dtPolyRef> wallPolys;
+			wallPolys.reserve(66);
+			const auto addWallPoly = [&wallPolys](dtPolyRef ref)
 			{
-				const dtPolyRef ref = inspect[source];
-				if (!ref || (source == 1 && ref == inspect[0]))
+				if (ref && std::find(wallPolys.begin(), wallPolys.end(), ref) == wallPolys.end())
+					wallPolys.push_back(ref);
+			};
+			addWallPoly(primaryRef);
+			addWallPoly(secondaryRef);
+
+			const float goldCentre[3] = { base.x, base.y, base.z };
+			float recastCentre[3];
+			ToRecast(goldCentre, recastCentre);
+			dtPolyRef neighbourhood[64];
+			int neighbourhoodCount = 0;
+			const float neighbourhoodRadius = requiredClearance + searchRadius + 0.01f;
+			const dtStatus neighbourhoodStatus = m_query->findLocalNeighbourhood(
+				primaryRef, recastCentre, neighbourhoodRadius, &filter,
+				neighbourhood, 0, &neighbourhoodCount, 64);
+			if (!dtStatusFailed(neighbourhoodStatus))
+			{
+				for (int i = 0; i < neighbourhoodCount; i++)
+					addWallPoly(neighbourhood[i]);
+			}
+
+			for (size_t source = 0; source < wallPolys.size(); source++)
+			{
+				const dtPolyRef ref = wallPolys[source];
+				if (!ref)
 					continue;
 
 				const dtMeshTile *tile = 0;
@@ -7063,6 +7091,17 @@ namespace swnav
 					const float dy = edge.b.y - edge.a.y;
 					const float length = sqrtf(dx * dx + dy * dy);
 					if (length <= 0.01f)
+						continue;
+
+					// Ignore nearby walls on another storey. Compare the floor
+					// height at the closest point on the segment, not its midpoint,
+					// so long ramp-side edges remain useful clearance constraints.
+					const float edgeLengthSquared = dx * dx + dy * dy;
+					float edgeT = ((base.x - edge.a.x) * dx +
+						(base.y - edge.a.y) * dy) / edgeLengthSquared;
+					edgeT = fmaxf(0.0f, fminf(1.0f, edgeT));
+					const float edgeHeight = edge.a.z + (edge.b.z - edge.a.z) * edgeT;
+					if (fabsf(edgeHeight - base.z) > STEP_HEIGHT + 8.0f)
 						continue;
 
 					// getPolyWallSegments preserves the polygon-ring edge
