@@ -111,7 +111,6 @@ private:
 	float m_directBlockedUntil;
 	float m_directCheckTime;
 	Vector m_directCheckGoal;
-	Vector m_directCheckGoal;
 	bool m_navMeshMove;
 	swnav::PathPoint m_navPath[32];
 	int m_navPathCount;
