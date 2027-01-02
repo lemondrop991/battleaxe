@@ -7911,6 +7911,7 @@ namespace swnav
 
 	// The polygon under 'point' reached by one link, or by two where the
 	// segment passes through a corner shared by several polygons.
+	// Match each linked polygon to the route's height as well as its XY footprint.
 	static dtPolyRef LinkedPolygonAt(const dtNavMesh &mesh, const dtNavMeshQuery &query,
 		dtPolyRef from, const Point &point, float layerTolerance)
 	{
