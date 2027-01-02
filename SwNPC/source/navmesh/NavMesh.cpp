@@ -1,6 +1,7 @@
 #include "NavMesh.h"
 
 #include <algorithm>
+#include <queue>
 #include <float.h>
 #include <math.h>
 #include <map>
@@ -6190,6 +6191,144 @@ namespace
 		}
 	};
 
+	bool HullSolid(const Geometry &geometry, const swnav::Point &p)
+	{
+		int node = geometry.clipRoot;
+		for (int visits = 0; node >= 0 && visits < MAX_CLIP_HULL_VISITS; visits++)
+		{
+			if (!geometry.clipNodes || node >= geometry.clipNodeCount)
+				return false;
+			const ClipNode &current = geometry.clipNodes[node];
+			if (current.plane < 0 || current.plane >= geometry.clipPlaneCount)
+				return false;
+			const Plane &plane = geometry.clipPlanes[current.plane];
+			const float side = plane.normal[0] * p.x + plane.normal[1] * p.y +
+				plane.normal[2] * p.z - plane.dist;
+			node = current.children[side >= 0.0f ? 0 : 1];
+		}
+		return node == CONTENTS_SOLID_LEAF;
+	}
+
+	// The inset of the obstacle whose cut made this boundary point, or -1.
+	float ObstacleInset(const Geometry &geometry, const swnav::Point &p, float defaultPadding)
+	{
+		float rc[3];
+		const float gold[3] = { p.x, p.y, p.z };
+		ToRecast(gold, rc);
+		float result = -1.0f;
+		for (size_t i = 0; i < geometry.directObstacles.size(); i++)
+		{
+			const DirectObstacle &obstacle = geometry.directObstacles[i];
+			const bool floating = obstacle.ownerId == -1 && obstacle.hasBottomPlane;
+			if (!obstacle.carvesWorldspawn && !floating)
+				continue;
+			const float top = obstacle.hasTopPlane ? obstacle.topHeightX * rc[0] +
+				obstacle.topHeightZ * rc[2] + obstacle.topHeightOffset : obstacle.maxZ;
+			if (rc[1] > top - 0.5f || rc[1] < obstacle.minZ - STAND_HEIGHT)
+				continue;
+			const std::vector<float> &f = obstacle.footprint;
+			const size_t count = f.size() / 2;
+			if (count < 3)
+				continue;
+			float area = 0.0f;
+			for (size_t v = 0; v < count; v++)
+			{
+				const size_t w = (v + 1) % count;
+				area += (f[v * 2] - f[0]) * (f[w * 2 + 1] - f[1]) -
+					(f[w * 2] - f[0]) * (f[v * 2 + 1] - f[1]);
+			}
+			const float winding = area > 0.0f ? 1.0f : -1.0f;
+			float outside = -FLT_MAX;
+			for (size_t v = 0; v < count; v++)
+			{
+				const size_t w = (v + 1) % count;
+				const float dx = f[w * 2] - f[v * 2], dz = f[w * 2 + 1] - f[v * 2 + 1];
+				const float length = sqrtf(dx * dx + dz * dz);
+				if (length <= 0.001f)
+					continue;
+				const float distance = winding *
+					(dz * (rc[0] - f[v * 2]) - dx * (rc[2] - f[v * 2 + 1])) / length;
+				outside = distance > outside ? distance : outside;
+			}
+			const float padding = obstacle.padding >= 0.0f ? obstacle.padding : defaultPadding;
+			if (fabsf(outside - padding) <= 1.0f && padding > result)
+				result = padding;
+		}
+		return result;
+	}
+
+	// Splits every unlinked polygon edge into the stretches with something solid
+	// behind them. The rest are ledges or seams, which need no clearance.
+	void CollectWalls(const dtNavMesh &mesh, const Geometry &geometry, float defaultPadding,
+		std::vector<swnav::WallSegment> &walls)
+	{
+		walls.clear();
+		const dtMeshTile *tile = mesh.getTile(0);
+		if (!tile || !tile->header)
+			return;
+		for (int i = 0; i < tile->header->polyCount; i++)
+		{
+			const dtPoly &poly = tile->polys[i];
+			if (poly.vertCount < 3)
+				continue;
+			const swnav::Point origin = ToGold(&tile->verts[poly.verts[0] * 3]);
+			double area = 0.0;
+			for (int v = 0; v < poly.vertCount; v++)
+			{
+				const swnav::Point a = ToGold(&tile->verts[poly.verts[v] * 3]);
+				const swnav::Point b = ToGold(&tile->verts[poly.verts[(v + 1) % poly.vertCount] * 3]);
+				area += static_cast<double>(a.x - origin.x) * (b.y - origin.y) -
+					static_cast<double>(b.x - origin.x) * (a.y - origin.y);
+			}
+			const float winding = area > 0.0 ? 1.0f : -1.0f;
+			for (int v = 0; v < poly.vertCount; v++)
+			{
+				if (poly.neis[v] != 0)
+					continue;
+				const swnav::Point a = ToGold(&tile->verts[poly.verts[v] * 3]);
+				const swnav::Point b = ToGold(&tile->verts[poly.verts[(v + 1) % poly.vertCount] * 3]);
+				const float dx = b.x - a.x, dy = b.y - a.y;
+				const float length = sqrtf(dx * dx + dy * dy);
+				if (length <= 0.05f)
+					continue;
+				const float outX = dy / length * winding, outY = -dx / length * winding;
+				const int pieces = static_cast<int>(ceilf(length / 8.0f));
+				int runStart = 0;
+				float runInset = -1.0f;
+				for (int piece = 0; piece <= pieces; piece++)
+				{
+					float inset = -1.0f;
+					if (piece < pieces)
+					{
+						const float t = (piece + 0.5f) / pieces;
+						const swnav::Point mid = { a.x + dx * t, a.y + dy * t,
+							a.z + (b.z - a.z) * t };
+						inset = ObstacleInset(geometry, mid, defaultPadding);
+						// Origin height of a crouched hull a step above this floor.
+						const float height = mid.z + CROUCH_HEIGHT * 0.5f + STEP_HEIGHT + 0.5f;
+						const swnav::Point nearSide = { mid.x + outX * 2.0f, mid.y + outY * 2.0f, height };
+						const swnav::Point farSide = { mid.x + outX * 18.0f, mid.y + outY * 18.0f, height };
+						if (inset < 0.0f && HullSolid(geometry, nearSide) && HullSolid(geometry, farSide))
+							inset = 0.0f;
+					}
+					if (inset == runInset)
+						continue;
+					if (runInset >= 0.0f)
+					{
+						const float t0 = static_cast<float>(runStart) / pieces;
+						const float t1 = static_cast<float>(piece) / pieces;
+						const swnav::WallSegment wall = {
+							{ a.x + dx * t0, a.y + dy * t0, a.z + (b.z - a.z) * t0 },
+							{ a.x + dx * t1, a.y + dy * t1, a.z + (b.z - a.z) * t1 }, runInset };
+						walls.push_back(wall);
+					}
+					runStart = piece;
+					runInset = inset;
+				}
+			}
+		}
+	}
+
 	void PolyCentre(const dtMeshTile *tile, const dtPoly *poly, float *centre)
 	{
 		centre[0] = centre[1] = centre[2] = 0.0f;
@@ -6238,7 +6377,7 @@ namespace swnav
 			return false;
 
 		const unsigned int magic = 0x4D4E5753; // "SWNM"
-		const unsigned int version = 62;
+		const unsigned int version = 63;
 		const unsigned int settingsHash = BuildSettingsHash(settings);
 		FILE *file = 0;
 #if defined(_MSC_VER)
@@ -6266,6 +6405,9 @@ namespace swnav
 		const unsigned int waterCount = static_cast<unsigned int>(m_deepWater.size());
 		ok = ok && fwrite(&waterCount, sizeof(waterCount), 1, file) == 1 &&
 			(!waterCount || fwrite(&m_deepWater[0], sizeof(Point), waterCount, file) == waterCount);
+		const unsigned int wallCount = static_cast<unsigned int>(m_walls.size());
+		ok = ok && fwrite(&wallCount, sizeof(wallCount), 1, file) == 1 &&
+			(!wallCount || fwrite(&m_walls[0], sizeof(WallSegment), wallCount, file) == wallCount);
 		fclose(file);
 		return ok;
 	}
@@ -6292,7 +6434,7 @@ namespace swnav
 			fread(&version, sizeof(version), 1, file) == 1 &&
 			fread(&savedSettingsHash, sizeof(savedSettingsHash), 1, file) == 1 &&
 			fread(&dataSize, sizeof(dataSize), 1, file) == 1 &&
-			magic == 0x4D4E5753 && version == 62 &&
+			magic == 0x4D4E5753 && version == 63 &&
 			savedSettingsHash == BuildSettingsHash(settings) &&
 			dataSize > 0 && dataSize <= 64 * 1024 * 1024;
 
@@ -6332,6 +6474,14 @@ namespace swnav
 			loadedWater.resize(waterCount);
 			ok = fread(&loadedWater[0], sizeof(Point), waterCount, file) == waterCount;
 		}
+		std::vector<WallSegment> loadedWalls;
+		unsigned int wallCount = 0;
+		ok = ok && fread(&wallCount, sizeof(wallCount), 1, file) == 1 && wallCount <= 1048576;
+		if (ok && wallCount)
+		{
+			loadedWalls.resize(wallCount);
+			ok = fread(&loadedWalls[0], sizeof(WallSegment), wallCount, file) == wallCount;
+		}
 		fclose(file);
 
 		if (!ok)
@@ -6359,6 +6509,7 @@ namespace swnav
 		}
 		m_crouchPolygons.swap(loadedRegions);
 		m_deepWater.swap(loadedWater);
+		m_walls.swap(loadedWalls);
 		RebuildCrouchLookup();
 		RebuildJumpLinks();
 		return true;
@@ -6375,6 +6526,7 @@ namespace swnav
 		m_crouchCellRefs.clear();
 		m_jumpLinks.clear();
 		m_deepWater.clear();
+		m_walls.clear();
 	}
 
 	void NavMesh::VisitDeepWaterNear(const Point &centre, float radius, int maxSegments,
@@ -6437,7 +6589,6 @@ namespace swnav
 		AddModel(bsp, header, 0, noOffset, geometry);
 		AddWaterModel(bsp, header, 0, noOffset, false, geometry);
 		AddSolidEntities(bsp, header, geometry, settings.generatorMode == 2);
-		if (settings.generatorMode == 2)
 		{
 			int modelCount = 0;
 			const Model *models = LumpData<Model>(bsp, header, LUMP_MODELS, modelCount);
@@ -6496,6 +6647,7 @@ namespace swnav
 			m_buildStats.crouchOverlayMilliseconds = ElapsedMilliseconds(crouchStart);
 			m_buildStats.crouchRegionCount = static_cast<int>(m_crouchPolygons.size());
 			RebuildCrouchLookup();
+			CollectWalls(*m_mesh, geometry, settings.bspObstaclePadding, m_walls);
 			RebuildJumpLinks();
 			m_buildStats.totalBuildMilliseconds = ElapsedMilliseconds(buildStart);
 			return true;
@@ -6722,6 +6874,7 @@ namespace swnav
 			return Fail(error, errorSize, "Detour query init failed");
 		}
 
+		CollectWalls(*m_mesh, geometry, settings.bspObstaclePadding, m_walls);
 		RebuildJumpLinks();
 		return true;
 	}
@@ -6985,337 +7138,28 @@ namespace swnav
 		m_query->findStraightPath(nearFrom, nearTo, polys, numPolys, straight, flags, refs, &count,
 			maxPoints < 64 ? maxPoints : 64, 0);
 
-		PathPoint basePoints[64];
-		const auto adjustCorner = [this, &filter, cornerClearance](const Point &base,
-			dtPolyRef primaryRef, dtPolyRef secondaryRef,
-			const Point &previous, const Point &next, Point &adjusted)
-		{
-			adjusted = base;
-			if (!primaryRef)
-				return;
-
-			// The funnel already gives the shortest path through the Detour
-			// corridor. This pass only adds the missing runtime hull clearance.
-			// Boundary normals come from the polygon ring winding, never from a
-			// polygon centre (which is especially misleading on long n-gons).
-			const float requiredClearance = PLAYER_HALF_WIDTH +
-				(cornerClearance > 0.0f ? cornerClearance : 0.0f);
-			const float searchRadius = fminf(96.0f,
-				fmaxf(32.0f, requiredClearance * 1.5f));
-
-			struct WallSegment
-			{
-				Point a, b;
-			};
-			std::vector<WallSegment> walls;
-			const dtPolyRef inspect[2] = { primaryRef, secondaryRef };
-
-			// A funnel corner can sit beside a wall owned by a third polygon.
-			// Inspect the connected local neighbourhood, not only the two
-			// polygons that happen to contain the corner's straight-path refs.
-			std::vector<dtPolyRef> wallPolys;
-			wallPolys.reserve(66);
-			const auto addWallPoly = [&wallPolys](dtPolyRef ref)
-			{
-				if (ref && std::find(wallPolys.begin(), wallPolys.end(), ref) == wallPolys.end())
-					wallPolys.push_back(ref);
-			};
-			addWallPoly(primaryRef);
-			addWallPoly(secondaryRef);
-
-			const float goldCentre[3] = { base.x, base.y, base.z };
-			float recastCentre[3];
-			ToRecast(goldCentre, recastCentre);
-			dtPolyRef neighbourhood[64];
-			int neighbourhoodCount = 0;
-			const float neighbourhoodRadius = requiredClearance + searchRadius + 0.01f;
-			const dtStatus neighbourhoodStatus = m_query->findLocalNeighbourhood(
-				primaryRef, recastCentre, neighbourhoodRadius, &filter,
-				neighbourhood, 0, &neighbourhoodCount, 64);
-			if (!dtStatusFailed(neighbourhoodStatus))
-			{
-				for (int i = 0; i < neighbourhoodCount; i++)
-					addWallPoly(neighbourhood[i]);
-			}
-
-			for (size_t source = 0; source < wallPolys.size(); source++)
-			{
-				const dtPolyRef ref = wallPolys[source];
-				if (!ref)
-					continue;
-
-				const dtMeshTile *tile = 0;
-				const dtPoly *poly = 0;
-				if (dtStatusFailed(m_mesh->getTileAndPolyByRef(ref, &tile, &poly)) ||
-					!tile || !poly || poly->vertCount < 3)
-					continue;
-
-				// Detour ground polygons are convex rings. Their signed area
-				// gives the exact inside side of every directed edge regardless
-				// of vertex count, aspect ratio, or where the vertex average lies.
-				const Point origin = ToGold(&tile->verts[poly->verts[0] * 3]);
-				double twiceArea = 0.0;
-				for (int vertex = 0; vertex < poly->vertCount; vertex++)
-				{
-					const Point a = ToGold(&tile->verts[poly->verts[vertex] * 3]);
-					const Point b = ToGold(&tile->verts[
-						poly->verts[(vertex + 1) % poly->vertCount] * 3]);
-					twiceArea += static_cast<double>(a.x - origin.x) * (b.y - origin.y) -
-						static_cast<double>(b.x - origin.x) * (a.y - origin.y);
-				}
-				if (fabs(twiceArea) <= 0.01)
-					continue;
-				const float winding = twiceArea > 0.0 ? 1.0f : -1.0f;
-
-				// A polygon edge can be split into portal and wall intervals.
-				// Leave ample room for every interval from every edge.
-				const int maxSegments = poly->vertCount * 32;
-				std::vector<float> segments(maxSegments * 6);
-				std::vector<dtPolyRef> segmentRefs(maxSegments);
-				int segmentCount = 0;
-				const dtStatus segmentStatus = m_query->getPolyWallSegments(ref, &filter,
-					&segments[0], &segmentRefs[0], &segmentCount, maxSegments);
-				if (dtStatusFailed(segmentStatus))
-					continue;
-
-				for (int segment = 0; segment < segmentCount; segment++)
-				{
-					// Non-zero refs are open portals, not collision boundaries.
-					if (segmentRefs[segment] != 0)
-						continue;
-
-					WallSegment edge;
-					edge.a = ToGold(&segments[segment * 6]);
-					edge.b = ToGold(&segments[segment * 6 + 3]);
-					const float dx = edge.b.x - edge.a.x;
-					const float dy = edge.b.y - edge.a.y;
-					const float length = sqrtf(dx * dx + dy * dy);
-					if (length <= 0.01f)
-						continue;
-
-					// Ignore nearby walls on another storey. Compare the floor
-					// height at the closest point on the segment, not its midpoint,
-					// so long ramp-side edges remain useful clearance constraints.
-					const float edgeLengthSquared = dx * dx + dy * dy;
-					float edgeT = ((base.x - edge.a.x) * dx +
-						(base.y - edge.a.y) * dy) / edgeLengthSquared;
-					edgeT = fmaxf(0.0f, fminf(1.0f, edgeT));
-					const float edgeHeight = edge.a.z + (edge.b.z - edge.a.z) * edgeT;
-					if (fabsf(edgeHeight - base.z) > STEP_HEIGHT + 8.0f)
-						continue;
-
-					// getPolyWallSegments preserves the polygon-ring edge
-					// direction. For a CCW ring the interior is to its left;
-					// for a CW ring it is to its right.
-					const float inwardX = -dy / length * winding;
-					const float inwardY = dx / length * winding;
-					const Point midpoint = {
-						(edge.a.x + edge.b.x) * 0.5f,
-						(edge.a.y + edge.b.y) * 0.5f,
-						(edge.a.z + edge.b.z) * 0.5f
-					};
-					const Point outward = { -inwardX, -inwardY, 0.0f };
-
-					// A lower floor beyond this boundary means it is a traversable
-					// support/drop edge, not a wall to steer away from.
-					if (HasFloorBelow(midpoint, outward))
-						continue;
-
-					// A wall farther away than this cannot constrain any candidate
-					// in the search disc (triangle inequality).
-					if (PointEdgeDistance2D(base, edge.a, edge.b) <=
-						requiredClearance + searchRadius + 0.01f)
-						walls.push_back(edge);
-				}
-			}
-
-			if (walls.empty())
-				return;
-
-			// Clearance belongs to the whole movement segment, not only its
-			// endpoint. Two individually valid funnel corners can still be joined
-			// by a straight segment that cuts inside the NPC's expanded hull.
-			const auto segmentWallDistance = [](const Point &a, const Point &b,
-				const Point &c, const Point &d) -> float
-			{
-				const float abx = b.x - a.x, aby = b.y - a.y;
-				const float cdx = d.x - c.x, cdy = d.y - c.y;
-				const float acx = c.x - a.x, acy = c.y - a.y;
-				const float adx = d.x - a.x, ady = d.y - a.y;
-				const float cax = a.x - c.x, cay = a.y - c.y;
-				const float cbx = b.x - c.x, cby = b.y - c.y;
-				const float o1 = abx * acy - aby * acx;
-				const float o2 = abx * ady - aby * adx;
-				const float o3 = cdx * cay - cdy * cax;
-				const float o4 = cdx * cby - cdy * cbx;
-				const float epsilon = 0.001f;
-				const bool boundsOverlap =
-					fmaxf(fminf(a.x, b.x), fminf(c.x, d.x)) <=
-						fminf(fmaxf(a.x, b.x), fmaxf(c.x, d.x)) + epsilon &&
-					fmaxf(fminf(a.y, b.y), fminf(c.y, d.y)) <=
-						fminf(fmaxf(a.y, b.y), fmaxf(c.y, d.y)) + epsilon;
-				if (boundsOverlap &&
-					((o1 <= epsilon && o2 >= -epsilon) ||
-						(o1 >= -epsilon && o2 <= epsilon)) &&
-					((o3 <= epsilon && o4 >= -epsilon) ||
-						(o3 >= -epsilon && o4 <= epsilon)))
-					return 0.0f;
-
-				return fminf(
-					fminf(PointEdgeDistance2D(a, c, d), PointEdgeDistance2D(b, c, d)),
-					fminf(PointEdgeDistance2D(c, a, b), PointEdgeDistance2D(d, a, b)));
-			};
-
-			const auto pathClearance = [&](const Point &corner) -> float
-			{
-				float minimum = FLT_MAX;
-				for (size_t wall = 0; wall < walls.size(); wall++)
-				{
-					const WallSegment &edge = walls[wall];
-					const float pointDistance = PointEdgeDistance2D(corner, edge.a, edge.b);
-					const float previousDistance = PointEdgeDistance2D(previous, edge.a, edge.b);
-					const float nextDistance = PointEdgeDistance2D(next, edge.a, edge.b);
-					// When both neighbouring funnel corners sit on this same wall,
-					// don't let the untouched endpoint pin every candidate to zero
-					// clearance. The first pass moves each endpoint away; later passes
-					// validate the segment once its other endpoint is also clear.
-					const float incomingDistance = previousDistance >= requiredClearance ?
-						segmentWallDistance(previous, corner, edge.a, edge.b) : FLT_MAX;
-					const float outgoingDistance = nextDistance >= requiredClearance ?
-						segmentWallDistance(corner, next, edge.a, edge.b) : FLT_MAX;
-					minimum = fminf(minimum, fminf(pointDistance,
-						fminf(incomingDistance, outgoingDistance)));
-				}
-				return minimum;
-			};
-
-			// A funnel point stays untouched only when both adjacent segments
-			// and the point itself clear the complete horizontal hull radius.
-			if (pathClearance(base) >= requiredClearance)
-				return;
-
-			bool selected = false;
-			float bestDeficit = FLT_MAX;
-			float bestMoveSquared = FLT_MAX;
-			Point best = base;
-
-			// Keep candidate generation independent from polygon shape: a
-			// candidate is valid only when Detour says its X/Y lies inside one
-			// of the two actual polygons adjacent to this funnel corner.
-			const auto consider = [&](const Point &requested)
-			{
-				const float moveX = requested.x - base.x;
-				const float moveY = requested.y - base.y;
-				const float moveSquared = moveX * moveX + moveY * moveY;
-				if (moveSquared > searchRadius * searchRadius + 0.01f)
-					return;
-
-				const float gold[3] = { requested.x, requested.y, requested.z };
-				float recast[3];
-				ToRecast(gold, recast);
-
-				for (int polygon = 0; polygon < 2; polygon++)
-				{
-					const dtPolyRef candidateRef = inspect[polygon];
-					if (!candidateRef)
-						continue;
-
-					float projected[3];
-					bool overPolygon = false;
-					if (dtStatusFailed(m_query->closestPointOnPoly(candidateRef,
-						recast, projected, &overPolygon)) || !overPolygon)
-						continue;
-
-					const Point candidate = ToGold(projected);
-					if (fabsf(candidate.x - requested.x) > 0.5f ||
-						fabsf(candidate.y - requested.y) > 0.5f)
-						continue;
-
-					const float minimumPathDistance = pathClearance(candidate);
-					const float deficit = fmaxf(0.0f,
-						requiredClearance - minimumPathDistance);
-					if (!selected || deficit < bestDeficit - 0.01f ||
-						(fabsf(deficit - bestDeficit) <= 0.01f &&
-						moveSquared < bestMoveSquared))
-					{
-						selected = true;
-						bestDeficit = deficit;
-						bestMoveSquared = moveSquared;
-						best = candidate;
-					}
-				}
-			};
-
-			// Coarse pass finds the best basin cheaply; a local 2-unit pass then
-			// resolves the final position without a large per-corner grid scan.
-			const int searchSteps = static_cast<int>(ceilf(searchRadius / 8.0f));
-			for (int y = -searchSteps; y <= searchSteps; y++)
-			{
-				for (int x = -searchSteps; x <= searchSteps; x++)
-				{
-					const float offsetX = static_cast<float>(x) * 8.0f;
-					const float offsetY = static_cast<float>(y) * 8.0f;
-					if (offsetX * offsetX + offsetY * offsetY >
-						searchRadius * searchRadius + 0.01f)
-						continue;
-					consider(Point{ base.x + offsetX, base.y + offsetY, base.z });
-				}
-			}
-
-			if (selected)
-			{
-				const Point coarseBest = best;
-				for (int y = -4; y <= 4; y++)
-				{
-					for (int x = -4; x <= 4; x++)
-					{
-						consider(Point{
-							coarseBest.x + static_cast<float>(x) * 2.0f,
-							coarseBest.y + static_cast<float>(y) * 2.0f,
-							base.z
-						});
-					}
-				}
-			}
-
-			if (selected)
-				adjusted = best;
-		};
-
+		Point route[64];
+		unsigned long long routeRefs[64];
 		for (int i = 0; i < count; i++)
 		{
-			basePoints[i].pos = ToGold(&straight[i * 3]);
+			route[i] = ToGold(&straight[i * 3]);
+			// The goal point carries no polygon of its own.
+			routeRefs[i] = refs[i] ? refs[i] : polys[numPolys - 1];
+		}
+		count = ClearWalls(route, routeRefs, count, maxPoints < 64 ? maxPoints : 64,
+			PLAYER_HALF_WIDTH + (cornerClearance > 0.0f ? cornerClearance : 0.0f));
+
+		PathPoint basePoints[64];
+		for (int i = 0; i < count; i++)
+		{
+			basePoints[i].pos = route[i];
 			unsigned char area = 0;
-			if (refs[i])
-				m_mesh->getPolyArea(refs[i], &area);
+			if (routeRefs[i])
+				m_mesh->getPolyArea(static_cast<dtPolyRef>(routeRefs[i]), &area);
 
 			basePoints[i].crouch = area == AREA_CROUCH || IsCrouchAt(basePoints[i].pos);
 			basePoints[i].drop = false;
 			basePoints[i].jump = false;
-		}
-
-		// Adjust after the full funnel polyline is populated. Neighbouring
-		// corners can constrain the same obstacle edge, so revisit the polyline
-		// until a pass makes no meaningful movement.
-		for (int pass = 0; pass < 4; pass++)
-		{
-			bool moved = false;
-			for (int i = 1; i < count - 1; i++)
-			{
-				if (!refs[i])
-					continue;
-				const Point previous = basePoints[i - 1].pos;
-				const Point next = basePoints[i + 1].pos;
-				Point adjusted;
-				adjustCorner(basePoints[i].pos, refs[i], refs[i - 1],
-					previous, next, adjusted);
-				const float dx = adjusted.x - basePoints[i].pos.x;
-				const float dy = adjusted.y - basePoints[i].pos.y;
-				moved = moved || dx * dx + dy * dy > 0.25f;
-				basePoints[i].pos = adjusted;
-			}
-			if (!moved)
-				break;
 		}
 
 		if (m_crouchPolygons.empty())
@@ -7403,6 +7247,389 @@ namespace swnav
 
 		if (truncated && partial)
 			*partial = true;
+		return written;
+	}
+
+	static float SegmentDistance2D(const Point &a, const Point &b, const Point &c, const Point &d)
+	{
+		const float abx = b.x - a.x, aby = b.y - a.y, cdx = d.x - c.x, cdy = d.y - c.y;
+		const float sideC = abx * (c.y - a.y) - aby * (c.x - a.x);
+		const float sideD = abx * (d.y - a.y) - aby * (d.x - a.x);
+		const float sideA = cdx * (a.y - c.y) - cdy * (a.x - c.x);
+		const float sideB = cdx * (b.y - c.y) - cdy * (b.x - c.x);
+		if (sideC * sideD < 0.0f && sideA * sideB < 0.0f)
+			return 0.0f;
+		return fminf(fminf(PointEdgeDistance2D(a, c, d), PointEdgeDistance2D(b, c, d)),
+			fminf(PointEdgeDistance2D(c, a, b), PointEdgeDistance2D(d, a, b)));
+	}
+
+	// How far along the segment from a to b (0..1) it stays over this polygon.
+	static float PolygonExit(const dtNavMesh &mesh, dtPolyRef ref, const Point &a, const Point &b)
+	{
+		const dtMeshTile *tile = 0;
+		const dtPoly *poly = 0;
+		if (dtStatusFailed(mesh.getTileAndPolyByRef(ref, &tile, &poly)))
+			return 0.0f;
+		float area = 0.0f;
+		const Point origin = ToGold(&tile->verts[poly->verts[0] * 3]);
+		for (int v = 1; v + 1 < poly->vertCount; v++)
+		{
+			const Point p = ToGold(&tile->verts[poly->verts[v] * 3]);
+			const Point q = ToGold(&tile->verts[poly->verts[v + 1] * 3]);
+			area += (p.x - origin.x) * (q.y - origin.y) - (q.x - origin.x) * (p.y - origin.y);
+		}
+		const float winding = area > 0.0f ? 1.0f : -1.0f;
+		float exit = 1.0f;
+		for (int v = 0; v < poly->vertCount; v++)
+		{
+			const Point p = ToGold(&tile->verts[poly->verts[v] * 3]);
+			const Point q = ToGold(&tile->verts[poly->verts[(v + 1) % poly->vertCount] * 3]);
+			const float ex = q.x - p.x, ey = q.y - p.y;
+			const float length = sqrtf(ex * ex + ey * ey);
+			if (length <= 0.01f)
+				continue;
+			// Distances inside the edge, allowing for stitched vertices which
+			// can leave an outline a fraction of a unit short of convex.
+			const float inA = winding * (ex * (a.y - p.y) - ey * (a.x - p.x)) / length + 0.3f;
+			const float inB = winding * (ex * (b.y - p.y) - ey * (b.x - p.x)) / length + 0.3f;
+			if (inB < inA && inB < 0.0f)
+				exit = fminf(exit, fmaxf(0.0f, inA / (inA - inB)));
+		}
+		return exit;
+	}
+
+	static bool OverPolygon(const dtMeshTile *tile, const dtPoly *poly, const Point &point)
+	{
+		bool positive = false, negative = false;
+		for (int v = 0; v < poly->vertCount; v++)
+		{
+			const Point p = ToGold(&tile->verts[poly->verts[v] * 3]);
+			const Point q = ToGold(&tile->verts[poly->verts[(v + 1) % poly->vertCount] * 3]);
+			const float ex = q.x - p.x, ey = q.y - p.y;
+			const float length = sqrtf(ex * ex + ey * ey);
+			if (length <= 0.01f)
+				continue;
+			const float side = (ex * (point.y - p.y) - ey * (point.x - p.x)) / length;
+			positive = positive || side > 0.3f;
+			negative = negative || side < -0.3f;
+		}
+		return !(positive && negative);
+	}
+
+	// The polygon under 'point' reached by one link, or by two where the
+	// segment passes through a corner shared by several polygons.
+	static dtPolyRef LinkedPolygonAt(const dtNavMesh &mesh, dtPolyRef from, const Point &point)
+	{
+		dtPolyRef seen[64] = { from };
+		int count = 1, level = 1;
+		for (int i = 0; i < level && i < count; i++)
+		{
+			const dtMeshTile *tile = 0;
+			const dtPoly *poly = 0;
+			if (dtStatusFailed(mesh.getTileAndPolyByRef(seen[i], &tile, &poly)))
+				continue;
+			for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+			{
+				const dtPolyRef next = tile->links[k].ref;
+				const dtMeshTile *nextTile = 0;
+				const dtPoly *nextPoly = 0;
+				if (!next || count >= 64 || std::find(seen, seen + count, next) != seen + count ||
+					dtStatusFailed(mesh.getTileAndPolyByRef(next, &nextTile, &nextPoly)))
+					continue;
+				if (OverPolygon(nextTile, nextPoly, point))
+					return next;
+				seen[count++] = next;
+			}
+			if (i == 0)
+				level = count; // Also look at the neighbours' neighbours.
+		}
+		return 0;
+	}
+
+	// The funnel gives the shortest route through one corridor, touching walls.
+	// When it does, search a graph of points standing off the wall corners for
+	// the cheapest route whose every segment keeps the clearance. Tighter
+	// segments are allowed at a steep price, so narrow places stay passable.
+	// Only boundaries matter, never the shapes of the polygons.
+	int NavMesh::ClearWalls(Point *points, unsigned long long *refs, int count, int maxPoints,
+		float clearance) const
+	{
+		const float REACH = 160.0f, HEIGHT = 40.0f, SLACK = 0.5f;
+		const int MAX_CORNERS = 96, MAX_NODES = 256;
+		if (count < 2 || m_walls.empty())
+			return count;
+
+		float levels[4] = { clearance, PLAYER_HALF_WIDTH, PLAYER_HALF_WIDTH * 0.5f, 0.0f };
+		const float weights[4] = { 1.0f, 4.0f, 16.0f, 64.0f };
+
+		Point low = points[0], high = points[0];
+		for (int i = 1; i < count; i++)
+		{
+			low.x = fminf(low.x, points[i].x); high.x = fmaxf(high.x, points[i].x);
+			low.y = fminf(low.y, points[i].y); high.y = fmaxf(high.y, points[i].y);
+			low.z = fminf(low.z, points[i].z); high.z = fmaxf(high.z, points[i].z);
+		}
+		std::vector<const WallSegment *> walls;
+		for (size_t i = 0; i < m_walls.size(); i++)
+		{
+			const WallSegment &w = m_walls[i];
+			if (fminf(w.a.x, w.b.x) <= high.x + REACH && fmaxf(w.a.x, w.b.x) >= low.x - REACH &&
+				fminf(w.a.y, w.b.y) <= high.y + REACH && fmaxf(w.a.y, w.b.y) >= low.y - REACH &&
+				fminf(w.a.z, w.b.z) <= high.z + HEIGHT && fmaxf(w.a.z, w.b.z) >= low.z - HEIGHT)
+				walls.push_back(&w);
+		}
+
+		// The best level a segment satisfies. A route's own ends may already be
+		// close to a wall; leaving or reaching them only must not go closer.
+		const auto levelOf = [&](const Point &a, const Point &b, bool fromStart, bool toGoal)
+		{
+			int level = 0;
+			const float bottom = fminf(a.z, b.z) - HEIGHT, top = fmaxf(a.z, b.z) + HEIGHT;
+			for (size_t i = 0; i < walls.size() && level < 3; i++)
+			{
+				const WallSegment &w = *walls[i];
+				if (fmaxf(w.a.z, w.b.z) < bottom || fminf(w.a.z, w.b.z) > top ||
+					fminf(w.a.x, w.b.x) > fmaxf(a.x, b.x) + clearance ||
+					fmaxf(w.a.x, w.b.x) < fminf(a.x, b.x) - clearance ||
+					fminf(w.a.y, w.b.y) > fmaxf(a.y, b.y) + clearance ||
+					fmaxf(w.a.y, w.b.y) < fminf(a.y, b.y) - clearance)
+					continue;
+				const float distance = SegmentDistance2D(a, b, w.a, w.b);
+				float allowed = FLT_MAX;
+				if (fromStart)
+					allowed = PointEdgeDistance2D(a, w.a, w.b);
+				if (toGoal)
+					allowed = fminf(allowed, PointEdgeDistance2D(b, w.a, w.b));
+				while (level < 3 && distance < fminf(levels[level] - w.inset, allowed) - SLACK)
+					level++;
+			}
+			return level;
+		};
+
+		bool clear = true;
+		for (int i = 1; i < count && clear; i++)
+			clear = levelOf(points[i - 1], points[i], i == 1, i == count - 1) == 0;
+		if (clear)
+			return count;
+
+		struct Node { Point pos; dtPolyRef ref; };
+		std::vector<Node> nodes;
+		for (int i = 0; i < count; i++)
+		{
+			const Node node = { points[i], static_cast<dtPolyRef>(refs[i]) };
+			nodes.push_back(node);
+		}
+		const int goal = count - 1;
+
+		// Wall corners, nearest the funnel route first.
+		struct Corner { float distance; Point pos; float inset; Point away[2]; int sides; };
+		std::vector<Corner> corners;
+		for (size_t i = 0; i < walls.size(); i++)
+		{
+			for (int end = 0; end < 2; end++)
+			{
+				const Point &pos = end ? walls[i]->b : walls[i]->a;
+				const Point &other = end ? walls[i]->a : walls[i]->b;
+				const float dx = other.x - pos.x, dy = other.y - pos.y;
+				const float length = sqrtf(dx * dx + dy * dy);
+				if (length <= 0.01f)
+					continue;
+				const Point along = { dx / length, dy / length, 0.0f };
+				size_t at = 0;
+				for (; at < corners.size(); at++)
+					if (fabsf(corners[at].pos.x - pos.x) < 1.0f && fabsf(corners[at].pos.y - pos.y) < 1.0f &&
+						fabsf(corners[at].pos.z - pos.z) < HEIGHT)
+						break;
+				if (at < corners.size())
+				{
+					if (corners[at].sides == 1)
+						corners[at].away[corners[at].sides++] = along;
+					corners[at].inset = fminf(corners[at].inset, walls[i]->inset);
+					continue;
+				}
+				Corner corner = { FLT_MAX, pos, walls[i]->inset, { along, along }, 1 };
+				for (int s = 1; s < count; s++)
+					corner.distance = fminf(corner.distance,
+						PointEdgeDistance2D(pos, points[s - 1], points[s]));
+				if (corner.distance <= REACH)
+					corners.push_back(corner);
+			}
+		}
+		for (size_t i = corners.size(); i-- > 0;)
+		{
+			// Two collinear pieces meeting are the middle of a wall, not a corner.
+			const Corner &c = corners[i];
+			if (c.sides == 2 && c.away[0].x * c.away[1].x + c.away[0].y * c.away[1].y < -0.999f)
+				corners.erase(corners.begin() + i);
+		}
+		std::sort(corners.begin(), corners.end(),
+			[](const Corner &a, const Corner &b) { return a.distance < b.distance; });
+
+		const dtQueryFilter filter;
+		const auto addNode = [&](const Point &wanted)
+		{
+			if (static_cast<int>(nodes.size()) >= MAX_NODES)
+				return;
+			const float gold[3] = { wanted.x, wanted.y, wanted.z };
+			float recast[3], nearest[3];
+			ToRecast(gold, recast);
+			const float extents[3] = { 1.0f, HEIGHT, 1.0f };
+			dtPolyRef ref = 0;
+			m_query->findNearestPoly(recast, extents, &filter, &ref, nearest);
+			if (!ref)
+				return;
+			const Node node = { ToGold(nearest), ref };
+			if (fabsf(node.pos.x - wanted.x) > SLACK || fabsf(node.pos.y - wanted.y) > SLACK)
+				return;
+			for (size_t i = 0; i < nodes.size(); i++)
+				if (fabsf(nodes[i].pos.x - node.pos.x) < 2.0f &&
+					fabsf(nodes[i].pos.y - node.pos.y) < 2.0f &&
+					fabsf(nodes[i].pos.z - node.pos.z) < HEIGHT)
+					return;
+			if (levelOf(node.pos, node.pos, false, false) < 3)
+				nodes.push_back(node);
+		};
+		for (size_t i = 0; i < corners.size() && i < static_cast<size_t>(MAX_CORNERS); i++)
+		{
+			const Corner &c = corners[i];
+			for (int level = 0; level < 3; level++)
+			{
+				const float need = levels[level] - c.inset;
+				if (need <= 0.0f || (level && levels[level] >= levels[level - 1]))
+					continue;
+				const float reach = need + SLACK * 0.5f;
+				const Point &first = c.away[0];
+				const Point side = { -first.y, first.x, 0.0f };
+				const Point bisector = { c.away[0].x + c.away[1].x, c.away[0].y + c.away[1].y, 0.0f };
+				const float length = sqrtf(bisector.x * bisector.x + bisector.y * bisector.y);
+				if (c.sides == 2 && length > 0.05f)
+				{
+					// The mitre point: 'reach' from both walls, on either side.
+					const float cosine = c.away[0].x * c.away[1].x + c.away[0].y * c.away[1].y;
+					const float sine = sqrtf(fmaxf(0.01f, (1.0f - cosine) * 0.5f));
+					const float offset = fminf(reach / sine, reach * 3.0f) / length;
+					for (int sign = -1; sign <= 1; sign += 2)
+					{
+						const Point p = { c.pos.x + bisector.x * offset * sign,
+							c.pos.y + bisector.y * offset * sign, c.pos.z };
+						addNode(p);
+					}
+				}
+				else
+				{
+					// A wall's free end: round it with two square corners.
+					for (int sign = -1; sign <= 1; sign += 2)
+					{
+						const Point p = { c.pos.x + (side.x * sign - first.x) * reach,
+							c.pos.y + (side.y * sign - first.y) * reach, c.pos.z };
+						addNode(p);
+					}
+				}
+				const float wide = reach * 1.0824f; // Keeps the chords of an octagon clear.
+				for (int step = 0; step < 8; step++)
+				{
+					const float angle = step * 0.78539816f;
+					const Point p = { c.pos.x + cosf(angle) * wide, c.pos.y + sinf(angle) * wide, c.pos.z };
+					addNode(p);
+				}
+			}
+		}
+
+		// A segment is usable only if linked polygons run unbroken underneath it.
+		// (dtNavMeshQuery::raycast cannot be used: where one line of a polygon is
+		// split into a linked edge and a wall edge, it may report the wrong one.)
+		const auto walkable = [&](const Node &a, const Node &b)
+		{
+			const float dx = b.pos.x - a.pos.x, dy = b.pos.y - a.pos.y;
+			const float length = sqrtf(dx * dx + dy * dy);
+			if (length <= 0.5f)
+				return true;
+			dtPolyRef current = a.ref;
+			float t = 0.0f;
+			for (int step = 0; step < MAX_PATH_POLYS; step++)
+			{
+				const float exit = PolygonExit(*m_mesh, current, a.pos, b.pos);
+				if (exit >= 1.0f - SLACK / length)
+				{
+					// Finished on the right storey.
+					float gold[3] = { b.pos.x, b.pos.y, b.pos.z }, to[3], height = 0.0f;
+					ToRecast(gold, to);
+					return current == b.ref || dtStatusFailed(m_query->getPolyHeight(current, to, &height)) ||
+						fabsf(height - b.pos.z) <= 8.0f;
+				}
+				if (exit > t)
+					t = exit;
+				t += 0.5f / length;
+				const Point beyond = { a.pos.x + dx * t, a.pos.y + dy * t, 0.0f };
+				current = LinkedPolygonAt(*m_mesh, current, beyond);
+				if (!current)
+					return false;
+			}
+			return false;
+		};
+
+		// Lazy A*: a segment is checked only when it is about to be used.
+		struct Entry
+		{
+			float estimate, cost;
+			int node, parent;
+			bool checked;
+			bool operator<(const Entry &o) const { return estimate > o.estimate; }
+		};
+		const auto length2D = [&](int a, int b)
+		{
+			const float dx = nodes[b].pos.x - nodes[a].pos.x, dy = nodes[b].pos.y - nodes[a].pos.y;
+			return sqrtf(dx * dx + dy * dy);
+		};
+		const int total = static_cast<int>(nodes.size());
+		std::vector<int> parents(total, -2);
+		std::priority_queue<Entry> open;
+		const Entry first = { length2D(0, goal), 0.0f, 0, -1, true };
+		open.push(first);
+		while (!open.empty() && parents[goal] == -2)
+		{
+			Entry entry = open.top();
+			open.pop();
+			if (parents[entry.node] != -2)
+				continue;
+			if (!entry.checked)
+			{
+				const int a = entry.parent, b = entry.node;
+				// Neighbouring funnel corners are known to be connected.
+				const bool funnel = b == a + 1 && b < count;
+				if (!funnel && !walkable(nodes[a], nodes[b]))
+					continue;
+				const int level = levelOf(nodes[a].pos, nodes[b].pos, a == 0, b == goal);
+				const float extra = length2D(a, b) * (weights[level] - 1.0f);
+				entry.cost += extra;
+				entry.estimate += extra;
+				entry.checked = true;
+				open.push(entry);
+				continue;
+			}
+			parents[entry.node] = entry.parent;
+			for (int next = 1; next < total; next++)
+			{
+				if (parents[next] != -2 || next == entry.node)
+					continue;
+				const float cost = entry.cost + length2D(entry.node, next);
+				const Entry candidate = { cost + length2D(next, goal), cost, next, entry.node, false };
+				open.push(candidate);
+			}
+		}
+		if (parents[goal] == -2)
+			return count;
+
+		std::vector<int> chain;
+		for (int node = goal; node >= 0; node = parents[node])
+			chain.push_back(node);
+		std::reverse(chain.begin(), chain.end());
+		int written = 0;
+		for (size_t i = 0; i < chain.size() && written < maxPoints; i++, written++)
+		{
+			points[written] = nodes[chain[i]].pos;
+			refs[written] = nodes[chain[i]].ref;
+		}
 		return written;
 	}
 
